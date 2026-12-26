@@ -20127,7 +20127,10 @@ public class Leelaz {
         failCatchUp(failure);
         return;
       }
-      completionClaim.completeSuccess(this::completeAfterFence, this::failAfterFence);
+      completionClaim.completeSuccess(
+          this::completeAfterFence,
+          this::failAfterFence,
+          withCurrentRestartBootstrapReceipt(this::completeOnTheCurrentBoard));
     }
 
     private boolean captureTheBoardIfItChanged() {
@@ -20521,6 +20524,7 @@ public class Leelaz {
     private boolean fenceSuccessPending;
     private Runnable deferredSuccess;
     private Consumer<String> deferredFailure;
+    private Runnable deferredCheck;
     private final AtomicBoolean endpointsReleased = new AtomicBoolean(false);
     /** Set before release once the owner's success callback returned normally. */
     private volatile boolean ownerSucceeded;
@@ -20657,7 +20661,12 @@ public class Leelaz {
     }
 
     void completeSuccess(Runnable onSuccess, Consumer<String> onFailure) {
-      settleSuccess(onSuccess, onFailure);
+      settleSuccess(onSuccess, onFailure, null);
+    }
+
+    /** {@code checkAgain} takes the place of a success that has to wait, and calls this again. */
+    void completeSuccess(Runnable onSuccess, Consumer<String> onFailure, Runnable checkAgain) {
+      settleSuccess(onSuccess, onFailure, checkAgain);
     }
 
     void completeFailure(String detail, Consumer<String> onFailure) {
@@ -20695,7 +20704,8 @@ public class Leelaz {
       return true;
     }
 
-    private void settleSuccess(Runnable onSuccess, Consumer<String> onFailure) {
+    private void settleSuccess(
+        Runnable onSuccess, Consumer<String> onFailure, Runnable checkAgain) {
       synchronized (this) {
         if (settled.get() || fenceSuccessPending) {
           return;
@@ -20704,6 +20714,7 @@ public class Leelaz {
           fenceSuccessPending = true;
           deferredSuccess = onSuccess;
           deferredFailure = onFailure;
+          deferredCheck = checkAgain;
           return;
         }
         settled.set(true);
@@ -20720,6 +20731,7 @@ public class Leelaz {
         fenceSuccessPending = false;
         deferredSuccess = null;
         deferredFailure = null;
+        deferredCheck = null;
       }
       try {
         if (onFailure != null) {
@@ -20733,6 +20745,7 @@ public class Leelaz {
     private void releaseBoardSyncLease() {
       Runnable success;
       Consumer<String> failure;
+      Runnable checkAgain;
       synchronized (this) {
         if (pendingBoardSyncCount <= 0) {
           return;
@@ -20741,14 +20754,17 @@ public class Leelaz {
         if (pendingBoardSyncCount != 0 || !fenceSuccessPending || settled.get()) {
           return;
         }
-        settled.set(true);
+        checkAgain = deferredCheck;
+        settled.set(checkAgain == null);
         fenceSuccessPending = false;
         success = deferredSuccess;
         failure = deferredFailure;
         deferredSuccess = null;
         deferredFailure = null;
+        deferredCheck = null;
       }
-      finishSuccess(success, failure);
+      if (checkAgain == null) finishSuccess(success, failure);
+      else runAsCompletionFenceOwner(checkAgain);
     }
 
     private void finishSuccess(Runnable onSuccess, Consumer<String> onFailure) {
@@ -24911,7 +24927,7 @@ public class Leelaz {
               if (settled.get()) return;
               boolean isTimeUp = System.nanoTime() - replyExpectedBy >= 0;
               if (isTimeUp && !awaitsMove) {
-                settleFailure("board synchronization response timeout", null);
+                timeIsUp();
                 return;
               }
               boolean authorityEnded = hasEnded(authority);
@@ -24935,7 +24951,7 @@ public class Leelaz {
                   && authority.engine.timeToReply(authority.binding, since, limit) <= 0
                   && (mirror == null
                       || mirror.engine.timeToReply(mirror.binding, since, limit) <= 0)) {
-                settleFailure("board synchronization response timeout", null);
+                timeIsUp();
               }
             }
 
@@ -24945,6 +24961,11 @@ public class Leelaz {
             }
           };
       scheduleBoardSynchronizationTimeout(timer, wait, 50L, settled);
+    }
+
+    /** Unless the engine was sent another board meanwhile, which has a time of its own. */
+    private void timeIsUp() {
+      if (!follow()) settleFailure("board synchronization response timeout", null);
     }
 
     /** Turned off or restarted: neither says anything about the engine that comes next. */

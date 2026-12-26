@@ -5314,6 +5314,75 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** The engine is slow with its reply alone, and has taken all of the earlier board by then. */
+  @ParameterizedTest
+  @CsvSource({
+    "add, B, analyzes", "add, A, opens a record", "switch the primary, C, clears it",
+    "restart the primary, A, analyzes", "restart the primary by itself, A, resizes it",
+    "add, B, does nothing"
+  })
+  void aLaterBoardHasTheWholeTimeToBeConfirmed(
+      String change, String confirming, String action,
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    boolean automatic = change.endsWith("by itself");
+    boolean primary = !change.equals("add");
+    try (PairGame game = new PairGame(root, "KataGo", automatic ? "B" : null)) {
+      OrderedStartLeelaz engine = beginAChangeThatWaitsFor(game, change, confirming, 4000L);
+      Path hold = GameGtpFixture.hold(game.directory, confirming);
+      Files.writeString(hold, "name");
+      Thread.sleep(2000L);
+      if (action.equals("does nothing")) {
+        awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.FAILED);
+        assertFalse(engine.isLoaded());
+        Files.delete(hold);
+        return;
+      }
+      theUser(game, action);
+      Thread.sleep(2700L);
+      if (!automatic) {
+        assertEquals(EngineManager.EngineSwitchUiPhase.SWITCHING, phase(game, primary));
+      }
+      Files.delete(hold);
+      if (!automatic) awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.ACTIVE);
+      awaitCondition(engine::isLifecycleFree, () -> "still restarting, " + game, 15);
+      assertTrue(engine.isLoaded(), game::toString);
+      game.awaitEverywhere(PairGame.shown());
+    }
+  }
+
+  /** The restart has compared the board, and still waits for a restore that somebody else began. */
+  @ParameterizedTest
+  @ValueSource(strings = {"moves", "clears it", "does nothing"})
+  void anAutomaticRestartBringsWhatTheUserDoesWhileItWaitsForARestore(
+      String action, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      Leelaz primary =
+          beginAChangeThatWaitsFor(game, "restart the primary by itself", "A", 20_000L);
+      Leelaz.ExactSnapshotRestoreAdmission restore =
+          primary.captureExactSnapshotRestoreAdmission(
+              Leelaz.ExactSnapshotRestoreOwner.BOARD_SYNC, null, Lizzie.leelaz2);
+      Object claim = getLeelazField(primary, "lifecycleCompletionClaim");
+      Files.delete(GameGtpFixture.hold(game.directory, "A"));
+      awaitCondition(
+          () -> {
+            try {
+              return (boolean) getField(claim, "fenceSuccessPending");
+            } catch (ReflectiveOperationException failure) {
+              throw new AssertionError(failure);
+            }
+          },
+          () -> "it does not wait, " + game,
+          15);
+      if (!action.equals("does nothing")) theUser(game, action);
+      restore.completeBoardSync();
+      awaitCondition(
+          () -> primary.isLifecycleFree() && Lizzie.leelaz2.isLifecycleFree(),
+          () -> "still restarting, " + game,
+          15);
+      awaitTheBoardEverywhere(game);
+    }
+  }
+
   /** Whoever opens the record asks about its rules, and the restart does not ask again. */
   @ParameterizedTest
   @ValueSource(strings = {"accepts them", "refuses them", "moves after accepting them"})
