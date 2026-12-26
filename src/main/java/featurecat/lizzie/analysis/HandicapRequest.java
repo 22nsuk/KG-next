@@ -4,9 +4,10 @@ import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardHistoryNode;
 import featurecat.lizzie.rules.Stone;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
-import java.util.Optional;
-import java.util.stream.Stream;
+import java.util.Set;
 import javax.swing.SwingUtilities;
 import javax.swing.Timer;
 
@@ -131,15 +132,34 @@ public final class HandicapRequest implements Runnable, Leelaz.CommandSendFailur
     if (game.waits()) endWithoutStones(Leelaz.gtpResponsePayload(reply));
   }
 
-  static List<int[]> stonesIn(String answer) {
-    return Stream.of(answer.split("\\s+"))
-        .map(Board::asCoordinates)
-        .flatMap(Optional::stream)
-        .toList();
+  /** None unless each word is a point of the board, and no two are the same one. */
+  private static List<int[]> stonesIn(String answer) {
+    List<int[]> stones = new ArrayList<>();
+    Set<Integer> points = new HashSet<>();
+    for (String word : answer.trim().split("\\s+")) {
+      int[] stone = Board.asCoordinates(word).orElse(null);
+      if (stone == null
+          || !Board.isValid(stone[0], stone[1])
+          || !points.add(Board.getIndex(stone[0], stone[1]))) return List.of();
+      stones.add(stone);
+    }
+    return stones;
+  }
+
+  /** The answer to a request that was typed into the console, where no game waits for it. */
+  static void takeFromConsole(Leelaz engine, String answer) {
+    List<int[]> stones = stonesIn(answer);
+    if (stones.isEmpty()) {
+      engine.holdsUnusedMove = true;
+      SwingUtilities.invokeLater(() -> AwaitedEngineMove.sendTheBoardAgain(engine));
+      return;
+    }
+    place(stones);
+    SwingUtilities.invokeLater(() -> sendTheStonesToTheSecondary(engine, () -> {}));
   }
 
   /** Puts the stones that the engine has named on the board. White plays next. */
-  static void place(List<int[]> stones) {
+  private static void place(List<int[]> stones) {
     Board board = Lizzie.board;
     board.hasStartStone = true;
     for (int[] stone : stones) {
@@ -151,11 +171,12 @@ public final class HandicapRequest implements Runnable, Leelaz.CommandSendFailur
   }
 
   /**
-   * The secondary is not asked, as it may choose other stones. It gets those of {@code primary}. A
-   * switch to it that is still at work could fail if another restore came between, so this waits
-   * for its end. To be called on the event thread, where {@code then} runs as well.
+   * The secondary is not asked, as it may choose other stones. It gets those of {@code primary}, or
+   * is turned off if it does not take them. A switch to it that is still at work could fail if
+   * another restore came between, so this waits for its end. To be called on the event thread,
+   * where {@code then} runs as well.
    */
-  static void sendTheStonesToTheSecondary(Leelaz primary, Runnable then) {
+  private static void sendTheStonesToTheSecondary(Leelaz primary, Runnable then) {
     Leelaz secondary = EngineManager.secondaryInUse();
     if (secondary == null) {
       then.run();
@@ -167,13 +188,31 @@ public final class HandicapRequest implements Runnable, Leelaz.CommandSendFailur
       later.start();
       return;
     }
+    Object incarnation = secondary.engineIncarnationSnapshot();
     primary.beginMissedMoveRestore();
     Lizzie.board.resendMoveToSecondary(
         secondary,
-        () -> {
-          primary.endMissedMoveRestore(true);
-          SwingUtilities.invokeLater(then);
+        confirmed -> {
+          // Seen at once as well, as the change may be over by the time of the event.
+          boolean hasOrGetsIt = confirmed || isInAChange(secondary);
+          SwingUtilities.invokeLater(
+              () -> {
+                try {
+                  // First, as the secondary gets a copy of what the primary is asked next.
+                  if (!hasOrGetsIt && !isInAChange(secondary)) {
+                    EngineManager.turnOffSecondaryWithoutBoard(secondary, incarnation);
+                  }
+                } finally {
+                  primary.endMissedMoveRestore(true);
+                }
+                then.run();
+              });
         });
+  }
+
+  /** Not a refusal then: the change of either engine sends the board to it, or replaces it. */
+  private static boolean isInAChange(Leelaz secondary) {
+    return secondary.isHeldByAnEngineChange() || isSwitching(false);
   }
 
   private static boolean isSwitching(boolean main) {

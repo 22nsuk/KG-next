@@ -948,19 +948,22 @@ public class NewAnaGameDialog extends JDialog {
               // placeHandicap(handicap);
               //  }
               Lizzie.leelaz.komi(komi);
+              Leelaz player = Lizzie.leelaz;
+              Lizzie.frame.beginPendingAnalysisGame(NewAnaGameDialog.this, () -> begin(player));
+            }
+
+            private void begin(Leelaz player) {
               Runnable begins =
                   () -> {
                     Lizzie.frame.allowPlaceStone = true;
                     Lizzie.leelaz.startSearchOfAnalysisGame();
                   };
-              if (asksForHandicap && !Lizzie.leelaz.isZen) {
-                Leelaz player = Lizzie.leelaz;
-                SwingUtilities.invokeLater(
-                    () -> Lizzie.frame.startWithHandicap(player, handicap, begins));
+              if (asksForHandicap && !player.isZen) {
+                Lizzie.frame.startWithHandicap(player, handicap, begins);
                 return;
               }
               if (!checkContinuePlay.isSelected()
-                  && Lizzie.leelaz.isZen
+                  && player.isZen
                   && Board.boardWidth == 19
                   && Board.boardHeight == 19) {
                 placeHandicap(handicap);
