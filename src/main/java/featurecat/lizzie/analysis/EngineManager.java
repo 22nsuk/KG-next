@@ -5022,6 +5022,7 @@ public class EngineManager {
       accepted = canUseCatalog(catalog);
       if (accepted && prepared != null) {
         prepared.initialStartupSynchronization.afterClose = keepCatalogDuringStart();
+        restarts.put(main, prepared.initialStartupSynchronization.admission);
       }
     }
     if (!accepted) {
@@ -6633,6 +6634,9 @@ public class EngineManager {
   /** Starts without a switch transaction that keep the list. Guarded by the selection lock. */
   private int startsKeepingCatalog;
 
+  /** The last restart of the primary (true) and the secondary. Guarded by the selection lock. */
+  private final Map<Boolean, InitialEngineSyncAdmission> restarts = new java.util.HashMap<>();
+
   /**
    * An engine start has stopped its previous engine, or never had one, so ending it because of a
    * save would leave no engine at all. It keeps the list and the numbers it was accepted with until
@@ -6753,7 +6757,10 @@ public class EngineManager {
   private EngineSwitchTransaction tryBeginEngineSwitchTransaction(
       boolean main, int targetIndex, Leelaz targetEngine) {
     return changeEngineAuthority(() -> {
-      if (awaitsSavedCatalog()) return null;
+      // A restart has no transaction. While it holds its engine, a selection would be refused only
+      // after it has replaced the restart in the tracker, and the restart could not end any more.
+      InitialEngineSyncAdmission restart = restarts.get(main);
+      if (awaitsSavedCatalog() || (restart != null && restart.isActive())) return null;
       return tryBeginEngineSwitchTransaction(
           main,
           targetIndex,

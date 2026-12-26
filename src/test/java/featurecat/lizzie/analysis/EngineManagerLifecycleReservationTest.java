@@ -4788,6 +4788,163 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** The user is told so once, and can choose as soon as the engine runs again. */
+  @ParameterizedTest
+  @CsvSource({
+    "restart the primary, chooses another, starts",
+    "restart the primary, chooses another, gets the board",
+    "restart the primary, chooses another, gets a later board",
+    "restart the primary, restarts it again, starts",
+    "restart the primary, restarts it again, gets the board",
+    "restart the primary, turns it off, starts",
+    "restart the primary, turns it off, gets the board",
+    "restart the secondary, chooses another, starts",
+    "restart the secondary, chooses another, gets the board",
+    "restart the secondary, restarts it again, starts",
+    "restart the secondary, restarts it again, gets the board",
+    "restart the primary by itself, chooses another, starts",
+    "restart the primary by itself, chooses another, gets the board",
+    "switch the primary, chooses another, starts",
+    "switch the primary, chooses another, gets the board"
+  })
+  void aRefusedRequestLeavesTheStartOfAnEngineAlone(
+      String change, String request, String during, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    boolean primary = !change.endsWith("the secondary");
+    try (PairGame game = new PairGame(root, "KataGo", primary ? null : "B")) {
+      TrustedUpdateEngineManager manager = game.pair.manager;
+      boolean automatic = change.endsWith("by itself");
+      String name = change.startsWith("switch") ? "C" : primary ? "A" : "B";
+      Runnable ask = request(manager, request, primary, name.equals("C") ? 0 : 2);
+      Runnable goOn = beginAChangeHeldWhile(game, change, name, during);
+      String stones = PairGame.shown();
+      long begun = manager.engineSwitchUiSnapshot(primary).token();
+      SwingUtilities.invokeAndWait(ask);
+      awaitCondition(() -> manager.refusals.get() == 1, () -> "not refused, " + game, 15);
+      goOn.run();
+      if (!automatic) {
+        awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.ACTIVE);
+        assertEquals(begun, manager.engineSwitchUiSnapshot(primary).token());
+      }
+      game.awaitEverywhere(stones);
+      Leelaz started = primary ? Lizzie.leelaz : Lizzie.leelaz2;
+      assertSame(game.created.get(name), started);
+      assertTrue(started.isLoaded());
+      assertEquals(1, manager.refusals.get());
+      if (!request.equals("chooses another") || name.equals("C")) return;
+      awaitCondition(started::isLifecycleFree, () -> "still restarting, " + game, 15);
+      SwingUtilities.invokeAndWait(ask);
+      awaitChosen(game, "C", primary);
+    }
+  }
+
+  /** From then on the restart no longer holds the engine, and makes way for what comes next. */
+  @ParameterizedTest
+  @CsvSource({
+    "restart the primary, chooses another, C",
+    "restart the primary, restarts it again, A",
+    "restart the secondary, chooses another, C",
+    "restart the secondary, restarts it again, B"
+  })
+  void aRequestIsTakenWhileARestartedEngineConfirmsTheBoard(
+      String change, String request, String chosen, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    boolean primary = change.endsWith("the primary");
+    try (PairGame game = new PairGame(root, "KataGo", primary ? null : "B")) {
+      TrustedUpdateEngineManager manager = game.pair.manager;
+      String name = primary ? "A" : "B";
+      beginAChangeThatWaitsFor(game, change, name, 20_000L);
+      long before = manager.engineSwitchUiSnapshot(primary).token();
+      SwingUtilities.invokeAndWait(request(manager, request, primary, 2));
+      awaitCondition(
+          () -> manager.engineSwitchUiSnapshot(primary).token() > before,
+          () -> "not taken, " + game,
+          15);
+      Files.delete(GameGtpFixture.hold(game.directory, name));
+      awaitChosen(game, chosen, primary);
+      assertEquals(0, manager.refusals.get());
+    }
+  }
+
+  @Test
+  void theUserChoosesAnotherEngineAfterARestartThatFailed(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      Leelaz engine = Lizzie.leelaz;
+      Runnable goOn = beginAChangeHeldWhile(game, "restart the primary", "A", "starts");
+      processOf(engine).destroyForcibly().waitFor();
+      goOn.run();
+      awaitPhase(game, true, EngineManager.EngineSwitchUiPhase.FAILED);
+      awaitCondition(engine::isLifecycleFree, () -> "still restarting, " + game, 15);
+      SwingUtilities.invokeAndWait(() -> game.pair.manager.switchEngine(2, true));
+      awaitChosen(game, "C", true);
+      assertEquals(0, game.pair.manager.refusals.get());
+    }
+  }
+
+  private static Runnable request(
+      EngineManager manager, String request, boolean primary, int another) {
+    return switch (request) {
+      case "chooses another" -> () -> manager.switchEngine(another, primary);
+      case "restarts it again" -> primary ? manager::reStartEngine : manager::reStartEngine2;
+      default -> manager::killThisEngines;
+    };
+  }
+
+  private static void awaitChosen(PairGame game, String name, boolean primary) throws Exception {
+    awaitCondition(
+        () -> {
+          var shown = game.pair.manager.engineSwitchUiSnapshot(primary);
+          return shown.phase() == EngineManager.EngineSwitchUiPhase.ACTIVE
+              && shown.targetName().equals(name);
+        },
+        () -> name + " is not chosen, " + phase(game, primary) + ", " + game,
+        20);
+    game.awaitEverywhere(PairGame.shown());
+    assertSame(game.created.get(name), primary ? Lizzie.leelaz : Lizzie.leelaz2);
+    assertTrue(game.created.get(name).isLoaded());
+  }
+
+  /** The engine called {@code name} does not get past that part until the returned action runs. */
+  private static Runnable beginAChangeHeldWhile(
+      PairGame game, String change, String name, String during) throws Exception {
+    OrderedStartLeelaz engine = game.created.get(name);
+    if (during.equals("starts")) {
+      beginWithTwoStones(game);
+      CountDownLatch held = new CountDownLatch(1);
+      CountDownLatch goOn = new CountDownLatch(1);
+      engine.beforeCommand(
+          "boardsize 19",
+          () -> {
+            held.countDown();
+            assertTrue(goOn.await(30, TimeUnit.SECONDS));
+          });
+      game.change(() -> change(game.pair.manager, change));
+      assertTrue(held.await(15, TimeUnit.SECONDS), game::toString);
+      return goOn::countDown;
+    }
+    // Only setup stones make the restore wait for the engine, which gets them from a file.
+    Path hold = GameGtpFixture.hold(game.directory, name);
+    Path setup = Files.writeString(game.directory.resolve("setup"), "loadsgf");
+    int before;
+    if (during.equals("gets a later board")) {
+      beginAChangeThatWaitsFor(game, change, name, 20_000L);
+      before = game.told(name, "loadsgf").size();
+      theUser(game, "opens a record with setup stones");
+      Files.move(setup, hold, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+    } else {
+      theUser(game, "opens a record with setup stones");
+      game.awaitEverywhere(PairGame.shown());
+      engine.restoreTimeoutMillis = 20_000L;
+      before = game.told(name, "loadsgf").size();
+      Files.move(setup, hold);
+      game.change(() -> change(game.pair.manager, change));
+    }
+    awaitCondition(
+        () -> game.told(name, "loadsgf").size() > before, () -> "no restore, " + game, 15);
+    return () -> assertTrue(hold.toFile().delete());
+  }
+
   /** The restore of a record cannot begin while the change sends the board, and tries again. */
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
@@ -15742,8 +15899,17 @@ class EngineManagerLifecycleReservationTest {
     /** An engine without an entry may still run, so the list does not name them all. */
     private final List<Leelaz> createdEngines = new CopyOnWriteArrayList<>();
 
+    /** How often the user was told that an engine is in use. */
+    private final AtomicInteger refusals = new AtomicInteger();
+
     private TrustedUpdateEngineManager(List<Leelaz> engines) {
       super(engines);
+    }
+
+    @Override
+    protected void showForegroundEngineLeaseInUse() {
+      refusals.incrementAndGet();
+      super.showForegroundEngineLeaseInUse();
     }
 
     @Override
