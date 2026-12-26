@@ -1376,6 +1376,60 @@ class EngineManagerLifecycleReservationTest {
   }
 
   /**
+   * The engines of an engine game do not hear of a pass that the user makes in it. If the board took
+   * one, the next move would not fit and the game would never go on.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "Gnugo, genmove, P", "Gnugo, analysis, P", "KataGo, genmove, P", "KataGo, analysis, P",
+    "Gnugo, genmove, P on the separate board", "Gnugo, analysis, change of the turn"
+  })
+  void anEngineGameDoesNotTakeAPassOfTheUser(
+      String program, String how, String way, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, program, null)) {
+      Runnable pass =
+          () -> {
+            if (way.equals("change of the turn")) {
+              Lizzie.board.changeNextTurnForTheUser();
+              return;
+            }
+            java.awt.event.KeyEvent key =
+                new java.awt.event.KeyEvent(
+                    new javax.swing.JPanel(), java.awt.event.KeyEvent.KEY_PRESSED, 0L, 0,
+                    java.awt.event.KeyEvent.VK_P, 'p');
+            if (way.equals("P")) new featurecat.lizzie.gui.Input().keyPressed(key);
+            else new featurecat.lizzie.gui.InputIndependentMainBoard().keyPressed(key);
+          };
+      game.startsAnEngineGame(how.equals("genmove"));
+      game.enginesPlay(
+          List.of("C17", "Q16", "D16", "R4"),
+          0,
+          () -> {
+            SwingUtilities.invokeAndWait(pass);
+            return null;
+          });
+      awaitCondition(
+          () -> PairGame.shown().equals("{C17=B, D16=B, Q16=W, R4=W}"),
+          () -> "the game does not go on, " + Lizzie.engineGame.current() + ", " + game,
+          15);
+      assertEquals(4, Lizzie.board.getHistory().getMoveNumber());
+      if (how.equals("genmove")) game.awaitAsked("A", 3);
+      else game.awaitAnalysisAfter("A", "W R4");
+      // Without an engine game the same key passes.
+      SwingUtilities.invokeAndWait(Lizzie.engineGame::stop);
+      game.awaitNoEngineGame();
+      SwingUtilities.invokeAndWait(
+          () -> {
+            Lizzie.leelaz.canAddPlayer = false;
+            pass.run();
+          });
+      assertEquals(5, Lizzie.board.getHistory().getMoveNumber());
+      assertTrue(Lizzie.board.getData().isPassNode());
+    }
+  }
+
+  /**
    * The second pass decides the game at once. Its engine only analyses, so it does not have that
    * pass yet; whether and when it takes it changes nothing about the game.
    */

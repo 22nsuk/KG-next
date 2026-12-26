@@ -3192,7 +3192,7 @@ public class Menu extends JMenuBar {
         new ActionListener() {
           @Override
           public void actionPerformed(ActionEvent e) {
-            Lizzie.board.pass();
+            Lizzie.board.passOfTheUser();
           }
         });
     gameMenu.add(playPassMove);
@@ -7332,7 +7332,7 @@ public class Menu extends JMenuBar {
     playPass.addActionListener(
         new ActionListener() {
           public void actionPerformed(ActionEvent e) {
-            Lizzie.board.pass();
+            Lizzie.board.passOfTheUser();
           }
         });
     //  this.add(playPass);
@@ -8154,7 +8154,7 @@ public class Menu extends JMenuBar {
       btnChangeTurn.addActionListener(
           new ActionListener() {
             public void actionPerformed(ActionEvent e) {
-              Lizzie.board.changeNextTurn();
+              Lizzie.board.changeNextTurnForTheUser();
             }
           });
 
