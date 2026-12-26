@@ -14,7 +14,6 @@ import java.awt.Container;
 import java.awt.Robot;
 import java.awt.Toolkit;
 import java.awt.Window;
-import java.awt.datatransfer.DataFlavor;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -245,7 +244,8 @@ public class EngineStartupDiagnosticsDesktopTest {
     // Copy error action
     SwingUtilities.invokeAndWait(() -> button(dialog, "EngineFailedMessage.copyError").doClick());
     String copied =
-        (String) Toolkit.getDefaultToolkit().getSystemClipboard().getData(DataFlavor.stringFlavor);
+        DesktopProbeProcess.copiedText(
+            Toolkit.getDefaultToolkit().getSystemClipboard(), diagnostic.attemptId());
     JSONObject copy = new JSONObject(copied);
     assertEquals(diagnostic.attemptId(), copy.getString("attemptId"));
     assertEquals(diagnostic.engineId(), copy.getString("engineId"));

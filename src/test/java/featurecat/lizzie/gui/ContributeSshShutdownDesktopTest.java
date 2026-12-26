@@ -14,7 +14,6 @@ import java.awt.Component;
 import java.awt.Container;
 import java.awt.Toolkit;
 import java.awt.Window;
-import java.awt.datatransfer.DataFlavor;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
@@ -290,8 +289,8 @@ public class ContributeSshShutdownDesktopTest {
       assertNotNull(copyButton);
       copyButton.doClick();
     });
-    String copied = (String) Toolkit.getDefaultToolkit().getSystemClipboard()
-        .getData(DataFlavor.stringFlavor);
+    String copied = DesktopProbeProcess.copiedText(
+        Toolkit.getDefaultToolkit().getSystemClipboard(), diagnostic.attemptId());
     assertNoPrivateText(copied);
     JSONObject copy = new JSONObject(copied);
     assertEquals(diagnostic.attemptId(), copy.getString("attemptId"));

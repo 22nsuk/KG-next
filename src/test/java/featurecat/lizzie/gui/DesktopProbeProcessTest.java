@@ -10,6 +10,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.awt.datatransfer.Clipboard;
+import java.awt.datatransfer.StringSelection;
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.nio.file.Files;
@@ -233,6 +235,20 @@ class DesktopProbeProcessTest {
     String expected = "last phase=launch; " + source + "org.opentest4j.AssertionFailedError: a.a.";
     assertTrue(reason.startsWith(expected), reason);
     assertEquals("last phase=launch; ".length() + 303, reason.length());
+  }
+
+  @Test
+  void textThatTheApplicationDidNotCopyIsNotReadOrNamed() throws Exception {
+    Clipboard clipboard = new Clipboard("memory");
+    clipboard.setContents(new StringSelection("{\"attemptId\": \"a-1\"}"), null);
+    assertEquals("{\"attemptId\": \"a-1\"}", DesktopProbeProcess.copiedText(clipboard, "a-1"));
+
+    clipboard.setContents(new StringSelection("{\"attemptId\": copied}"), null);
+    AssertionError failed =
+        assertThrows(
+            AssertionError.class, () -> DesktopProbeProcess.copiedText(clipboard, "a-1"));
+    assertEquals(
+        "The clipboard does not hold what the application copied: a-1", failed.getMessage());
   }
 
   @Test

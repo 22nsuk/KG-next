@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 import java.awt.GraphicsEnvironment;
 import java.awt.Rectangle;
+import java.awt.datatransfer.Clipboard;
+import java.awt.datatransfer.DataFlavor;
 import java.awt.Robot;
 import java.io.File;
 import java.io.IOException;
@@ -347,6 +349,18 @@ final class DesktopProbeProcess {
 
   private static String withoutPath(String line) {
     return PATH_AND_REST.matcher(line).replaceFirst("<path>");
+  }
+
+  /**
+   * The text that the application copied, which {@code mark} tells apart. Another program can copy
+   * something at any time. Reading that as JSON, or naming it in a message, would put it in the log.
+   */
+  static String copiedText(Clipboard clipboard, String mark) throws Exception {
+    String copied = (String) clipboard.getData(DataFlavor.stringFlavor);
+    if (!copied.contains(mark)) {
+      throw new AssertionError("The clipboard does not hold what the application copied: " + mark);
+    }
+    return copied;
   }
 
   static Set<Long> protectedProcessIds(ProcessHandle current) {
