@@ -2245,7 +2245,7 @@ public class Board {
         confirmation.cancel();
         return false;
       }
-      confirmation.execute(prepared::execute);
+      confirmation.execute(prepared::execute, prepared::discard);
       CompletableFuture<Void> confirmed = new CompletableFuture<>();
       confirmation.confirm(
           () -> confirmed.complete(null),
@@ -3838,7 +3838,8 @@ public class Board {
                       () -> {
                         restore.run();
                         sendKomiChangedMeanwhile();
-                      });
+                      },
+                      discard);
                   return true;
                 });
         if (!submitted) {
