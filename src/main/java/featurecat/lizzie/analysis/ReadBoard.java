@@ -2604,8 +2604,18 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
     if (snapshotAnchor != null && snapshotAnchor.previous().isPresent()) {
       return;
     }
+    ArrayList<Movelist> startStones = cloneStartStoneList(preservedRootStartSetup.startStones());
+    // What replays the list would put the stones that are gone from the screen on the board again.
+    Stone[] firstPosition = Lizzie.board.getHistory().getStart().getData().stones;
+    startStones.removeIf(stone -> !isOnPosition(stone, firstPosition));
     Lizzie.board.hasStartStone = true;
-    Lizzie.board.startStonelist = cloneStartStoneList(preservedRootStartSetup.startStones());
+    Lizzie.board.startStonelist = startStones;
+  }
+
+  private static boolean isOnPosition(Movelist move, Stone[] stones) {
+    return !move.ispass
+        && Board.isValid(move.x, move.y)
+        && stones[Board.getIndex(move.x, move.y)] == (move.isblack ? Stone.BLACK : Stone.WHITE);
   }
 
   private ArrayList<Movelist> cloneStartStoneList(ArrayList<Movelist> source) {

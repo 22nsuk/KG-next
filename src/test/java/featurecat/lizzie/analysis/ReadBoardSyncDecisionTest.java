@@ -23,6 +23,7 @@ import featurecat.lizzie.rules.RulesLayerTestHarness;
 import featurecat.lizzie.rules.SGFParser;
 import featurecat.lizzie.rules.Stone;
 import featurecat.lizzie.rules.Zobrist;
+import featurecat.lizzie.rules.extraMoveForTsumego;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.lang.reflect.Field;
@@ -1976,6 +1977,77 @@ class ReadBoardSyncDecisionTest {
           harness.board.getHistory().getMainEnd().getData().isSnapshotNode(),
           "force rebuild should still rebuild to a SNAPSHOT root.");
     }
+  }
+
+  /** Rotating a board without stones sets it up from the start list. */
+  @ParameterizedTest
+  @ValueSource(ints = {1, 3, 6})
+  void startStonesThatLeftTheScreenDoNotComeBackWithATransformation(int transform)
+      throws Exception {
+    try (var ignored = RulesLayerTestHarness.open(BOARD_SIZE)) {
+      ReadBoard readBoard = recognizeBoardWithTwoStartStones();
+
+      showScreen(readBoard, stones());
+      assertArrayEquals(stones(), Lizzie.board.getData().stones);
+      if (transform == 6) Lizzie.board.exchangeBlackWhite();
+      else Lizzie.board.SpinAndMirror(transform);
+
+      assertArrayEquals(stones(), Lizzie.board.getData().stones);
+      assertTrue(Lizzie.board.getMoveList().isEmpty());
+    }
+  }
+
+  @Test
+  void theStartListKeepsOnlyTheStonesThatTheScreenStillShows() throws Exception {
+    try (var ignored = RulesLayerTestHarness.open(BOARD_SIZE)) {
+      ReadBoard readBoard = recognizeBoardWithTwoStartStones();
+
+      showScreen(readBoard, stones(placement(0, 0, Stone.WHITE), placement(1, 0, Stone.WHITE)));
+
+      ArrayList<Movelist> list = Lizzie.board.startStonelist;
+      assertEquals(1, list.size());
+      assertEquals(1, list.get(0).x);
+      assertEquals(0, list.get(0).y);
+      assertFalse(list.get(0).isblack);
+
+      showScreen(readBoard, stones());
+
+      assertTrue(Lizzie.board.startStonelist.isEmpty());
+      assertTrue(Lizzie.board.getHistory().noStoneBoard());
+    }
+  }
+
+  /** Black at 0,0 and White at 1,0 are set up like a life-and-death problem before the start. */
+  private static ReadBoard recognizeBoardWithTwoStartStones() throws Exception {
+    ReadBoard readBoard = allocate(ReadBoard.class);
+    setField(readBoard, "conflictTracker", new SyncConflictTracker());
+    setField(readBoard, "historyJumpTracker", new SyncHistoryJumpTracker());
+    setField(readBoard, "localNavigationTracker", new SyncLocalNavigationTracker());
+    setField(readBoard, "tempcount", new ArrayList<Integer>());
+    readBoard.firstSync = true;
+    Lizzie.frame.readBoard = readBoard;
+    Placement[] setup = {placement(0, 0, Stone.BLACK), placement(1, 0, Stone.WHITE)};
+    Zobrist zobrist = new Zobrist();
+    List<extraMoveForTsumego> added = new ArrayList<>();
+    for (Placement each : setup) {
+      zobrist.toggleStone(each.x, each.y, each.color);
+      extraMoveForTsumego stone = new extraMoveForTsumego();
+      stone.x = each.x;
+      stone.y = each.y;
+      stone.color = each.color;
+      added.add(stone);
+    }
+    Lizzie.board.flattenWithCondition(stones(setup), zobrist, true, added, 0);
+    assertEquals(2, Lizzie.board.startStonelist.size());
+    readBoard.parseLine("start 3 3");
+    return readBoard;
+  }
+
+  private static void showScreen(ReadBoard readBoard, Stone[] stones) throws Exception {
+    ArrayList<Integer> codes = new ArrayList<>();
+    for (int code : snapshot(stones, Optional.empty(), Stone.EMPTY)) codes.add(code);
+    setField(readBoard, "tempcount", codes);
+    invokeSyncBoardStones(readBoard);
   }
 
   @Test
