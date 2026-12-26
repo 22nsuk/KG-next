@@ -13763,7 +13763,24 @@ public class Leelaz {
     }
     // An engine that is off or still starting takes nothing yet. Its own start gives it its setup
     // and the position. The copy would fail, and cancel the command of the primary with it.
-    return this == primaryEngine && secondaryEngine.outputStream != null ? secondaryEngine : null;
+    return this == primaryEngine
+            && secondaryEngine.outputStream != null
+            && !secondaryEngine.hasEnded()
+        ? secondaryEngine
+        : null;
+  }
+
+  /**
+   * Whether this engine was turned off, has died or could not start, and has no new process yet. It
+   * keeps its place in front then, but the other engine must not wait for it. {@code started} and
+   * {@code isDownWithError} follow only while a dead process is cleaned up. Takes no lock, as callers
+   * may hold those of both engines.
+   */
+  private boolean hasEnded() {
+    ReaderStreamBinding binding = readerStreamBinding;
+    return binding == null
+        ? isDownWithError
+        : binding.terminated || binding.readerShutdownRequested;
   }
 
   public void loadSgf(Path sgfFile, Runnable afterConsumed) {
@@ -14184,15 +14201,12 @@ public class Leelaz {
     if (primaryEngine == null || secondaryEngine == null || primaryEngine == secondaryEngine) {
       return null;
     }
-    if (this == primaryEngine) {
-      return gtpCapableRestoreMirror(this, secondaryEngine);
-    }
-    if (this == secondaryEngine) {
-      return gtpCapableRestoreMirror(this, primaryEngine);
-    }
-    return null;
+    Leelaz other =
+        this == primaryEngine ? secondaryEngine : this == secondaryEngine ? primaryEngine : null;
+    return other == null || other.hasEnded() ? null : gtpCapableRestoreMirror(this, other);
   }
 
+  /** The engine in front beside this one that has to follow the board with it, or null. */
   public Leelaz activeComparisonEngine() {
     return resolveLoadSgfMirrorEngine();
   }

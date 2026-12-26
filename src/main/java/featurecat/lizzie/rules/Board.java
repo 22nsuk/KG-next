@@ -2474,24 +2474,7 @@ public class Board {
   }
 
   private Leelaz captureHistoryNavigationMirrorEngine(Leelaz engine) {
-    if (engine == null || Lizzie.config == null || !Lizzie.config.isDoubleEngineMode()) {
-      return null;
-    }
-    if (Lizzie.leelaz == null
-        || Lizzie.leelaz2 == null
-        || Lizzie.leelaz == Lizzie.leelaz2
-        || !engine.hasGtpCapability()
-        || !Lizzie.leelaz.hasGtpCapability()
-        || !Lizzie.leelaz2.hasGtpCapability()) {
-      return null;
-    }
-    if (engine == Lizzie.leelaz) {
-      return Lizzie.leelaz2;
-    }
-    if (engine == Lizzie.leelaz2) {
-      return Lizzie.leelaz;
-    }
-    return null;
+    return engine == null ? null : engine.activeComparisonEngine();
   }
 
   public ArrayList<Movelist> getMoveList() {

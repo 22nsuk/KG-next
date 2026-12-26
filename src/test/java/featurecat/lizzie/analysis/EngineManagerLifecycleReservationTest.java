@@ -3516,6 +3516,164 @@ class EngineManagerLifecycleReservationTest {
     public void renderVarTree(int vw, int vh, boolean changeSize, boolean needGetEnd) {}
   }
 
+  /** It keeps its place beside the primary, and is no partner until it runs again. */
+  @ParameterizedTest
+  @CsvSource({
+    "dies, analyzes", "dies, plays", "dies, takes back", "dies, clears the board",
+    "dies, opens a record", "dies, plays against it",
+    "is turned off, analyzes", "is turned off, plays", "is turned off, takes back",
+    "is turned off, clears the board", "is turned off, opens a record",
+    "is turned off, plays against it",
+    "has just died, analyzes", "has just died, plays"
+  })
+  void thePrimaryGoesOnBesideASecondaryThatHasEnded(
+      String how, String action, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      OrderedStartLeelaz secondary = beginWithTwoStones(game);
+      if (!action.equals("analyzes")) {
+        pressAnalyze();
+        awaitAnalyses(game, "A", 1);
+      }
+      end(game, secondary, how);
+      int analyses = game.told("A", "kata-analyze").size();
+      SwingUtilities.invokeAndWait(
+          () -> {
+            switch (action) {
+              case "analyzes" -> Lizzie.frame.togglePonderMannul();
+              case "plays" -> Lizzie.board.place(4, 4, Stone.BLACK);
+              case "takes back" -> Lizzie.board.previousMove(true);
+              case "clears the board" -> Lizzie.board.clear(false);
+              case "opens a record" ->
+                  featurecat.lizzie.rules.SGFParser.loadFromString("(;SZ[19]KM[7.5]AB[aa][cc])");
+              default -> {
+                Lizzie.frame.isPlayingAgainstLeelaz = true;
+                Lizzie.board.place(4, 4, Stone.BLACK);
+              }
+            }
+          });
+      if (action.equals("plays against it")) {
+        game.awaitAsked("A", 1);
+        game.replies("A", "Q16");
+        awaitCondition(() -> PairGame.shown().equals("{C17=B, D16=W, E15=B, Q16=W}"), game::toString);
+      } else {
+        awaitAnalyses(game, "A", analyses + 1);
+      }
+      awaitCondition(() -> game.known(Lizzie.leelaz).equals(PairGame.shown()), game::toString);
+      assertSame(secondary, Lizzie.leelaz2);
+      assertEquals(0, ((PairGameFrame) Lizzie.frame).restoreFailures);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"dies", "is turned off"})
+  void aSecondaryThatRunsAgainIsAPartnerAgain(
+      String how, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      OrderedStartLeelaz secondary = beginWithTwoStones(game);
+      end(game, secondary, how);
+      pressAnalyze();
+      awaitAnalyses(game, "A", 1);
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.place(4, 4, Stone.BLACK));
+      // One that was turned off is chosen again.
+      if (how.equals("dies")) game.change(game.pair.manager::reStartEngine2);
+      else game.change(() -> game.pair.manager.switchEngine(1, false));
+      awaitCondition(
+          () -> {
+            Leelaz again = Lizzie.leelaz2;
+            return again != null
+                && again.isStarted()
+                && again.isLoaded()
+                && again.isLifecycleFree()
+                && game.known(again).equals("{C17=B, D16=W, E15=B}");
+          },
+          game::toString,
+          15);
+      int before = game.told("B", "kata-analyze").size();
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.place(5, 5, Stone.WHITE));
+      awaitAnalyses(game, "B", before + 1);
+      game.awaitEverywhere("{C17=B, D16=W, E15=B, F14=W}");
+    }
+  }
+
+  /** Neither begins before both have confirmed the board, and both are told the same. */
+  @Test
+  void twoRunningEnginesBeginToAnalyzeTogether(@org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      beginWithTwoStones(game);
+      int toldA = game.told("A", "").size();
+      int toldB = game.told("B", "").size();
+      Files.createFile(GameGtpFixture.hold(game.directory, "B"));
+      int confirmed = game.told("A", "name").size();
+      pressAnalyze();
+      awaitCondition(() -> game.told("A", "name").size() > confirmed);
+      assertEquals(List.of(), game.told("A", "kata-analyze"));
+      Files.delete(GameGtpFixture.hold(game.directory, "B"));
+      awaitAnalyses(game, "A", 1);
+      awaitAnalyses(game, "B", 1);
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.place(4, 4, Stone.BLACK));
+      awaitAnalyses(game, "A", 2);
+      awaitAnalyses(game, "B", 2);
+      List<String> a = game.told("A", "");
+      List<String> b = game.told("B", "");
+      assertEquals(a.subList(toldA, a.size()), b.subList(toldB, b.size()));
+      assertEquals(
+          List.of("play B E15", "kata-analyze"),
+          a.subList(a.size() - 2, a.size()).stream()
+              .map(line -> line.startsWith("kata-analyze") ? "kata-analyze" : line)
+              .toList());
+    }
+  }
+
+  /** The game is over, and both engines have C17 and D16. Returns the secondary. */
+  private static OrderedStartLeelaz beginWithTwoStones(PairGame game) throws Exception {
+    SwingUtilities.invokeAndWait(() -> Lizzie.frame.isPlayingAgainstLeelaz = false);
+    game.userPlays(2, 2);
+    SwingUtilities.invokeAndWait(
+        () -> {
+          Lizzie.board.place(3, 3, Stone.WHITE);
+          Lizzie.leelaz.notPondering();
+        });
+    game.awaitEverywhere("{C17=B, D16=W}");
+    return (OrderedStartLeelaz) Lizzie.leelaz2;
+  }
+
+  /** One that has just died is not cleaned up yet. */
+  private static void end(PairGame game, Leelaz engine, String how) throws Exception {
+    if (how.equals("is turned off")) {
+      // As the menu does: what comes next on the event thread finds it turned off.
+      SwingUtilities.invokeAndWait(game.pair.manager::killThisEngines2);
+      return;
+    }
+    Object process = getLeelazField(engine, "readerStreamBinding");
+    Field terminated = process.getClass().getDeclaredField("terminated");
+    terminated.setAccessible(true);
+    if (how.equals("has just died")) {
+      terminated.setBoolean(process, true);
+      return;
+    }
+    processOf(engine).destroyForcibly();
+    awaitCondition(
+        () -> {
+          try {
+            return terminated.getBoolean(process);
+          } catch (IllegalAccessException failure) {
+            throw new AssertionError(failure);
+          }
+        });
+  }
+
+  private static void pressAnalyze() throws Exception {
+    SwingUtilities.invokeAndWait(() -> Lizzie.frame.togglePonderMannul());
+  }
+
+  private static void awaitAnalyses(PairGame game, String engine, int times) throws Exception {
+    awaitCondition(
+        () -> game.told(engine, "kata-analyze").size() >= times,
+        () -> engine + " did not analyze, " + game + ", told " + game.told(engine, ""),
+        15);
+  }
+
   /** An engine thinks longer than it has to confirm its board, and gets the board all the same. */
   @ParameterizedTest
   @CsvSource({

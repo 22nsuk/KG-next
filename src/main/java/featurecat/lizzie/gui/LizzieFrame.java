@@ -6397,9 +6397,8 @@ public class LizzieFrame extends JFrame {
     }
     Runnable resubmit =
         () -> {
-          if (Lizzie.config == null
-              || Lizzie.config.isDoubleEngineMode()
-              || !isCurrentKifuRulesRequest(root, rulesTarget, primary, primaryGeneration, null)
+          // The other engine may have left with the comparison mode, or have ended in its place.
+          if (!isCurrentKifuRulesRequest(root, rulesTarget, primary, primaryGeneration, null)
               || !primary.isCurrentEngineIncarnationToken(primaryIncarnation)) {
             return;
           }

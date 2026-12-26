@@ -2719,16 +2719,26 @@ class PositionConfirmedRollbackTest {
 
   @Test
   void leavingComparisonDuringManualRulesConvergenceRestoresRemainingPrimary() throws Exception {
-    assertComparisonExitRestoresPrimary(false);
+    assertComparisonExitRestoresPrimary(false, () -> Lizzie.config.toggleExtraMode(0));
+  }
+
+  @Test
+  void aSecondaryThatEndsDuringManualRulesConvergenceRestoresRemainingPrimary() throws Exception {
+    assertComparisonExitRestoresPrimary(false, () -> Lizzie.leelaz2.normalQuit());
   }
 
   @Test
   void leavingComparisonBeforeQueuedCompletionResumesRemainingPrimary() throws Exception {
-    assertComparisonExitRestoresPrimary(true);
+    assertComparisonExitRestoresPrimary(true, () -> Lizzie.config.toggleExtraMode(0));
   }
 
-  private void assertComparisonExitRestoresPrimary(boolean exitBeforeEdtCompletion)
-      throws Exception {
+  @Test
+  void aSecondaryThatEndsBeforeQueuedCompletionResumesRemainingPrimary() throws Exception {
+    assertComparisonExitRestoresPrimary(true, () -> Lizzie.leelaz2.normalQuit());
+  }
+
+  private void assertComparisonExitRestoresPrimary(
+      boolean exitBeforeEdtCompletion, Runnable exit) throws Exception {
     try (Harness harness = Harness.open()) {
       Lizzie.config.extraMode = ExtraMode.Double_Engine;
       Lizzie.config.uiConfig = new org.json.JSONObject();
@@ -2782,14 +2792,14 @@ class PositionConfirmedRollbackTest {
                 exitEventEntered.countDown();
                 try {
                   assertTrue(allowExit.await(3, TimeUnit.SECONDS));
-                  Lizzie.config.toggleExtraMode(0);
+                  exit.run();
                 } catch (Throwable failure) {
                   exitFailure.set(failure);
                 }
               });
           assertTrue(exitEventEntered.await(2, TimeUnit.SECONDS));
         } else {
-          Lizzie.config.toggleExtraMode(0);
+          exit.run();
         }
         mirror.dispatchReaderLineForTest(
             "=" + mirrorQuery.substring(0, mirrorQuery.indexOf(' ')) + " " + rules.toGtpArgument());
