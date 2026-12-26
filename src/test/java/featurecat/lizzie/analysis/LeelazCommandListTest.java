@@ -15,6 +15,10 @@ import featurecat.lizzie.rules.BoardHistoryList;
 import java.io.ByteArrayOutputStream;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import javax.swing.SwingUtilities;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -130,6 +134,22 @@ class LeelazCommandListTest {
     engine.installFreshCommandOutputForTest(sent);
     engine.clearCacheIfSupported();
     assertFalse(sent.toString().contains("clear_cache"));
+  }
+
+  /** An engine that reads nothing for a while would stop the whole program. */
+  @Test
+  void theCacheIsNotClearedOnTheEventThread() throws Exception {
+    BlockingQueue<Boolean> writtenOnEventThread = new LinkedBlockingQueue<>();
+    engine.installFreshCommandOutputForTest(
+        new ByteArrayOutputStream() {
+          @Override
+          public void flush() {
+            writtenOnEventThread.add(SwingUtilities.isEventDispatchThread());
+          }
+        });
+    engine.isKatago = true;
+    SwingUtilities.invokeAndWait(engine::clearCacheIfSupported);
+    assertEquals(false, writtenOnEventThread.poll(5, TimeUnit.SECONDS));
   }
 
   @ParameterizedTest

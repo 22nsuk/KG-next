@@ -18816,6 +18816,8 @@ public class LizzieFrame extends JFrame {
     // TODO Auto-generated method stub
     Lizzie.board.clearbestmoves();
     Lizzie.leelaz.clearCacheIfSupported();
+    Leelaz secondary = Lizzie.leelaz.activeComparisonEngine();
+    if (secondary != null) secondary.clearCacheIfSupported();
     if (Lizzie.leelaz.isPondering()) Lizzie.leelaz.ponder();
     refresh();
   }

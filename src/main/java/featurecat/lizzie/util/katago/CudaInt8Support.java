@@ -62,6 +62,9 @@ public final class CudaInt8Support {
   static final int MAX_EVIDENCE_LENGTH = 180;
   private static final int MAX_STORED_LINES = 16;
 
+  // Up to KataGo a51f2e03 INT8 covers the two kinds of projections separately, and an engine that
+  // cannot run it stops. From KG-next's KataGo pull request 107 one line covers the whole model, and
+  // an engine that cannot run it says why and goes on in FP16. Both generations are in use.
   static final String QKV_LINE = "using INT8 for attention QKV projections";
   static final String FFN_LINE = "using INT8 for transformer FFN projections";
   static final String GRAPHS_LINE = "using CUDA graphs for forward passes";
@@ -69,6 +72,10 @@ public final class CudaInt8Support {
   static final String NO_CUTLASS = "compiled without CUTLASS";
   static final String ATTENTION_SHAPE_REJECTED = "INT8 does not support this attention shape";
   static final String FFN_SHAPE_REJECTED = "INT8 does not support this FFN shape";
+  static final String BLOCKS_LINE = "using INT8 for transformer blocks";
+  static final String NOT_USED = "not using INT8, since ";
+  static final String BUILD_WITHOUT_INT8 = "ignoring cudaUseInt8 = true";
+  static final String CALIBRATION_FAILED = "INT8 calibration failed: ";
 
   private static final Pattern WINDOWS_DRIVER = Pattern.compile("^(\\d+)\\.(\\d+)$");
   private static final Pattern COMPUTE_CAPABILITY = Pattern.compile("^\\d+\\.\\d+$");
@@ -285,6 +292,7 @@ public final class CudaInt8Support {
     UNSUPPORTED_GPU_OR_BUILD(Int8Decision.OFF_ENGINE),
     UNSUPPORTED_BUILD(Int8Decision.OFF_ENGINE),
     NOT_APPLICABLE_MODEL(Int8Decision.OFF_MODEL),
+    UNSUPPORTED_SETTINGS(Int8Decision.OFF_SETTINGS),
     NO_GRAPHS(Int8Decision.OFF_NO_GRAPHS),
     GRAPHS_MISMATCH(Int8Decision.OFF_GRAPHS_MISMATCH),
     UNCONFIRMED(Int8Decision.OFF_UNCONFIRMED),
@@ -342,7 +350,16 @@ public final class CudaInt8Support {
     boolean success =
         finished && exitCode == 0 && throughput && !parserFailure && failureLine.isEmpty();
     if (success) {
-      if (qkv && ffn) {
+      if (text.contains(CALIBRATION_FAILED)) {
+        return outcome(ProbeVerdict.FAILED, expectGraphs, graphs, lineWith(text, CALIBRATION_FAILED));
+      }
+      // Each NN server thread logs its own line, so one that does not use INT8 decides.
+      String notUsed = lineWith(text, NOT_USED);
+      if (notUsed.isEmpty()) notUsed = lineWith(text, BUILD_WITHOUT_INT8);
+      if (!notUsed.isEmpty()) {
+        return outcome(notUsedVerdict(notUsed), expectGraphs, graphs, notUsed);
+      }
+      if (text.contains(BLOCKS_LINE) || (qkv && ffn)) {
         if (graphs == expectGraphs) {
           return outcome(ProbeVerdict.SUPPORTED, expectGraphs, graphs, "");
         }
@@ -367,6 +384,24 @@ public final class CudaInt8Support {
         failureLine.orElseGet(
             () -> !finished ? "probe timed out" : lastNonBlankLine(text));
     return outcome(ProbeVerdict.FAILED, expectGraphs, graphs, evidence);
+  }
+
+  /** Why an engine that went on without INT8 did so; a reason not known here is unconfirmed. */
+  private static ProbeVerdict notUsedVerdict(String line) {
+    if (line.contains(BUILD_WITHOUT_INT8) || line.contains("this is a debug build")) {
+      return ProbeVerdict.UNSUPPORTED_BUILD;
+    }
+    if (line.contains("it needs compute capability")) return ProbeVerdict.UNSUPPORTED_GPU_OR_BUILD;
+    if (line.contains("it does not support the blocks of this neural net")) {
+      return ProbeVerdict.NOT_APPLICABLE_MODEL;
+    }
+    if (line.contains("it needs FP16 and NHWC")
+        || line.contains("FP16 is disabled")
+        || line.contains("the config changes the attention kernels")
+        || line.contains("it needs a neural net size of at most 19x19")) {
+      return ProbeVerdict.UNSUPPORTED_SETTINGS;
+    }
+    return ProbeVerdict.UNCONFIRMED;
   }
 
   private static ProbeOutcome outcome(
