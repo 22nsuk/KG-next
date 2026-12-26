@@ -2286,6 +2286,7 @@ class OnlineDialogYikeSessionStateTest {
       Lizzie.board.reopen(5, 5);
       String sgf = "(;SZ[5]RU[%s];B[aa]C[review]TR[cc];W[bb]%s)";
       receiveMergedRecord(dialog, socketIo, sgf.formatted("Japanese", ""));
+      fixture.awaitMovelistRefresh();
       var tree = Lizzie.board.getHistory();
       var originalRules = tree.captureSessionRules();
       var first = tree.getStart().next().orElseThrow();
