@@ -6798,6 +6798,8 @@ class EngineManagerLifecycleReservationTest {
       else {
         playUntilThePairThinks(game);
         game.replies("B", "S5");
+        // Or the restart ends the process before that, and the next one takes this reply.
+        awaitCondition(() -> game.known("B").contains("S5=W"), game::toString, 15);
       }
       switch (event) {
         case "it gets the board" ->
