@@ -23,6 +23,9 @@ import java.util.regex.Pattern;
 public final class GameGtpFixture {
   private static final Pattern SGF_STONES = Pattern.compile("\\b(A?)([BW])((?:\\[[a-s]{2}\\])+)");
 
+  /** The stones of every handicap game. */
+  private static final String HANDICAP = "D4 Q16";
+
   private final Path directory;
   private final String name;
   private final String program;
@@ -32,12 +35,13 @@ public final class GameGtpFixture {
 
   private final Map<String, String> stones = new TreeMap<>();
   private final Deque<String> moves = new ArrayDeque<>();
+  private String breadth = "0.04";
 
   private GameGtpFixture(Path directory, String name, String program) {
     this.directory = directory;
     this.name = name;
     this.program = program;
-    streams = program.equals("KataGo");
+    streams = program.equals("KataGo") || program.equals("Sayuri");
   }
 
   /** Arguments: the directory shared with the test, the name of the entry, the GTP name. */
@@ -60,6 +64,11 @@ public final class GameGtpFixture {
   /** While this file exists, the engine answers a request for a move with an error. */
   static Path refusal(Path directory, String name) {
     return directory.resolve(name + ".refusal");
+  }
+
+  /** While this file exists, the engine carries out nothing but requests for a move. */
+  static Path hold(Path directory, String name) {
+    return directory.resolve(name + ".hold");
   }
 
   private void run() throws Exception {
@@ -88,16 +97,29 @@ public final class GameGtpFixture {
           out.flush();
         }
         String move = awaitMove();
-        play(move, color);
+        if (move.equals("exit")) System.exit(1);
+        if (move.equals("?")) {
+          out.print("?" + id + " no move\n\n");
+          out.flush();
+          continue;
+        }
+        if (!move.equals("resign")) play(move, color);
         writePosition();
         out.print(streams ? "play " + move + "\n\n" : "=" + id + " " + move + "\n\n");
         out.flush();
         continue;
       }
+      while (Files.exists(hold(directory, name))) Thread.sleep(5L);
       switch (words[0]) {
         case "clear_board", "boardsize" -> clear();
         case "play" -> play(words[2].toUpperCase(), words[1].toUpperCase());
         case "undo" -> stones.remove(moves.isEmpty() ? "" : moves.pop());
+        case "kata-set-param" -> {
+          if (words[1].equals("analysisWideRootNoise")) breadth = words[2];
+        }
+        case "fixed_handicap", "place_free_handicap" -> {
+          for (String point : HANDICAP.split(" ")) play(point, "B");
+        }
         case "loadsgf" -> load(Files.readString(Path.of(command.substring(8).trim())));
         default -> {}
       }
@@ -106,6 +128,8 @@ public final class GameGtpFixture {
           switch (words[0]) {
             case "name" -> " " + program;
             case "version" -> " 1.15";
+            case "kata-get-param" -> words[1].equals("analysisWideRootNoise") ? " " + breadth : "";
+            case "fixed_handicap", "place_free_handicap" -> " " + HANDICAP;
             case "list_commands" -> " protocol_version";
             default -> "";
           };
@@ -129,8 +153,8 @@ public final class GameGtpFixture {
 
   /** Captures are left out, as no test needs them. */
   private void play(String move, String color) {
-    stones.put(move, color);
     moves.push(move);
+    if (!move.equalsIgnoreCase("pass")) stones.put(move, color);
   }
 
   private void clear() {
