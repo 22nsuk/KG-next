@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Predicate;
@@ -2477,14 +2478,18 @@ class PositionConfirmedRollbackTest {
     javax.swing.SwingUtilities.invokeAndWait(() -> {});
   }
 
-  private static java.util.concurrent.ScheduledExecutorService kifuExecutor(LizzieFrame frame)
+  static java.util.concurrent.ScheduledExecutorService kifuExecutor(LizzieFrame frame)
       throws Exception {
+    return (java.util.concurrent.ScheduledExecutorService) kifuCoordinatorField(frame, "executor");
+  }
+
+  private static Object kifuCoordinatorField(LizzieFrame frame, String name) throws Exception {
     Field field = LizzieFrame.class.getDeclaredField("kifuEngineSyncCoordinator");
     field.setAccessible(true);
     Object coordinator = field.get(frame);
-    Field executorField = coordinator.getClass().getDeclaredField("executor");
-    executorField.setAccessible(true);
-    return (java.util.concurrent.ScheduledExecutorService) executorField.get(coordinator);
+    Field wanted = coordinator.getClass().getDeclaredField(name);
+    wanted.setAccessible(true);
+    return wanted.get(coordinator);
   }
 
   private static void drainKifuWorker(LizzieFrame frame) throws Exception {
@@ -2719,16 +2724,26 @@ class PositionConfirmedRollbackTest {
 
   @Test
   void leavingComparisonDuringManualRulesConvergenceRestoresRemainingPrimary() throws Exception {
-    assertComparisonExitRestoresPrimary(false);
+    assertComparisonExitRestoresPrimary(false, () -> Lizzie.config.toggleExtraMode(0));
+  }
+
+  @Test
+  void aSecondaryThatEndsDuringManualRulesConvergenceRestoresRemainingPrimary() throws Exception {
+    assertComparisonExitRestoresPrimary(false, () -> Lizzie.leelaz2.normalQuit());
   }
 
   @Test
   void leavingComparisonBeforeQueuedCompletionResumesRemainingPrimary() throws Exception {
-    assertComparisonExitRestoresPrimary(true);
+    assertComparisonExitRestoresPrimary(true, () -> Lizzie.config.toggleExtraMode(0));
   }
 
-  private void assertComparisonExitRestoresPrimary(boolean exitBeforeEdtCompletion)
-      throws Exception {
+  @Test
+  void aSecondaryThatEndsBeforeQueuedCompletionResumesRemainingPrimary() throws Exception {
+    assertComparisonExitRestoresPrimary(true, () -> Lizzie.leelaz2.normalQuit());
+  }
+
+  private void assertComparisonExitRestoresPrimary(
+      boolean exitBeforeEdtCompletion, Runnable exit) throws Exception {
     try (Harness harness = Harness.open()) {
       Lizzie.config.extraMode = ExtraMode.Double_Engine;
       Lizzie.config.uiConfig = new org.json.JSONObject();
@@ -2782,14 +2797,14 @@ class PositionConfirmedRollbackTest {
                 exitEventEntered.countDown();
                 try {
                   assertTrue(allowExit.await(3, TimeUnit.SECONDS));
-                  Lizzie.config.toggleExtraMode(0);
+                  exit.run();
                 } catch (Throwable failure) {
                   exitFailure.set(failure);
                 }
               });
           assertTrue(exitEventEntered.await(2, TimeUnit.SECONDS));
         } else {
-          Lizzie.config.toggleExtraMode(0);
+          exit.run();
         }
         mirror.dispatchReaderLineForTest(
             "=" + mirrorQuery.substring(0, mirrorQuery.indexOf(' ')) + " " + rules.toGtpArgument());
@@ -2826,6 +2841,405 @@ class PositionConfirmedRollbackTest {
         mirror.isLoaded = false;
       }
     }
+  }
+
+  /**
+   * What waits for a confirmed import runs once if both engines are as they were, or if only the
+   * other one has ended. A new process or another engine knows nothing of the import.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "is unchanged, false, 1", "is turned off, false, 1", "has just died, false, 1",
+    "runs again, false, 0", "is another one, false, 0", "has another record, false, 0",
+    "has a new primary, false, 0",
+    "is unchanged, true, 1", "is turned off, true, 1", "has just died, true, 1",
+    "runs again, true, 0", "is another one, true, 0", "has another record, true, 0"
+  })
+  void aConfirmedImportGoesOnWithoutASecondaryThatHasEnded(
+      String pair, boolean acceptedRules, int runs) throws Exception {
+    try (Harness harness = Harness.open()) {
+      beginPair(harness);
+      if (acceptedRules) harness.board.getHistory().publishExternalRules("Unsupported");
+      AtomicInteger ran = new AtomicInteger();
+      importRecord(harness, ran::incrementAndGet);
+      awaitKifuResume(harness.frame);
+      switch (pair) {
+        case "has another record" ->
+            harness.board.setHistory(new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE)));
+        case "has a new primary" -> run(harness.engine);
+        default -> changeSecondary(pair);
+      }
+      javax.swing.SwingUtilities.invokeAndWait(harness.frame.scheduledResume);
+      drainKifuWorker(harness.frame);
+      assertEquals(runs, ran.get());
+      assertEquals(1, harness.frame.scheduledResumeCount);
+      assertEquals(acceptedRules ? 1 : 0, harness.frame.rulesFailurePromptCount);
+    }
+  }
+
+  /** It has not confirmed the import, and what waits for that needs both. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aConfirmedImportIsConfirmedAgainWithASecondaryThatHasStarted(boolean acceptedRules)
+      throws Exception {
+    try (Harness harness = Harness.open()) {
+      beginPair(harness);
+      changeSecondary("is turned off");
+      if (acceptedRules) harness.board.getHistory().publishExternalRules("Unsupported");
+      AtomicInteger ran = new AtomicInteger();
+      importRecord(harness, ran::incrementAndGet);
+      awaitKifuResume(harness.frame);
+      Runnable first = harness.frame.scheduledResume;
+      harness.frame.scheduledResume = null;
+      ExactSnapshotRestoreProtocolFixture.Transport secondary = changeSecondary("runs again");
+      javax.swing.SwingUtilities.invokeAndWait(first);
+      assertEquals(0, ran.get());
+      awaitKifuResume(harness.frame);
+      assertEquals(1, payloadCount(secondary, "loadsgf"));
+      javax.swing.SwingUtilities.invokeAndWait(harness.frame.scheduledResume);
+      assertEquals(1, ran.get());
+      assertEquals(2, harness.frame.scheduledResumeCount);
+      // The rules were accepted for the primary alone.
+      assertEquals(acceptedRules ? 2 : 0, harness.frame.rulesFailurePromptCount);
+    }
+  }
+
+  /** Each change is followed once, and what waits for the import runs once in the end. */
+  @ParameterizedTest
+  @CsvSource({"false, 1", "false, 2", "true, 1", "true, 2"})
+  void anImportFollowsASecondaryThatComesAndGoes(boolean acceptedRules, int changes)
+      throws Exception {
+    try (Harness harness = Harness.open()) {
+      ExactSnapshotRestoreProtocolFixture.Transport primary = beginPair(harness);
+      if (acceptedRules) harness.board.getHistory().publishExternalRules("Unsupported");
+      harness.engine.isLoaded = false;
+      AtomicInteger ran = new AtomicInteger();
+      importRecord(harness, ran::incrementAndGet);
+      drainKifuWorker(harness.frame);
+      ExactSnapshotRestoreProtocolFixture.Transport secondary = null;
+      for (int change = 0; change < changes; change++) {
+        for (String how : List.of("has just died", "runs again")) {
+          long submitted = kifuSubmissions(harness.frame);
+          ExactSnapshotRestoreProtocolFixture.Transport output = changeSecondary(how);
+          if (output != null) secondary = output;
+          awaitKifuSubmissionAfter(harness.frame, submitted);
+          for (int i = 0; i < 5; i++) drainKifuWorker(harness.frame);
+          assertEquals(submitted + 1, kifuSubmissions(harness.frame), how);
+        }
+      }
+      assertNull(harness.frame.scheduledResume);
+      harness.engine.isLoaded = true;
+      awaitKifuResume(harness.frame);
+      javax.swing.SwingUtilities.invokeAndWait(harness.frame.scheduledResume);
+      drainKifuWorker(harness.frame);
+      assertEquals(1, ran.get());
+      assertEquals(1, harness.frame.scheduledResumeCount);
+      assertEquals(acceptedRules ? 1 : 0, harness.frame.rulesFailurePromptCount);
+      assertEquals(1, payloadCount(primary, "loadsgf"));
+      assertEquals(1, payloadCount(secondary, "loadsgf"));
+    }
+  }
+
+  /** The user accepted them for this pair, and neither half of it is new. */
+  @Test
+  void acceptedRulesAreNotAskedAboutAgainWhenTheSecondaryComesAndGoes() throws Exception {
+    try (Harness harness = Harness.open()) {
+      beginPair(harness);
+      AtomicBoolean loads = new AtomicBoolean();
+      ExactSnapshotRestoreProtocolFixture.Transport primary =
+          run(
+              harness.engine,
+              command ->
+                  command.startsWith("loadsgf") && !loads.get()
+                      ? null
+                      : ExactSnapshotRestoreProtocolFixture.Response.success());
+      harness.board.getHistory().publishExternalRules("Unsupported");
+      AtomicInteger ran = new AtomicInteger();
+      importRecord(harness, ran::incrementAndGet);
+      List<String> changes =
+          List.of("has just died", "runs again", "has just died", "runs again");
+      for (int i = 0; i < changes.size(); i++) {
+        String load = awaitRawCommand(primary, "loadsgf", i);
+        assertEquals(i + 1, payloadCount(primary, "loadsgf"));
+        changeSecondary(changes.get(i));
+        loads.set(i == changes.size() - 1);
+        acknowledge(harness.engine, load);
+      }
+      awaitKifuResume(harness.frame);
+      javax.swing.SwingUtilities.invokeAndWait(harness.frame.scheduledResume);
+      drainKifuWorker(harness.frame);
+      assertEquals(changes.size() + 1, payloadCount(primary, "loadsgf"));
+      assertEquals(1, harness.frame.rulesFailurePromptCount);
+      assertEquals(1, ran.get());
+      assertEquals(1, harness.frame.scheduledResumeCount);
+    }
+  }
+
+  /** It has no reader to tell its process by. The import waits for it at the usual intervals. */
+  @Test
+  void anImportWaitsForASecondaryThatHasNoProcessYet() throws Exception {
+    try (Harness harness = Harness.open()) {
+      beginPair(harness);
+      changeSecondary("is turned off");
+      harness.engine.isLoaded = false;
+      AtomicInteger ran = new AtomicInteger();
+      importRecord(harness, ran::incrementAndGet);
+      drainKifuWorker(harness.frame);
+      long submitted = kifuSubmissions(harness.frame);
+      Lizzie.leelaz2 = new Leelaz("");
+      assertSame(Lizzie.leelaz2, harness.engine.activeComparisonEngine());
+      awaitKifuSubmissionAfter(harness.frame, submitted);
+      for (int i = 0; i < 20; i++) drainKifuWorker(harness.frame);
+      assertEquals(submitted + 1, kifuSubmissions(harness.frame));
+      ExactSnapshotRestoreProtocolFixture.Transport secondary = run(Lizzie.leelaz2);
+      harness.engine.isLoaded = true;
+      awaitKifuResume(harness.frame);
+      javax.swing.SwingUtilities.invokeAndWait(harness.frame.scheduledResume);
+      assertEquals(1, ran.get());
+      assertEquals(1, payloadCount(secondary, "loadsgf"));
+    }
+  }
+
+  /** The answer is about the primary. Only an engine that was not there yet is asked about again. */
+  @ParameterizedTest
+  @CsvSource({
+    "yes, is unchanged, 1", "yes, is turned off, 1", "yes, has just died, 1",
+    "yes, runs again, 2", "yes, starts, 2",
+    "no, is unchanged, 1", "no, is turned off, 1", "no, has just died, 1",
+    "no, runs again, 1", "no, starts, 1"
+  })
+  void theAnswerAboutTheRulesOutlivesTheSecondary(String answer, String pair, int prompts)
+      throws Exception {
+    try (Harness harness = Harness.open()) {
+      beginPair(harness);
+      if (pair.equals("starts")) changeSecondary("is turned off");
+      harness.board.getHistory().publishExternalRules("Unsupported");
+      boolean yes = answer.equals("yes");
+      harness.frame.rulesFailureChoice =
+          yes ? javax.swing.JOptionPane.YES_OPTION : javax.swing.JOptionPane.NO_OPTION;
+      harness.frame.duringRulesFailurePrompt =
+          () -> changeSecondary(pair.equals("starts") ? "runs again" : pair);
+      AtomicInteger ran = new AtomicInteger();
+      importRecord(harness, ran::incrementAndGet);
+      if (yes) {
+        awaitKifuResume(harness.frame);
+        javax.swing.SwingUtilities.invokeAndWait(harness.frame.scheduledResume);
+      } else {
+        awaitPrompt(harness.frame);
+      }
+      drainKifuWorker(harness.frame);
+      assertEquals(prompts, harness.frame.rulesFailurePromptCount);
+      assertEquals(yes ? 1 : 0, ran.get());
+      Field paused = LizzieFrame.class.getDeclaredField("userAnalysisPaused");
+      paused.setAccessible(true);
+      assertEquals(!yes, paused.getBoolean(harness.frame));
+      if (yes) return;
+      // The user can still change that answer.
+      harness.frame.rulesFailureChoice = javax.swing.JOptionPane.YES_OPTION;
+      javax.swing.SwingUtilities.invokeAndWait(harness.frame::togglePonderMannul);
+      awaitKifuResume(harness.frame);
+      assertEquals(2, harness.frame.rulesFailurePromptCount);
+    }
+  }
+
+  /** Its failure says nothing about the primary, which takes the rules. */
+  @Test
+  void aSecondaryThatEndsWhileItTakesTheRulesLeavesNoQuestion() throws Exception {
+    try (Harness harness = Harness.open()) {
+      beginPair(harness);
+      KataGoRules rules = KataGoRules.parse("Japanese").orElseThrow();
+      ExactSnapshotRestoreProtocolFixture.Transport primary =
+          run(
+              harness.engine,
+              command ->
+                  command.equals("kata-get-rules")
+                      ? null
+                      : ExactSnapshotRestoreProtocolFixture.Response.success());
+      harness.engine.queryEngineRulesOperation();
+      String query = awaitRawCommand(primary, "kata-get-rules", 0);
+      harness.engine.dispatchReaderLineForTest(
+          "=" + query.substring(0, query.indexOf(' ')) + " " + rules.toGtpArgument());
+      ExactSnapshotRestoreProtocolFixture.Transport secondary =
+          run(
+              Lizzie.leelaz2,
+              command ->
+                  command.startsWith("kata-set-rules")
+                      ? null
+                      : ExactSnapshotRestoreProtocolFixture.Response.success());
+      harness.board.getHistory().publishManualRules(rules);
+      AtomicInteger ran = new AtomicInteger();
+      importRecord(harness, ran::incrementAndGet);
+      String set = awaitRawCommand(secondary, "kata-set-rules", 0);
+      changeSecondary("is turned off");
+      Lizzie.leelaz2.dispatchReaderLineForTest("?" + set.substring(0, set.indexOf(' ')) + " ends");
+      awaitKifuResume(harness.frame);
+      javax.swing.SwingUtilities.invokeAndWait(harness.frame.scheduledResume);
+      assertEquals(0, harness.frame.rulesFailurePromptCount);
+      assertEquals(1, ran.get());
+    }
+  }
+
+  /** The import waits for a primary that restarts, and that is all it waits for. */
+  @ParameterizedTest
+  @CsvSource({
+    "is turned off, 0", "has just died, 0", "runs again, 1", "starts, 1"
+  })
+  void anImportThatWaitsForARestartedPrimaryFollowsTheSecondary(String pair, int secondaryLoads)
+      throws Exception {
+    try (Harness harness = Harness.open()) {
+      beginPair(harness);
+      if (pair.equals("starts")) changeSecondary("is turned off");
+      harness.engine.isLoaded = false;
+      AtomicInteger ran = new AtomicInteger();
+      importRecord(harness, ran::incrementAndGet);
+      drainKifuWorker(harness.frame);
+      EngineManager.EngineSwitchUiTracker tracker = new EngineManager.EngineSwitchUiTracker();
+      setField(Lizzie.engineManager, "engineSwitchUiTracker", tracker);
+      long token = beginKifuRestart(harness, tracker);
+      ExactSnapshotRestoreProtocolFixture.Transport primary = run(harness.engine);
+      Lizzie.setPrimaryEngine(harness.engine);
+      drainKifuWorker(harness.frame);
+      ExactSnapshotRestoreProtocolFixture.Transport secondary =
+          changeSecondary(pair.equals("starts") ? "runs again" : pair);
+      drainKifuWorker(harness.frame);
+      tracker.succeed(token, true, 0, "restarted", harness.engine);
+      awaitKifuResume(harness.frame);
+      javax.swing.SwingUtilities.invokeAndWait(harness.frame.scheduledResume);
+      assertEquals(1, ran.get());
+      assertEquals(1, harness.frame.scheduledResumeCount);
+      assertEquals(1, payloadCount(primary, "loadsgf"));
+      assertEquals(secondaryLoads, secondary == null ? 0 : payloadCount(secondary, "loadsgf"));
+    }
+  }
+
+  @Test
+  void anImportThatWaitsForARemotePrimaryFollowsTheSecondary() throws Exception {
+    try (Harness harness = Harness.open()) {
+      beginPair(harness);
+      changeSecondary("is turned off");
+      harness.engine.useRemoteCompute = true;
+      setField(harness.frame, "pendingKifuEngineSyncRoot", harness.p0);
+      Method resume =
+          LizzieFrame.class.getDeclaredMethod(
+              "resumeKifuSyncAfterRemoteReconnect",
+              BoardHistoryNode.class,
+              BoardHistoryList.SessionRulesTarget.class,
+              Leelaz.class,
+              long.class,
+              Leelaz.class,
+              int.class,
+              Runnable.class);
+      resume.setAccessible(true);
+      changeSecondary("runs again");
+      AtomicInteger ran = new AtomicInteger();
+      assertEquals(
+          true,
+          resume.invoke(
+              harness.frame,
+              harness.p0,
+              harness.board.getHistory().captureSessionRules(),
+              harness.engine,
+              Lizzie.capturePrimaryEngineGeneration(harness.engine),
+              null,
+              0,
+              (Runnable) ran::incrementAndGet));
+      awaitKifuResume(harness.frame);
+      javax.swing.SwingUtilities.invokeAndWait(harness.frame.scheduledResume);
+      assertEquals(1, ran.get());
+    }
+  }
+
+  /** The harness has a second engine then, and both answer every command. Returns the primary's. */
+  private static ExactSnapshotRestoreProtocolFixture.Transport beginPair(Harness harness)
+      throws Exception {
+    Lizzie.config.extraMode = ExtraMode.Double_Engine;
+    Lizzie.leelaz2 = new Leelaz("");
+    run(Lizzie.leelaz2);
+    ExactSnapshotRestoreProtocolFixture.Transport primary = run(harness.engine);
+    assertSame(Lizzie.leelaz2, harness.engine.activeComparisonEngine());
+    return primary;
+  }
+
+  /** In a new process. */
+  private static ExactSnapshotRestoreProtocolFixture.Transport run(Leelaz engine) {
+    return run(engine, command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+  }
+
+  private static ExactSnapshotRestoreProtocolFixture.Transport run(
+      Leelaz engine, ExactSnapshotRestoreProtocolFixture.CommandBehavior behavior) {
+    ExactSnapshotRestoreProtocolFixture.Transport output =
+        ExactSnapshotRestoreProtocolFixture.install(engine, true, behavior);
+    engine.advertiseCommandsForTest(
+        List.of(
+            "name", "play", "undo", "stop", "kata-analyze", "loadsgf", "kata-set-rules",
+            "kata-get-rules"));
+    engine.isKatago = true;
+    engine.started = true;
+    engine.isLoaded = true;
+    return output;
+  }
+
+  private static ExactSnapshotRestoreProtocolFixture.Transport changeSecondary(String how) {
+    Leelaz secondary = Lizzie.leelaz2;
+    switch (how) {
+      case "is unchanged" -> {}
+      case "is turned off" -> secondary.normalQuit();
+      case "has just died" -> {
+        try {
+          setField(secondary.engineIncarnationToken(), "terminated", true);
+        } catch (Exception failure) {
+          throw new AssertionError(failure);
+        }
+      }
+      case "runs again" -> {
+        return run(secondary);
+      }
+      case "is another one" -> {
+        try {
+          Lizzie.leelaz2 = new Leelaz("");
+        } catch (java.io.IOException failure) {
+          throw new AssertionError(failure);
+        }
+        return run(Lizzie.leelaz2);
+      }
+      default -> throw new AssertionError(how);
+    }
+    return null;
+  }
+
+  private static void importRecord(Harness harness, Runnable ready) throws Exception {
+    Method submit =
+        LizzieFrame.class.getDeclaredMethod(
+            "scheduleEngineSyncAndResumeAfterKifuLoad", int.class, Runnable.class);
+    submit.setAccessible(true);
+    javax.swing.SwingUtilities.invokeAndWait(
+        () -> {
+          try {
+            submit.invoke(harness.frame, 0, ready);
+          } catch (ReflectiveOperationException failure) {
+            throw new AssertionError(failure);
+          }
+        });
+  }
+
+  /** How often a request was made that brings the engines to an import. */
+  private static long kifuSubmissions(LizzieFrame frame) throws Exception {
+    return ((java.util.concurrent.atomic.AtomicLong) kifuCoordinatorField(frame, "generation"))
+        .get();
+  }
+
+  private static void awaitKifuSubmissionAfter(LizzieFrame frame, long submitted)
+      throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+    while (kifuSubmissions(frame) == submitted && System.nanoTime() < deadline) Thread.sleep(5L);
+    assertTrue(kifuSubmissions(frame) > submitted, "the import does not follow the secondary");
+  }
+
+  private static void awaitPrompt(RecordingFrame frame) throws Exception {
+    long deadline = System.nanoTime() + OBSERVATION_TIMEOUT_NANOS;
+    while (frame.rulesFailurePromptCount == 0 && System.nanoTime() < deadline) Thread.sleep(5L);
+    // It is counted before it is answered.
+    javax.swing.SwingUtilities.invokeAndWait(() -> {});
   }
 
   @Test
@@ -4290,6 +4704,7 @@ class PositionConfirmedRollbackTest {
     private boolean userAnalysisPaused;
     private volatile int rulesFailurePromptCount;
     private int rulesFailureChoice;
+    private Runnable duringRulesFailurePrompt;
     private volatile RuntimeException positionSyncFailure;
     private volatile int localRestartNotificationCount;
     private volatile Leelaz localRestartEngine;
@@ -4329,6 +4744,9 @@ class PositionConfirmedRollbackTest {
     @Override
     protected int showImportedRulesFailurePrompt(String message) {
       rulesFailurePromptCount++;
+      Runnable meanwhile = duringRulesFailurePrompt;
+      duringRulesFailurePrompt = null;
+      if (meanwhile != null) meanwhile.run();
       return rulesFailureChoice;
     }
 

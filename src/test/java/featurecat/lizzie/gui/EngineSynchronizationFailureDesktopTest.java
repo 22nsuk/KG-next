@@ -13,7 +13,6 @@ import java.awt.Container;
 import java.awt.Robot;
 import java.awt.Toolkit;
 import java.awt.Window;
-import java.awt.datatransfer.DataFlavor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
@@ -87,9 +86,8 @@ class EngineSynchronizationFailureDesktopTest {
           button(dialog, "EngineFailedMessage.details").doClick();
           button(dialog, "EngineFailedMessage.copyError").doClick();
         });
-        String copied = (String) Toolkit.getDefaultToolkit().getSystemClipboard().getData(DataFlavor.stringFlavor);
-        assertTrue(copied.contains(DETAIL), copied);
-        assertTrue(copied.contains("controlled-engine"), copied);
+        String copied = DesktopProbeProcess.copiedText(Toolkit.getDefaultToolkit().getSystemClipboard(), DETAIL);
+        assertTrue(copied.contains("controlled-engine"), "the copied text must name the engine");
         JSONObject copy = new JSONObject(copied);
         assertTrue(copy.isNull("exitCode"));
         if (ready) {

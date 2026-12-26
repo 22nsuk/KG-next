@@ -29,6 +29,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class CudaInt8SupportTest {
@@ -183,6 +184,74 @@ class CudaInt8SupportTest {
     ProbeOutcome outcome = classify(success(QKV, FFN_REJECTED, GRAPHS), true);
     assertEquals(Int8Decision.OFF_MODEL, outcome.verdict().decision());
     assertTrue(outcome.evidence().contains("INT8 does not support this FFN shape"));
+  }
+
+  // Lines as KataGo a49734b1 logs them (KG-next's KataGo pull request 107), which runs in FP16
+  // when it cannot use INT8.
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "",
+        ", calibrated",
+        ", first pair of blocks in FP16",
+        ", calibrated, first pair of blocks in FP16"
+      })
+  void newerEngineNamesInt8OnceForTheWholeModel(String suffix) {
+    String blocks = PREFIX + "Cuda backend: using INT8 for transformer blocks" + suffix;
+    assertVerdict(ProbeVerdict.SUPPORTED, success(blocks, GRAPHS), true);
+    assertVerdict(ProbeVerdict.SUPPORTED, success(blocks), false);
+    assertVerdict(ProbeVerdict.NO_GRAPHS, success(blocks), true);
+    assertVerdict(ProbeVerdict.GRAPHS_MISMATCH, success(blocks, GRAPHS), false);
+    assertEquals(
+        ProbeVerdict.FAILED,
+        CudaInt8Support.classifyProbe(lines(blocks, GRAPHS, CUDA_ERROR), true, 1, false, true, true)
+            .verdict());
+  }
+
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = '|',
+      value = {
+        "it needs FP16 and NHWC | UNSUPPORTED_SETTINGS",
+        "FP16 is disabled | UNSUPPORTED_SETTINGS",
+        "the config changes the attention kernels | UNSUPPORTED_SETTINGS",
+        "it needs a neural net size of at most 19x19 | UNSUPPORTED_SETTINGS",
+        "it needs compute capability 8.0 or later, and kernels compiled for this GPU"
+            + " | UNSUPPORTED_GPU_OR_BUILD",
+        "this is a debug build | UNSUPPORTED_BUILD",
+        "it does not support the blocks of this neural net | NOT_APPLICABLE_MODEL",
+        "a reason this version does not know | UNCONFIRMED"
+      })
+  void newerEngineSaysWhyItRunsWithoutInt8(String reason, ProbeVerdict expected) {
+    String line = PREFIX + "Cuda backend: not using INT8, since " + reason;
+    ProbeOutcome outcome = classify(success(line, GRAPHS), true);
+    assertEquals(expected, outcome.verdict());
+    assertTrue(outcome.evidence().contains(reason), outcome.evidence());
+    // Every NN server thread logs its own line; one without INT8 keeps INT8 off.
+    String blocks = PREFIX + "Cuda backend: using INT8 for transformer blocks, calibrated";
+    assertVerdict(expected, success(blocks, line, GRAPHS), true);
+  }
+
+  @Test
+  void newerEngineBuiltWithoutInt8IsAnUnsupportedBuild() {
+    String ignored =
+        PREFIX
+            + "WARNING: Cuda backend: ignoring cudaUseInt8 = true, since this version of KataGo was"
+            + " compiled without INT8 kernels";
+    assertVerdict(ProbeVerdict.UNSUPPORTED_BUILD, success(ignored, GRAPHS), true);
+  }
+
+  @Test
+  void failedInt8CalibrationIsAFailureEvenThoughTheEngineGoesOn() {
+    ProbeOutcome outcome =
+        classify(
+            success(
+                PREFIX + "WARNING: Cuda backend: INT8 calibration failed: singular moments",
+                PREFIX + "Cuda backend: not using INT8, since calibration failed",
+                GRAPHS),
+            true);
+    assertEquals(ProbeVerdict.FAILED, outcome.verdict());
+    assertTrue(outcome.evidence().contains("singular moments"), outcome.evidence());
   }
 
   @Test

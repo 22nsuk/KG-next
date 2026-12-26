@@ -185,7 +185,7 @@ public class EngineManager {
       Supplier<Boolean> action) {
     synchronized (ENGINE_SELECTION_STATE_LOCK) {
       if (Lizzie.leelaz != expectedPrimary
-          || expectedPrimary.activeComparisonEngine() != expectedActiveMirror
+          || !expectedPrimary.isStillBeside(expectedActiveMirror)
           || (mirroredCommandEndpoint != null && mirroredCommandEndpoint != expectedActiveMirror)) {
         return false;
       }
@@ -2773,11 +2773,11 @@ public class EngineManager {
                   }
                 }
                 if (!runEngineGameIoStep(
-                    gameTransaction, () -> blackEngine.sendCommand("clear_cache"))) {
+                    gameTransaction, blackEngine::clearCacheIfSupported)) {
                   return;
                 }
                 if (!runEngineGameIoStep(
-                    gameTransaction, () -> whiteEngine.sendCommand("clear_cache"))) {
+                    gameTransaction, whiteEngine::clearCacheIfSupported)) {
                   return;
                 }
                 if (!runEngineGameIoStep(
@@ -2891,9 +2891,9 @@ public class EngineManager {
                   }
                 }
                 if (!runEngineGameIoStep(
-                    gameTransaction, () -> blackEngine.sendCommand("clear_cache"))) return;
+                    gameTransaction, blackEngine::clearCacheIfSupported)) return;
                 if (!runEngineGameIoStep(
-                    gameTransaction, () -> whiteEngine.sendCommand("clear_cache"))) return;
+                    gameTransaction, whiteEngine::clearCacheIfSupported)) return;
                 if (!isCurrentEngineGameTransaction(gameTransaction)) return;
                 Leelaz moverEngine;
                 String moverColor;
@@ -4789,7 +4789,7 @@ public class EngineManager {
     }
     cancelBenchmarks();
     for (Leelaz engine : withRemovedEngines(catalog)) {
-      if (!engine.isStarted() && !engine.isBenchmark()) continue;
+      if (!engine.isStartedOrClosing() && !engine.isBenchmark()) continue;
       if (catalog != engineList || !isSavedGeneration(generation)) return false;
       try {
         engine.forceQuit();
@@ -4824,7 +4824,7 @@ public class EngineManager {
     cancelBenchmarks();
     for (Leelaz engine : withRemovedEngines(catalog)) {
       // A stop that is under way clears the flag before it ends the process.
-      if (engine.isStarted() || engine.isBenchmark() || removedEngines.contains(engine)) {
+      if (engine.isStartedOrClosing() || engine.isBenchmark() || removedEngines.contains(engine)) {
         try {
           engine.forceQuit();
         } catch (Exception ignored) {
@@ -4878,7 +4878,7 @@ public class EngineManager {
             currentEngineNo2 = -1;
           }
         }
-        if (engine.isStarted()) engine.forceQuit();
+        if (engine.isStartedOrClosing()) engine.forceQuit();
         // Not earlier: closing the application meanwhile must still find it.
         removedEngines.remove(engine);
       } catch (RuntimeException | Error failure) {
@@ -5053,7 +5053,7 @@ public class EngineManager {
     if (rejectWhileCatalogWaits(true) || !canUseCatalog(catalog)) return false;
     for (Leelaz engine : withRemovedEngines(catalog)) {
       if (!canUseCatalog(catalog)) return true;
-      if (engine.isStarted() || engine.isBenchmark()) {
+      if (engine.isStartedOrClosing() || engine.isBenchmark()) {
         if (engine != Lizzie.leelaz)
           try {
             engine.forceQuit();
@@ -5112,7 +5112,7 @@ public class EngineManager {
       }
       if (currentForegroundEngine == null || currentForegroundEngine != Lizzie.leelaz
           || awaitsSavedCatalog()) return;
-      if (currentForegroundEngine.isStarted()) currentForegroundEngine.forceQuit();
+      if (currentForegroundEngine.isStartedOrClosing()) currentForegroundEngine.forceQuit();
       currentEngineNo = -1;
       isEmpty = true;
       Lizzie.leelaz.isLoaded = true;
@@ -5135,10 +5135,29 @@ public class EngineManager {
       secondary.cancelBenchmark();
       return;
     }
+    turnOffSecondary(secondary);
+  }
+
+  private static void turnOffSecondary(Leelaz secondary) {
     secondary.normalQuit();
     if (Lizzie.leelaz2 == secondary) currentEngineNo2 = -1;
     secondary.notPondering();
     secondary.clearBestMoves();
+  }
+
+  /**
+   * Turns off a secondary that did not take the board, as it would go on from another one. If it
+   * was replaced or started again meanwhile, that brings the board. To be called on the event
+   * thread.
+   */
+  static void turnOffSecondaryWithoutBoard(Leelaz secondary, Object incarnation) {
+    if (secondaryInUse() != secondary || !secondary.isCurrentLiveEngineIncarnation(incarnation)) {
+      return;
+    }
+    turnOffSecondary(secondary);
+    if (Menu.engineMenu2 != null) {
+      Menu.engineMenu2.setText(Lizzie.resourceBundle.getString("Menu.noEngine"));
+    }
   }
 
   private void refuseWhileEngineInUse() {
@@ -16364,7 +16383,7 @@ public class EngineManager {
       if (!engineGameInitialization
           && rulesPrimaryGeneration >= 0L
           && Lizzie.capturePrimaryEngineGeneration(rulesPrimaryEngine) == rulesPrimaryGeneration
-          && rulesPrimaryEngine.activeComparisonEngine() == rulesMirrorEngine) {
+          && rulesPrimaryEngine.isStillBeside(rulesMirrorEngine)) {
         board.completeEngineAlignment(
             capturedFrame.root, capturedFrame.current, capturedFrame.contextRevision);
       }
@@ -16508,7 +16527,7 @@ public class EngineManager {
         mirrorEngine.beginMissedMoveRestore();
         board.resendMoveToSecondary(
             previousEngine,
-            () -> {
+            confirmed -> {
               mirrorEngine.endMissedMoveRestore(true);
               // The restore ends the search of the secondary, which copies that of the primary.
               mirrorEngine.ponderAfterComparisonRestartIfAnalysisControlAllows(previousEngine);

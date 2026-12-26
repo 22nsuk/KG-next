@@ -3,6 +3,7 @@ package featurecat.lizzie.rules;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.GameInfo;
 import featurecat.lizzie.analysis.KataGoRules;
+import featurecat.lizzie.analysis.Leelaz;
 import java.lang.ref.WeakReference;
 import java.util.ArrayDeque;
 import java.util.Arrays;
@@ -99,6 +100,8 @@ public class BoardHistoryList {
   private volatile HeadListener headListener;
   /** What this board began as. A board that an engine resized while it was empty shares it. */
   private Object beginning = new Object();
+  /** Whether a screen gave the first position. The start list can have stones that it lacks. */
+  private boolean startsFromScreen;
   private SessionRulesTarget sessionRulesTarget;
   private SessionRulesTarget analysisOverrideTarget;
   private Object analysisOverridePrimary;
@@ -183,7 +186,15 @@ public class BoardHistoryList {
         && analysisOverrideTarget == target
         && analysisOverridePrimary == primary
         && analysisOverridePrimaryGeneration == primaryGeneration
-        && analysisOverrideMirror == mirror;
+        && (analysisOverrideMirror == mirror || onlyPrimaryIsLeftOfOverride(primary, mirror));
+  }
+
+  /** The rules that the user accepted for the primary stay the same when the other engine ends. */
+  private boolean onlyPrimaryIsLeftOfOverride(Object primary, Object mirror) {
+    return mirror == null
+        && primary instanceof Leelaz engine
+        && analysisOverrideMirror instanceof Leelaz accepted
+        && engine.isStillBeside(accepted);
   }
 
   /** Retires any explicit continue decision for the captured target without changing the target. */
@@ -475,6 +486,7 @@ public class BoardHistoryList {
     BoardHistoryList rebuilt = new BoardHistoryList(null);
     rebuilt.gameInfo = gameInfo;
     rebuilt.sessionRulesTarget = sessionRulesTarget;
+    rebuilt.startsFromScreen = startsFromScreen;
     var children = childrenForRestore();
     BoardHistoryNode copiedOwner = null;
     BoardHistoryNode selected = null;
@@ -691,6 +703,7 @@ public class BoardHistoryList {
       root = getStart();
       copy.gameInfo = gameInfo.copyForSave();
       copy.sessionRulesTarget = sessionRulesTarget;
+      copy.startsFromScreen = startsFromScreen;
       var children = childrenForRestore();
       structure.add(new RestoreStructure(root, -1));
       for (int index = 0; index < structure.size(); index++) {
@@ -950,6 +963,14 @@ public class BoardHistoryList {
 
   boolean wasOnlyResizedFrom(BoardHistoryList other) {
     return beginning == other.beginning;
+  }
+
+  public void setStartsFromScreen() {
+    startsFromScreen = true;
+  }
+
+  boolean startsFromScreen() {
+    return startsFromScreen;
   }
 
   public boolean isEmptyBoard() {

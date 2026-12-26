@@ -148,10 +148,13 @@ class ManualRulesSelectionTest {
     }
   }
 
-  @Test
-  void handicapPresetChangesRulesWithoutChangingKomiOrDefaults() throws Exception {
+  /** The record gets a handicap with its stones. Its komi was chosen for them before that. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void handicapPresetChangesRulesWithoutChangingKomiOrDefaults(boolean awaited) throws Exception {
     try (Fixture f = new Fixture()) {
-      f.history.getGameInfo().setHandicap(3);
+      if (awaited) f.frame.awaitsHandicap = true;
+      else f.history.getGameInfo().setHandicap(3);
       f.history.getGameInfo().setKomiNoMenu(0.5);
       double defaultKomi = GameInfo.DEFAULT_KOMI;
       ManualRulesSelection selection = f.apply(RulePreset.JAPANESE, 1_000L);
@@ -2097,11 +2100,16 @@ class ManualRulesSelectionTest {
   }
 
   private static final class HeadlessFrame extends LizzieFrame {
+    boolean awaitsHandicap;
     int retiredImports;
     int synchronizedRules;
     volatile boolean gateNextRefresh;
     CountDownLatch refreshEntered;
     CountDownLatch releaseRefresh;
+    @Override protected boolean awaitsHandicap() {
+      return awaitsHandicap;
+    }
+
     @Override public void refresh() {
       if (!gateNextRefresh) return;
       gateNextRefresh = false;
