@@ -1939,9 +1939,12 @@ public class Board {
     else resendMoveToEngineAlone(secondary, confirmed -> restorePrimary.run());
   }
 
-  /** Restores the secondary of a pair whose primary has the board already. */
-  public void resendMoveToSecondary(Leelaz secondary, Runnable settled) {
-    resendMoveToEngineAlone(secondary, confirmed -> settled.run());
+  /**
+   * Restores the secondary of a pair whose primary has the board already. {@code settled} runs
+   * once: with true if the secondary has confirmed the board.
+   */
+  public void resendMoveToSecondary(Leelaz secondary, Consumer<Boolean> settled) {
+    resendMoveToEngineAlone(secondary, settled);
   }
 
   /**

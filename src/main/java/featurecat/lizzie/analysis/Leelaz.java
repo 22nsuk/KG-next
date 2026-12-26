@@ -8959,9 +8959,7 @@ public class Leelaz {
         if (answered != null && asksForHandicap(answered.command)) {
           // Those of a game are up to its request. Others were asked for in the console.
           if (this == Lizzie.leelaz && !(answered.handler instanceof HandicapRequest)) {
-            HandicapRequest.place(HandicapRequest.stonesIn(gtpResponsePayload(line)));
-            SwingUtilities.invokeLater(
-                () -> HandicapRequest.sendTheStonesToTheSecondary(this, () -> {}));
+            HandicapRequest.takeFromConsole(this, gtpResponsePayload(line));
             if (Lizzie.frame.isAnaPlayingAgainstLeelaz) startSearchOfAnalysisGame();
           }
         } else if (awaited != null) {

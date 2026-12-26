@@ -4923,6 +4923,79 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** It would go on from the empty board, so it is turned off, and the user can choose it again. */
+  @ParameterizedTest
+  @CsvSource({"KataGo, true", "Gnugo, true", "KataGo, false", "Gnugo, false"})
+  void aSecondaryThatDoesNotTakeTheStonesIsTurnedOff(
+      String program, boolean inAGame, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, program, "B")) {
+      List<String> known = new ArrayList<>(GameGtpFixture.BASIC_COMMANDS);
+      known.addAll(List.of("fixed_handicap", "place_free_handicap", "kata-genmove_analyze"));
+      Files.write(GameGtpFixture.commands(game.directory, "B"), known);
+      Leelaz secondary = Lizzie.leelaz2;
+      if (inAGame) {
+        game.startsAgain(2);
+        game.awaitAsked("A", 1);
+        game.replies("A", "C3");
+        game.awaitEverywhere("{C3=W, D4=B, Q16=B}");
+        game.userPlays(4, 4);
+        game.awaitAsked("A", 2);
+        game.replies("A", "S5");
+        game.awaitEverywhere("{C3=W, D4=B, E15=B, Q16=B, S5=W}");
+      } else {
+        SwingUtilities.invokeAndWait(
+            () -> {
+              Lizzie.frame.isPlayingAgainstLeelaz = false;
+              assertTrue(Lizzie.leelaz.sendRawConsoleCommand("fixed_handicap 2"));
+            });
+        awaitCondition(() -> !secondary.isStarted(), game::toString, 15);
+        game.awaitEverywhere("{D4=B, Q16=B}");
+      }
+      assertEquals(0, game.timesAsked("B"));
+      assertFalse(secondary.isStarted());
+      assertEquals(-1, EngineManager.currentEngineNo2);
+      assertEquals(1, ((PairGameFrame) Lizzie.frame).restoreFailures);
+
+      Files.delete(GameGtpFixture.commands(game.directory, "B"));
+      game.pair.choose("B", false);
+      game.awaitEverywhere(PairGame.shown());
+      assertTrue(Lizzie.leelaz2.isLoaded());
+    }
+  }
+
+  /** The restore for the stones fails then, but the start of the engine brings them as well. */
+  @ParameterizedTest
+  @CsvSource({"KataGo, B", "Gnugo, B", "KataGo, C", "Gnugo, C"})
+  void aSecondaryThatIsChangedWhileItGetsTheStonesStaysInUse(
+      String program, String next, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, program, "B")) {
+      Path hold = GameGtpFixture.hold(game.directory, "B");
+      Files.writeString(hold, "loadsgf");
+      game.startsAgain(2);
+      awaitCondition(() -> !game.told("B", "loadsgf").isEmpty(), game::toString, 15);
+      Object before = Lizzie.leelaz2.engineIncarnationSnapshot();
+      EngineManager manager = game.pair.manager;
+      game.change(next.equals("B") ? manager::reStartEngine2 : () -> manager.switchEngine(2, false));
+      Thread.sleep(300L);
+      Files.delete(hold);
+      awaitCondition(
+          () ->
+              EngineManager.secondaryInUse() != null
+                  && Lizzie.leelaz2.oriEnginename.equals(next)
+                  && Lizzie.leelaz2.engineIncarnationSnapshot() != before,
+          game::toString,
+          15);
+      awaitPhase(game, false, EngineManager.EngineSwitchUiPhase.ACTIVE);
+      game.awaitAsked("A", 1);
+      game.replies("A", "C3");
+      // It is asked as well if it has come by then.
+      game.replies(next, "C3");
+      game.awaitEverywhere("{C3=W, D4=B, Q16=B}");
+      assertTrue(Lizzie.leelaz2.isStarted() && Lizzie.leelaz2.isLoaded());
+    }
+  }
+
   /** What the user types goes to both engines, of which the primary counts as well. */
   @ParameterizedTest
   @CsvSource({"KataGo, place_free_handicap 2", "KataGo, fixed_handicap 2", "Gnugo, fixed_handicap 2"})

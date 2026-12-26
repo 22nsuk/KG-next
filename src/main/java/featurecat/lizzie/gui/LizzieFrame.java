@@ -2942,33 +2942,44 @@ public class LizzieFrame extends JFrame {
   }
 
   /** Whether the game may start, which it may not after it was stopped. */
-  private synchronized boolean takePendingAnalysisGame(NewAnaGameDialog game) {
+  private synchronized boolean mayStartAnalysisGame(NewAnaGameDialog game) {
     if (pendingAnalysisGame != game) return false;
-    if (isAnaPlayingAgainstLeelaz) {
-      pendingAnalysisGame = null;
-      OnlineDialog.userGameStartEnded();
-      return true;
-    }
+    if (isAnaPlayingAgainstLeelaz) return true;
     cancelPendingAnalysisGame();
     return false;
   }
 
   /**
-   * Like {@link #takePendingAnalysisGame}, and leaves the room that is followed if the game starts.
-   * Both are one step of the event thread, so that no move of the room comes in between.
+   * Like {@link #mayStartAnalysisGame}, and leaves the room that is followed if the game starts.
+   * Both are one step of the event thread, so that no move of the room comes in between. The game
+   * still waits until {@link #beginPendingAnalysisGame}.
    */
   boolean startPendingAnalysisGame(NewAnaGameDialog game) {
     var starts = new AtomicBoolean();
     try {
       SwingUtilities.invokeAndWait(
           () -> {
-            starts.set(takePendingAnalysisGame(game));
+            starts.set(mayStartAnalysisGame(game));
             if (starts.get()) leaveRoomForGame();
           });
     } catch (InterruptedException | InvocationTargetException failure) {
       failure.printStackTrace();
     }
     return starts.get();
+  }
+
+  /**
+   * Runs {@code begins} on the event thread, unless the game was stopped while its settings went to
+   * the engine. The board and the engine may belong to another game by then.
+   */
+  void beginPendingAnalysisGame(NewAnaGameDialog game, Runnable begins) {
+    SwingUtilities.invokeLater(
+        () -> {
+          if (!mayStartAnalysisGame(game)) return;
+          pendingAnalysisGame = null;
+          OnlineDialog.userGameStartEnded();
+          begins.run();
+        });
   }
 
   private synchronized void cancelPendingAnalysisGame() {

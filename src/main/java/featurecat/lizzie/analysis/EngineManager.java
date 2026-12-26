@@ -5135,10 +5135,29 @@ public class EngineManager {
       secondary.cancelBenchmark();
       return;
     }
+    turnOffSecondary(secondary);
+  }
+
+  private static void turnOffSecondary(Leelaz secondary) {
     secondary.normalQuit();
     if (Lizzie.leelaz2 == secondary) currentEngineNo2 = -1;
     secondary.notPondering();
     secondary.clearBestMoves();
+  }
+
+  /**
+   * Turns off a secondary that did not take the board, as it would go on from another one. If it
+   * was replaced or started again meanwhile, that brings the board. To be called on the event
+   * thread.
+   */
+  static void turnOffSecondaryWithoutBoard(Leelaz secondary, Object incarnation) {
+    if (secondaryInUse() != secondary || !secondary.isCurrentLiveEngineIncarnation(incarnation)) {
+      return;
+    }
+    turnOffSecondary(secondary);
+    if (Menu.engineMenu2 != null) {
+      Menu.engineMenu2.setText(Lizzie.resourceBundle.getString("Menu.noEngine"));
+    }
   }
 
   private void refuseWhileEngineInUse() {
@@ -16473,7 +16492,7 @@ public class EngineManager {
         mirrorEngine.beginMissedMoveRestore();
         board.resendMoveToSecondary(
             previousEngine,
-            () -> {
+            confirmed -> {
               mirrorEngine.endMissedMoveRestore(true);
               // The restore ends the search of the secondary, which copies that of the primary.
               mirrorEngine.ponderAfterComparisonRestartIfAnalysisControlAllows(previousEngine);
