@@ -82,6 +82,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -419,6 +420,12 @@ public class Leelaz {
 
   /** What to do once no restore of this engine is at work; see runAfterRestores. */
   private List<Runnable> restoreWaiters;
+
+  /** The failure of a change that was given up, which says nothing about the engine. */
+  static final String BOARD_NO_LONGER_AWAITED = "board synchronization is no longer awaited";
+
+  /** The change of the engines that waits until this one has replied with its move. */
+  private volatile BoardSynchronizationConfirmation changeAwaitingMove;
 
   /** Changes of the engines that wait until this one confirms its board. */
   private final AtomicInteger awaitedBoardConfirmations = new AtomicInteger();
@@ -2974,8 +2981,12 @@ public class Leelaz {
   }
 
   boolean isLifecycleFree() {
+    return isLifecycleFreeExceptFor(null);
+  }
+
+  private boolean isLifecycleFreeExceptFor(LifecycleCompletionClaim own) {
     synchronized (engineArbitrationLock()) {
-      return isLifecycleFreeLocked();
+      return isLifecycleFreeLocked(own);
     }
   }
 
@@ -3003,9 +3014,13 @@ public class Leelaz {
 
   /** Whether {@link #beginExclusiveGtpLifecycleReservation()} would succeed. */
   private boolean isLifecycleFreeLocked() {
+    return isLifecycleFreeLocked(null);
+  }
+
+  private boolean isLifecycleFreeLocked(LifecycleCompletionClaim own) {
     return !isWebTrialEngineBusy()
         && exclusiveGtpSession == null
-        && !hasLifecycleCompletionLocked()
+        && (!hasLifecycleCompletionLocked() || lifecycleCompletionClaim == own)
         && (!exclusiveGtpLifecycleTransition || isHandoffableForegroundRestoreOccupancyLocked());
   }
 
@@ -5903,6 +5918,19 @@ public class Leelaz {
     private final Path processWorkingDirectory;
     private final SnapshotFileAccessKind snapshotFileAccessKind;
     private volatile Object analysisOutputRecoveryToken;
+
+    /** The last request for a move, until its reply has ended; see isThinkingAboutMove. */
+    private volatile PendingResponseHandler moveRequest;
+
+    /** By System.nanoTime, null before the first move. */
+    private volatile Long lastMoveAt;
+
+    private void moveRequestEnded() {
+      if (moveRequest == null) return;
+      lastMoveAt = System.nanoTime();
+      moveRequest = null;
+    }
+
     private volatile Integer confirmedRuntimeSearchThreads;
     private volatile RuntimeThreadOverrideState runtimeThreadOverrideState;
     private volatile B11ModelNotice.Lookup speedModelLookup;
@@ -8562,6 +8590,11 @@ public class Leelaz {
   }
 
   private void parseLine(String line, Object sourceEngineIncarnation) {
+    if (line != null
+        && line.startsWith("play")
+        && sourceEngineIncarnation instanceof ReaderStreamBinding thinking) {
+      thinking.moveRequestEnded();
+    }
     EngineManager.EngineGameOwnerTransaction engineGameStartupTransactionAtParse =
         engineGameStartupTransactionForLine(line, sourceEngineIncarnation);
     if (engineGameStartupTransactionAtParse != null
@@ -13609,25 +13642,16 @@ public class Leelaz {
     if (command.engineGameTransaction() == null
         && positionMutation
         && !command.isTrackedLoadSgf()) {
-      command.positionResponseTimeout =
-          GtpResponseTimeoutScheduler.schedule(
-              POSITION_RESPONSE_TIMEOUT_EXECUTOR,
-              COMMAND_DISPATCH_EXECUTOR,
-              () -> {
-                try {
-                  retireTimedOutNormalCommand(command.onResponse);
-                } finally {
-                  command.finishPositionResponse();
-                }
-              },
-              Math.max(
-                  1L,
-                  command.restartBootstrapReceipt != null
-                          && Boolean.TRUE.equals(ordinaryEngineGameBootstrapCommands.get())
-                      ? Math.max(
-                          engineStartupSynchronizationTimeoutMillis(),
-                          engineTuningSynchronizationTimeoutMillis())
-                      : readBoardGmaRestoreResponseTimeoutMillis()));
+      long limit =
+          Math.max(
+              1L,
+              command.restartBootstrapReceipt != null
+                      && Boolean.TRUE.equals(ordinaryEngineGameBootstrapCommands.get())
+                  ? Math.max(
+                      engineStartupSynchronizationTimeoutMillis(),
+                      engineTuningSynchronizationTimeoutMillis())
+                  : readBoardGmaRestoreResponseTimeoutMillis());
+      expirePositionCommand(command, binding, limit, limit);
     }
     if (command.engineGameTransaction() == null
         && startsNewAnalysisInfoPayload(command.command)) {
@@ -13635,6 +13659,56 @@ public class Leelaz {
       command.ordinaryAnalysisBinding = currentReaderStreamBinding();
     }
     return command;
+  }
+
+  /** Retires a command without a response once {@code limit} has passed; see timeToReply. */
+  private void expirePositionCommand(
+      QueuedCommand command, ReaderStreamBinding binding, long limit, long delay) {
+    command.setPositionResponseTimeout(
+        GtpResponseTimeoutScheduler.schedule(
+            POSITION_RESPONSE_TIMEOUT_EXECUTOR,
+            COMMAND_DISPATCH_EXECUTOR,
+            () -> {
+              long left = timeToReply(binding, command.createdAt, limit);
+              if (left > 0) {
+                expirePositionCommand(command, binding, limit, left);
+                return;
+              }
+              try {
+                retireTimedOutNormalCommand(command.onResponse);
+              } finally {
+                command.finishPositionResponse();
+              }
+            },
+            delay));
+  }
+
+  /**
+   * How long this process may still take to reply to what it was sent at {@code since}, in
+   * milliseconds. It reads that only after the move that it was asked for before, and may think
+   * about the move for any time, so the {@code limit} begins with the move.
+   */
+  private long timeToReply(ReaderStreamBinding binding, long since, long limit) {
+    if (binding == null) return 0L;
+    if (isBusyWithMove(binding, since)) return limit;
+    Long moved = binding.lastMoveAt;
+    if (moved == null || moved - since <= 0) return 0L;
+    return limit - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - moved);
+  }
+
+  /**
+   * The user waits for nothing that an engine does after another one has taken its place, and an
+   * engine game waits for the moves of its engines itself.
+   */
+  private boolean isBusyWithMove(ReaderStreamBinding binding, long since) {
+    return enginesInFront().contains(this)
+        && isCurrentLiveEngineIncarnation(binding)
+        && isThinkingAboutMove(binding, since)
+        && !EngineManager.hasActiveEngineGameTransaction();
+  }
+
+  private static List<Leelaz> enginesInFront() {
+    return Stream.of(Lizzie.leelaz, Lizzie.leelaz2).filter(Objects::nonNull).toList();
   }
 
   private boolean shouldCoalesceQueuedCommand(String command, boolean noLeelaz2Coalescing) {
@@ -14905,6 +14979,10 @@ public class Leelaz {
         finishRejectedCommandBeforeOutputWrite(queuedCommand, pendingHandler);
         return null;
       }
+      if (!queuedCommand.isEngineGameCommand()
+          && GtpCommandText.parse(command).playsGeneratedMove()) {
+        outputBinding.moveRequest = pendingHandler;
+      }
       try {
         // Validate Board before taking the global output admission lock: Board mutations may
         // enqueue engine commands while holding their own monitor.
@@ -15771,6 +15849,42 @@ public class Leelaz {
     return true;
   }
 
+  /** Whether this process still has to reply with a move that it was asked for before that. */
+  private boolean isThinkingAboutMove(ReaderStreamBinding binding, long since) {
+    PendingResponseHandler request = binding.moveRequest;
+    if (request != null
+        && request.queuedCommand.createdAt - since < 0
+        && !request.queuedCommand.isCancelledBeforeOutputWrite()) return true;
+    synchronized (commandQueue()) {
+      for (QueuedCommand queued : commandQueue()) {
+        if (queued.createdAt - since < 0
+            && !queued.isEngineGameCommand()
+            && GtpCommandText.parse(queued.command).playsGeneratedMove()) return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * A request that streams its search is acknowledged when it begins, and ends with a line of its
+   * own. The reply to any later command shows as well that it has ended.
+   */
+  private void noteReplyForMoveRequest(
+      PendingResponseHandler answered, String line, ReaderStreamBinding binding) {
+    PendingResponseHandler request = binding == null ? null : binding.moveRequest;
+    if (request == null) return;
+    if (answered == request) {
+      boolean streams = GtpCommandText.parse(request.command).isAnalyzeStyleGenmove();
+      if (streams && line.startsWith("=") && gtpResponsePayload(line).isEmpty()) return;
+    } else {
+      ArrayDeque<PendingResponseHandler> handlers = pendingResponseHandlers();
+      synchronized (handlers) {
+        if (handlers.contains(request)) return;
+      }
+    }
+    binding.moveRequestEnded();
+  }
+
   private void removePendingResponseHandler(PendingResponseHandler handler) {
     ArrayDeque<PendingResponseHandler> handlers = pendingResponseHandlers();
     synchronized (handlers) {
@@ -16306,6 +16420,9 @@ public class Leelaz {
                   || (matchedPendingHandler == null
                       && (parseResponseCommandId(line) != NO_RESPONSE_COMMAND_ID
                           || hasStrictPendingResponseHandlerAtFront()));
+          if (matchedPendingHandler != null) {
+            noteReplyForMoveRequest(matchedPendingHandler, line, responseBinding);
+          }
           if (!ignoreResponse && matchedPendingHandler != null) {
             recordBreadthAnswer(matchedPendingHandler, line);
           }
@@ -20974,11 +21091,19 @@ public class Leelaz {
     private boolean commandCountRetired;
     private volatile AnalysisStateLineage analysisStateLineage;
     private volatile ReaderStreamBinding analysisStateResponseBinding;
+    private final long createdAt = System.nanoTime();
     private volatile ScheduledFuture<?> positionResponseTimeout;
+    private volatile boolean positionResponseFinished;
     private boolean analysisStateResponseRegistered;
     private boolean analysisStateResponseSettled;
 
+    private void setPositionResponseTimeout(ScheduledFuture<?> timeout) {
+      positionResponseTimeout = timeout;
+      if (positionResponseFinished) timeout.cancel(false);
+    }
+
     private void finishPositionResponse() {
+      positionResponseFinished = true;
       ScheduledFuture<?> timeout = positionResponseTimeout;
       // Retain the handle: its presence also marks commands that require a numbered response.
       if (timeout != null) timeout.cancel(false);
@@ -24096,6 +24221,16 @@ public class Leelaz {
    * closed.
    */
   void confirmBoardSynchronization(Leelaz mirror, Runnable onSuccess, Consumer<String> onFailure) {
+    confirmBoardSynchronization(mirror, true, onSuccess, onFailure);
+  }
+
+  /** For one that only wants to know the board. It is not what the user waits for or gives up. */
+  void confirmUnchangedEngines(Leelaz mirror, Runnable onSuccess, Consumer<String> onFailure) {
+    confirmBoardSynchronization(mirror, false, onSuccess, onFailure);
+  }
+
+  private void confirmBoardSynchronization(
+      Leelaz mirror, boolean isChange, Runnable onSuccess, Consumer<String> onFailure) {
     Leelaz effectiveMirror = gtpCapableRestoreMirror(this, mirror);
     // Before the board is captured, so that no restore that yields to this replaces it.
     awaitedBoardConfirmations.incrementAndGet();
@@ -24117,7 +24252,17 @@ public class Leelaz {
       throw failure;
     }
     confirmation.beforeOutcome = settled;
+    confirmation.isChange = isChange;
     confirmation.start();
+  }
+
+  /**
+   * Gives up a change of the engines that waits for the move of this one, so that an engine that
+   * never replies does not hold the user. The change keeps the time that a board has to be confirmed.
+   */
+  void giveUpChangeAwaitingMove() {
+    BoardSynchronizationConfirmation change = changeAwaitingMove;
+    if (change != null) change.giveUp();
   }
 
   private interface BoardSynchronizationResponseHandler extends Runnable {}
@@ -24139,8 +24284,13 @@ public class Leelaz {
     private final Runnable responseHandler =
         (BoardSynchronizationResponseHandler) this::onResponse;
     private final Runnable mirrorResponseHandler;
-    private Timer timeout;
+    private volatile Timer timeout;
+    private volatile long giveUpAfter;
     private Runnable beforeOutcome;
+    /** Whether the engines are being changed, which concerns all that are in front. */
+    private boolean isChange;
+    /** An automatic restart keeps both engines to itself until this has an outcome. */
+    private final LifecycleCompletionClaim ownClaim = lifecycleCompletionCommandContext.get();
 
     private BoardSynchronizationConfirmation(
         RestoreEndpointDependency authority,
@@ -24174,6 +24324,7 @@ public class Leelaz {
               settleFailure("board synchronization response timeout");
             }
           };
+      long since = System.nanoTime();
       try {
         authorityLegDispatched.set(true);
         authority.engine.sendCommand(
@@ -24206,12 +24357,92 @@ public class Leelaz {
           return;
         }
       }
-      if (!settled.get()) {
-        scheduleBoardSynchronizationTimeout(
-            confirmationTimeout,
-            timeoutTask,
-            Math.max(1L, authority.engine.readBoardGmaRestoreResponseTimeoutMillis()),
-            settled);
+      if (settled.get()) return;
+      long limit = Math.max(1L, authority.engine.readBoardGmaRestoreResponseTimeoutMillis());
+      if (authority.engine.isBusyWithMove(authority.binding, since)
+          || (mirror != null && mirror.engine.isBusyWithMove(mirror.binding, since))) {
+        awaitMove(confirmationTimeout, since, limit);
+      } else {
+        scheduleBoardSynchronizationTimeout(confirmationTimeout, timeoutTask, limit, settled);
+      }
+    }
+
+    /** The time to confirm the board begins with the move, for which this looks; see timeToReply. */
+    private void awaitMove(Timer timer, long since, long limit) {
+      giveUpAfter = since + TimeUnit.MILLISECONDS.toNanos(limit);
+      Map<Leelaz, ReaderStreamBinding> inFront = new IdentityHashMap<>();
+      EngineManager manager = Lizzie.engineManager;
+      BooleanSupplier isOtherChangedLater =
+          manager == null ? () -> false : manager.isOtherEngineChangedLater();
+      if (isChange) {
+        authority.engine.changeAwaitingMove = this;
+        if (mirror != null) mirror.engine.changeAwaitingMove = this;
+        for (Leelaz engine : enginesInFront()) {
+          ReaderStreamBinding binding = engine.readerStreamBinding;
+          if (engine.isCurrentLiveEngineIncarnation(binding)) inFront.put(engine, binding);
+        }
+      }
+      TimerTask wait =
+          new TimerTask() {
+            @Override
+            public void run() {
+              if (settled.get()) return;
+              boolean ended = hasEnded(authority) || (mirror != null && hasEnded(mirror));
+              if (ended
+                  || inFront.entrySet().stream()
+                      .anyMatch(
+                          each -> !each.getKey().isCurrentLiveEngineIncarnation(each.getValue()))) {
+                // A restart brings the board to the pair, which stays as it is until that is done.
+                if (isOtherChangedLater.getAsBoolean()
+                    || !enginesInFront().stream()
+                        .allMatch(engine -> engine.isLifecycleFreeExceptFor(ownClaim))) return;
+                settleFailure(
+                    !ended
+                            || wasEndedByUser(authority)
+                            || (mirror != null && wasEndedByUser(mirror))
+                        ? BOARD_NO_LONGER_AWAITED
+                        : "the engine ended before it confirmed the board");
+              } else if (System.nanoTime() - giveUpAfter >= 0
+                  && authority.engine.timeToReply(authority.binding, since, limit) <= 0
+                  && (mirror == null
+                      || mirror.engine.timeToReply(mirror.binding, since, limit) <= 0)) {
+                settleFailure("board synchronization response timeout");
+              }
+            }
+          };
+      try {
+        timer.schedule(wait, 50L, 50L);
+      } catch (IllegalStateException alreadySettled) {
+        if (!settled.get()) throw alreadySettled;
+      }
+    }
+
+    /** Turned off or restarted: neither says anything about the engine that comes next. */
+    private boolean wasEndedByUser(RestoreEndpointDependency endpoint) {
+      return hasEnded(endpoint)
+          && (endpoint.engine.readerStreamBinding != endpoint.binding
+              || endpoint.engine.isNormalEnd);
+    }
+
+    private boolean hasEnded(RestoreEndpointDependency endpoint) {
+      return !endpoint.engine.isCurrentLiveEngineIncarnation(endpoint.binding);
+    }
+
+    /** On the timer, as the failure of a change may take a while. */
+    private void giveUp() {
+      Timer timer = timeout;
+      if (timer == null || System.nanoTime() - giveUpAfter < 0) return;
+      try {
+        timer.schedule(
+            new TimerTask() {
+              @Override
+              public void run() {
+                settleFailure(BOARD_NO_LONGER_AWAITED);
+              }
+            },
+            0L);
+      } catch (IllegalStateException alreadySettled) {
+        // Its outcome is known.
       }
     }
 
@@ -24306,7 +24537,7 @@ public class Leelaz {
       try {
         retireDispatchedLegs();
       } finally {
-        markUnconfirmedCapturedEndpointsUnavailable();
+        if (!BOARD_NO_LONGER_AWAITED.equals(detail)) markUnconfirmedCapturedEndpointsUnavailable();
         try {
           runFailure(detail);
         } finally {
@@ -24344,6 +24575,10 @@ public class Leelaz {
       if (beforeOutcome != null) beforeOutcome.run();
       authority.lineage.removeListener(dependencyChanged);
       if (mirror != null) mirror.lineage.removeListener(dependencyChanged);
+      if (authority.engine.changeAwaitingMove == this) authority.engine.changeAwaitingMove = null;
+      if (mirror != null && mirror.engine.changeAwaitingMove == this) {
+        mirror.engine.changeAwaitingMove = null;
+      }
       Timer currentTimeout = timeout;
       timeout = null;
       if (currentTimeout != null) {
