@@ -105,14 +105,6 @@ class LeelazOpenClRecoveryTest {
   }
 
   @Test
-  void automaticRestartWaitsForTheFullStartupCommandSequence() {
-    assertFalse(Leelaz.automaticRestartReady(false, false, true));
-    assertFalse(Leelaz.automaticRestartReady(true, true, true));
-    assertFalse(Leelaz.automaticRestartReady(true, false, false));
-    assertTrue(Leelaz.automaticRestartReady(true, false, true));
-  }
-
-  @Test
   void currentOpenClNativeEofStartsAtMostOneAutomaticRecovery() throws Exception {
     Config previousConfig = Lizzie.config;
     Board previousBoard = Lizzie.board;

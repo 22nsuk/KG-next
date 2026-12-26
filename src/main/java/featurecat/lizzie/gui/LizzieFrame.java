@@ -2975,10 +2975,19 @@ public class LizzieFrame extends JFrame {
   void beginPendingAnalysisGame(NewAnaGameDialog game, Runnable begins) {
     SwingUtilities.invokeLater(
         () -> {
-          if (!mayStartAnalysisGame(game)) return;
+          if (!mayStartAnalysisGame(game) || Lizzie.leelaz == null) return;
           pendingAnalysisGame = null;
           OnlineDialog.userGameStartEnded();
           begins.run();
+        });
+  }
+
+  /** Stops the game if it still waits when the thread that sets it up has come to its end. */
+  void endPreparationOfAnalysisGame(NewAnaGameDialog game) {
+    // After the start of the game, if that has been scheduled.
+    SwingUtilities.invokeLater(
+        () -> {
+          if (pendingAnalysisGame == game) stopAiPlayingAndPolicy();
         });
   }
 
@@ -3006,7 +3015,10 @@ public class LizzieFrame extends JFrame {
 
   protected boolean awaitsHandicap() {
     HumanGameStart start = pendingHumanGame;
-    return (start != null && start.handicap != 0) || pendingHandicap != null;
+    NewAnaGameDialog analysisGame = pendingAnalysisGame;
+    return (start != null && start.handicap != 0)
+        || (analysisGame != null && analysisGame.asksForHandicap())
+        || pendingHandicap != null;
   }
 
   boolean cancelPendingHumanGame() {
@@ -6055,14 +6067,12 @@ public class LizzieFrame extends JFrame {
       int delayMillis,
       Runnable action) {
     if (!isCurrentKifuRulesRequest(root, rulesTarget, primary, primaryGeneration, mirror)) {
-      resubmitKifuSyncAfterComparisonExit(
+      resubmitKifuSyncWithPresentPair(
           root,
           rulesTarget,
           primary,
           primaryGeneration,
           primary == null ? null : primary.engineIncarnationToken(),
-          mirror,
-          null,
           delayMillis,
           action);
       return;
@@ -6086,6 +6096,7 @@ public class LizzieFrame extends JFrame {
               public boolean isCurrent() {
                 return isCurrentKifuRulesRequest(
                         root, rulesTarget, primary, primaryGeneration, mirror)
+                    && (mirror == null || primary.activeComparisonEngine() == mirror)
                     && exactEngineIncarnationsRemainCurrent(
                         primary, primaryIncarnation, mirror, mirrorIncarnation);
               }
@@ -6095,7 +6106,7 @@ public class LizzieFrame extends JFrame {
                   Leelaz restarted, long previousGeneration, EngineManager manager, long token) {
                 if (restarted == primary && previousGeneration == primaryGeneration) {
                   deferKifuSyncAfterLocalRestart(
-                      root, rulesTarget, primary, mirror, manager, token, delayMillis, action);
+                      root, rulesTarget, primary, manager, token, delayMillis, action);
                 }
               }
 
@@ -6105,14 +6116,12 @@ public class LizzieFrame extends JFrame {
                     root, rulesTarget, primary, primaryGeneration, mirror, delayMillis, action)) {
                   return;
                 }
-                resubmitKifuSyncAfterComparisonExit(
+                resubmitKifuSyncWithPresentPair(
                     root,
                     rulesTarget,
                     primary,
                     primaryGeneration,
                     primaryIncarnation,
-                    mirror,
-                    rulesFailure,
                     delayMillis,
                     action);
               }
@@ -6211,19 +6220,19 @@ public class LizzieFrame extends JFrame {
                   resumeAfterKifuEngineSync(
                       delayMillis,
                       action,
-                      () -> {
-                        if (isCurrentKifuRulesContext(
-                                root, rulesTarget, primary, primaryGeneration, mirror)
-                            && exactEngineIncarnationsRemainCurrent(
-                                primary, primaryIncarnation, mirror, mirrorIncarnation)
-                            && (synchronizedPosition != null
-                                ? synchronizedPosition.matchesCurrentBoardAndPrimary()
-                                : action instanceof KifuLoadReadyAction
-                                    && (primary == null || EngineManager.isEmpty))
-                            && action != null) {
-                          action.run();
-                        }
-                      });
+                      () ->
+                          runAfterConfirmedKifuSync(
+                              root,
+                              rulesTarget,
+                              primary,
+                              primaryGeneration,
+                              primaryIncarnation,
+                              mirror,
+                              mirrorIncarnation,
+                              synchronizedPosition,
+                              action));
+                } else {
+                  onContextChanged();
                 }
               }
 
@@ -6310,21 +6319,15 @@ public class LizzieFrame extends JFrame {
       BoardHistoryNode root,
       BoardHistoryList.SessionRulesTarget rulesTarget,
       Leelaz primary,
-      Leelaz capturedMirror,
       EngineManager manager,
       long switchToken,
       int delayMillis,
       Runnable action) {
-    // Comparison exit may precede delivery of the admitted restart notification.
-    Leelaz mirror =
-        capturedMirror != null && Lizzie.config != null && !Lizzie.config.isDoubleEngineMode()
-            ? null
-            : capturedMirror;
+    // Only the primary is awaited here. The other engine may leave, end or start in the meantime.
     KifuEngineSyncCoordinator.Request wait =
         new KifuEngineSyncCoordinator.Request() {
           private long successorGeneration;
           private Object successorReader;
-          private Object mirrorReader;
 
           private boolean sameImport() {
             BoardHistoryList history = Lizzie.board == null ? null : Lizzie.board.getHistory();
@@ -6335,8 +6338,7 @@ public class LizzieFrame extends JFrame {
                 && pendingKifuEngineSyncRoot == root
                 && currentHistoryRoot() == root
                 && history != null
-                && history.captureSessionRules() == rulesTarget
-                && primary.activeComparisonEngine() == mirror;
+                && history.captureSessionRules() == rulesTarget;
           }
 
           @Override
@@ -6356,30 +6358,20 @@ public class LizzieFrame extends JFrame {
             }
             successorGeneration = Lizzie.capturePrimaryEngineGeneration(primary);
             successorReader = primary.engineIncarnationToken();
-            mirrorReader = mirror == null ? null : mirror.engineIncarnationToken();
             return KifuEngineSyncCoordinator.AttemptResult.COMPLETE;
           }
 
           @Override
           public void onSynchronized() {
+            Leelaz mirror = primary.activeComparisonEngine();
             if (isCurrent()
                 && isCurrentKifuRulesRequest(
                     root, rulesTarget, primary, successorGeneration, mirror)
-                && exactEngineIncarnationsRemainCurrent(
-                    primary, successorReader, mirror, mirrorReader)) {
+                && primary.isCurrentEngineIncarnationToken(successorReader)) {
               // READY is not import confirmation. Re-run rules and position under the new reader;
               // neither the old rules permit nor a late old restore can release this gate.
               submitKifuEngineSync(
                   root, rulesTarget, primary, successorGeneration, mirror, delayMillis, action);
-            }
-          }
-
-          @Override
-          public void onContextChanged() {
-            if (mirror != null && Lizzie.config != null && !Lizzie.config.isDoubleEngineMode()) {
-              // Keep the admitted restart token: its successor reader still needs confirmation.
-              deferKifuSyncAfterLocalRestart(
-                  root, rulesTarget, primary, null, manager, switchToken, delayMillis, action);
             }
           }
 
@@ -6393,7 +6385,7 @@ public class LizzieFrame extends JFrame {
               Leelaz restarted, long previousGeneration, EngineManager nextManager, long token) {
             if (sameImport() && restarted == primary && nextManager == manager) {
               deferKifuSyncAfterLocalRestart(
-                  root, rulesTarget, primary, mirror, manager, token, delayMillis, action);
+                  root, rulesTarget, primary, manager, token, delayMillis, action);
             }
           }
         };
@@ -6416,7 +6408,8 @@ public class LizzieFrame extends JFrame {
         || primaryGeneration < 0L
         || !primary.useRemoteCompute
         || mirror != null
-        || !isCurrentKifuRulesRequest(root, rulesTarget, primary, primaryGeneration, null)) {
+        || !isCurrentKifuRulesRequest(
+            root, rulesTarget, primary, primaryGeneration, primary.activeComparisonEngine())) {
       return false;
     }
     // A replaced reader retires the old restore, not the current import. Wait without sending
@@ -6427,7 +6420,7 @@ public class LizzieFrame extends JFrame {
               @Override
               public boolean isCurrent() {
                 return isCurrentKifuRulesRequest(
-                    root, rulesTarget, primary, primaryGeneration, null);
+                    root, rulesTarget, primary, primaryGeneration, primary.activeComparisonEngine());
               }
 
               @Override
@@ -6469,44 +6462,76 @@ public class LizzieFrame extends JFrame {
         && (primary.isRemoteSessionRecoveryRequested() || primary.hasExclusiveGtpWorkInProgress());
   }
 
-  private void resubmitKifuSyncAfterComparisonExit(
+  /**
+   * The other engine has left, ended, started or been replaced. The primary still has to go on. The
+   * rules that one of them did not take may suit the engines that are there now, so they come first,
+   * unless the user has accepted those that the engines have.
+   */
+  private void resubmitKifuSyncWithPresentPair(
       BoardHistoryNode root,
       BoardHistoryList.SessionRulesTarget rulesTarget,
       Leelaz primary,
       long primaryGeneration,
       Object primaryIncarnation,
-      Leelaz previousMirror,
-      SessionRulesSynchronizer.Result rulesFailure,
       int delayMillis,
       Runnable action) {
-    if (primary == null || previousMirror == null) {
+    if (primary == null) {
       return;
     }
     Runnable resubmit =
         () -> {
-          if (Lizzie.config == null
-              || Lizzie.config.isDoubleEngineMode()
-              || !isCurrentKifuRulesRequest(root, rulesTarget, primary, primaryGeneration, null)
+          if (pendingKifuEngineSyncRoot != root
+              || !isCurrentKifuRulesPrimary(root, rulesTarget, primary, primaryGeneration)
               || !primary.isCurrentEngineIncarnationToken(primaryIncarnation)) {
             return;
           }
-          if (rulesFailure != null) {
-            offerContinueAfterRulesFailure(
-                root,
-                rulesTarget,
-                primary,
-                primaryGeneration,
-                null,
-                rulesFailure,
-                delayMillis,
-                action);
+          Leelaz mirror = primary.activeComparisonEngine();
+          pendingKifuRulesConsent = null;
+          if (Lizzie.board
+              .getHistory()
+              .permitsAnalysisWithCurrentRules(rulesTarget, primary, primaryGeneration, mirror)) {
+            submitKifuPositionSyncAfterRulesOverride(
+                root, rulesTarget, primary, primaryGeneration, mirror, delayMillis, action);
           } else {
             submitKifuEngineSync(
-                root, rulesTarget, primary, primaryGeneration, null, delayMillis, action);
+                root, rulesTarget, primary, primaryGeneration, mirror, delayMillis, action);
           }
         };
     if (SwingUtilities.isEventDispatchThread()) resubmit.run();
     else SwingUtilities.invokeLater(resubmit);
+  }
+
+  /**
+   * Runs what waited for an import, unless the record, the position or an engine has changed since
+   * it was confirmed. An engine that has started beside the primary needs the position too, so what
+   * waits for the import waits for both then.
+   */
+  private void runAfterConfirmedKifuSync(
+      BoardHistoryNode root,
+      BoardHistoryList.SessionRulesTarget rulesTarget,
+      Leelaz primary,
+      long primaryGeneration,
+      Object primaryIncarnation,
+      Leelaz mirror,
+      Object mirrorIncarnation,
+      Board.FrozenPrimaryPosition confirmed,
+      Runnable action) {
+    if (action == null
+        || !isCurrentKifuRulesPrimary(root, rulesTarget, primary, primaryGeneration)
+        || (mirror != null && !primary.isStillBeside(mirror))
+        || !exactEngineIncarnationsRemainCurrent(
+            primary, primaryIncarnation, mirror, mirrorIncarnation)
+        || !(confirmed != null
+            ? confirmed.matchesCurrentBoardWithAnyPartner()
+            : action instanceof KifuLoadReadyAction
+                && (primary == null || EngineManager.isEmpty))) {
+      return;
+    }
+    if (mirror == null && primary != null && primary.activeComparisonEngine() != null) {
+      scheduleEngineSyncAndResumeAfterKifuLoad(0, action, false);
+    } else {
+      action.run();
+    }
   }
 
   static boolean rulesCapabilityDiscoveryMayStillComplete(Leelaz engine, long deadlineNanos) {
@@ -6523,24 +6548,23 @@ public class LizzieFrame extends JFrame {
       long primaryGeneration,
       Leelaz mirror) {
     return pendingKifuEngineSyncRoot == root
-        && isCurrentKifuRulesContext(root, rulesTarget, primary, primaryGeneration, mirror);
+        && isCurrentKifuRulesPrimary(root, rulesTarget, primary, primaryGeneration)
+        && (primary == null ? mirror == null : primary.isStillBeside(mirror));
   }
 
-  private boolean isCurrentKifuRulesContext(
+  /** Whether the record, its rules and the primary are the same, whichever engine is beside it. */
+  private boolean isCurrentKifuRulesPrimary(
       BoardHistoryNode root,
       BoardHistoryList.SessionRulesTarget rulesTarget,
       Leelaz primary,
-      long primaryGeneration,
-      Leelaz mirror) {
+      long primaryGeneration) {
     BoardHistoryList history = Lizzie.board == null ? null : Lizzie.board.getHistory();
-    Leelaz currentMirror = primary == null ? null : primary.activeComparisonEngine();
     return root != null
         && root == currentHistoryRoot()
         && history != null
         && history.captureSessionRules() == rulesTarget
         && primaryGeneration >= 0
-        && Lizzie.capturePrimaryEngineGeneration(primary) == primaryGeneration
-        && currentMirror == mirror;
+        && Lizzie.capturePrimaryEngineGeneration(primary) == primaryGeneration;
   }
 
   static boolean exactEngineIncarnationsRemainCurrent(
@@ -6575,7 +6599,9 @@ public class LizzieFrame extends JFrame {
           }
           if (currentPrimary != primary
               || currentGeneration != primaryGeneration
-              || !primary.isCurrentEngineIncarnationToken(primaryIncarnation)) {
+              || currentMirror != mirror
+              || !exactEngineIncarnationsRemainCurrent(
+                  primary, primaryIncarnation, mirror, mirrorIncarnation)) {
             scheduleEngineSyncAndResumeAfterKifuLoad(
                 0, this::resumeForegroundAnalysisForConfirmedPosition, false);
           } else {
@@ -6584,7 +6610,7 @@ public class LizzieFrame extends JFrame {
                 rulesTarget,
                 primary,
                 primaryGeneration,
-                currentMirror,
+                mirror,
                 failure,
                 0,
                 this::resumeForegroundAnalysisForConfirmedPosition);
@@ -6608,26 +6634,41 @@ public class LizzieFrame extends JFrame {
                 engineRulesStatusLabel(mirror),
                 failure.failure().name());
     int choice = showImportedRulesFailurePrompt(message);
-    if (!isCurrentKifuRulesRequest(root, rulesTarget, primary, primaryGeneration, mirror)
-        || !exactEngineIncarnationsRemainCurrent(
-            primary, primaryIncarnation, mirror, mirrorIncarnation)) return;
-    if (choice == JOptionPane.YES_OPTION) {
-      pendingKifuRulesConsent = null;
-      if (primary == null) {
-        pendingKifuEngineSyncRoot = null;
-        canGoAfterload = true;
-        scheduleResumeAnalysisAfterLoad(delayMillis, action);
-        return;
-      }
-      Lizzie.board
-          .getHistory()
-          .authorizeAnalysisWithCurrentRules(rulesTarget, primary, primaryGeneration, mirror);
-      submitKifuPositionSyncAfterRulesOverride(
-          root, rulesTarget, primary, primaryGeneration, mirror, failure, delayMillis, action);
-    } else {
+    // The answer is about the primary, whichever engine is beside it by now.
+    if (pendingKifuEngineSyncRoot != root
+        || !isCurrentKifuRulesPrimary(root, rulesTarget, primary, primaryGeneration)
+        || !exactEngineIncarnationsRemainCurrent(primary, primaryIncarnation, null, null)) return;
+    if (choice != JOptionPane.YES_OPTION) {
+      Lizzie.board.getHistory().revokeAnalysisOverride(rulesTarget);
       userAnalysisPaused = true;
       failBatchKifuLoad(root);
+      return;
     }
+    if (!isCurrentKifuRulesRequest(root, rulesTarget, primary, primaryGeneration, mirror)
+        || !exactEngineIncarnationsRemainCurrent(
+            primary, primaryIncarnation, mirror, mirrorIncarnation)) {
+      BoardHistoryList history = Lizzie.board.getHistory();
+      // The start of the engine that is there now may have asked about it already.
+      if (!history.permitsAnalysisWithCurrentRules(
+          rulesTarget, primary, primaryGeneration, primary.activeComparisonEngine())) {
+        history.authorizeAnalysisWithCurrentRules(rulesTarget, primary, primaryGeneration, null);
+      }
+      resubmitKifuSyncWithPresentPair(
+          root, rulesTarget, primary, primaryGeneration, primaryIncarnation, delayMillis, action);
+      return;
+    }
+    pendingKifuRulesConsent = null;
+    if (primary == null) {
+      pendingKifuEngineSyncRoot = null;
+      canGoAfterload = true;
+      scheduleResumeAnalysisAfterLoad(delayMillis, action);
+      return;
+    }
+    Lizzie.board
+        .getHistory()
+        .authorizeAnalysisWithCurrentRules(rulesTarget, primary, primaryGeneration, mirror);
+    submitKifuPositionSyncAfterRulesOverride(
+        root, rulesTarget, primary, primaryGeneration, mirror, delayMillis, action);
   }
 
   protected int showImportedRulesFailurePrompt(String message) {
@@ -6780,7 +6821,6 @@ public class LizzieFrame extends JFrame {
       Leelaz primary,
       long primaryGeneration,
       Leelaz mirror,
-      SessionRulesSynchronizer.Result rulesFailure,
       int delayMillis,
       Runnable action) {
     kifuEngineSyncCoordinator()
@@ -6795,6 +6835,7 @@ public class LizzieFrame extends JFrame {
               public boolean isCurrent() {
                 return isCurrentKifuRulesRequest(
                         root, rulesTarget, primary, primaryGeneration, mirror)
+                    && (mirror == null || primary.activeComparisonEngine() == mirror)
                     && exactEngineIncarnationsRemainCurrent(
                         primary, primaryIncarnation, mirror, mirrorIncarnation);
               }
@@ -6804,20 +6845,18 @@ public class LizzieFrame extends JFrame {
                   Leelaz restarted, long previousGeneration, EngineManager manager, long token) {
                 if (restarted == primary && previousGeneration == primaryGeneration) {
                   deferKifuSyncAfterLocalRestart(
-                      root, rulesTarget, primary, mirror, manager, token, delayMillis, action);
+                      root, rulesTarget, primary, manager, token, delayMillis, action);
                 }
               }
 
               @Override
               public void onContextChanged() {
-                resubmitKifuSyncAfterComparisonExit(
+                resubmitKifuSyncWithPresentPair(
                     root,
                     rulesTarget,
                     primary,
                     primaryGeneration,
                     primaryIncarnation,
-                    mirror,
-                    rulesFailure,
                     delayMillis,
                     action);
               }
@@ -6854,14 +6893,7 @@ public class LizzieFrame extends JFrame {
                   if (synchronizedPosition == null
                       || !synchronizedPosition.completeEngineAlignment()) {
                     submitKifuPositionSyncAfterRulesOverride(
-                        root,
-                        rulesTarget,
-                        primary,
-                        primaryGeneration,
-                        mirror,
-                        rulesFailure,
-                        delayMillis,
-                        action);
+                        root, rulesTarget, primary, primaryGeneration, mirror, delayMillis, action);
                     return;
                   }
                   if (primary != null) primary.notPondering();
@@ -6870,17 +6902,19 @@ public class LizzieFrame extends JFrame {
                   resumeAfterKifuEngineSync(
                       delayMillis,
                       action,
-                      () -> {
-                        if (isCurrentKifuRulesContext(
-                                root, rulesTarget, primary, primaryGeneration, mirror)
-                            && exactEngineIncarnationsRemainCurrent(
-                                primary, primaryIncarnation, mirror, mirrorIncarnation)
-                            && synchronizedPosition != null
-                            && synchronizedPosition.matchesCurrentBoardAndPrimary()
-                            && action != null) {
-                          action.run();
-                        }
-                      });
+                      () ->
+                          runAfterConfirmedKifuSync(
+                              root,
+                              rulesTarget,
+                              primary,
+                              primaryGeneration,
+                              primaryIncarnation,
+                              mirror,
+                              mirrorIncarnation,
+                              synchronizedPosition,
+                              action));
+                } else {
+                  onContextChanged();
                 }
               }
             });
@@ -14660,7 +14694,10 @@ public class LizzieFrame extends JFrame {
       readBoard.invalidatePendingSyncAnalysisResume();
     }
     if (Lizzie.leelaz == null) {
-      if (awaitsStones) endGameWithoutEngine();
+      if (awaitsStones || pendingAnalysisGame != null) {
+        cancelPendingAnalysisGame();
+        endGameWithoutEngine();
+      }
       return false;
     }
     Lizzie.leelaz.isGamePaused = false;

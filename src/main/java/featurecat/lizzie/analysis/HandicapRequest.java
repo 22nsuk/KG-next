@@ -140,10 +140,17 @@ public final class HandicapRequest implements Runnable, Leelaz.CommandSendFailur
       int[] stone = Board.asCoordinates(word).orElse(null);
       if (stone == null
           || !Board.isValid(stone[0], stone[1])
+          || !namesTheRowOf(stone, word)
           || !points.add(Board.getIndex(stone[0], stone[1]))) return List.of();
       stones.add(stone);
     }
     return stones;
+  }
+
+  /** The board reads a row that it does not have as a shorter number, such as D20 as D2. */
+  private static boolean namesTheRowOf(int[] stone, String word) {
+    return word.startsWith("(")
+        || word.replaceFirst("^[A-Za-z]+0*", "").equals("" + (Board.boardHeight - stone[1]));
   }
 
   /** The answer to a request that was typed into the console, where no game waits for it. */

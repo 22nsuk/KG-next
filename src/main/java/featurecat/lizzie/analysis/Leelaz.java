@@ -2483,6 +2483,8 @@ public class Leelaz {
       EngineManager.EngineGameOwnerTransaction transaction,
       RestartBootstrapReceipt startupReceipt,
       boolean sshBootstrap) {
+    ReaderStreamBinding binding = readerStreamBinding;
+    if (binding != null) binding.startupCommandsPending = true;
     Runnable bootstrap =
         () -> {
           try {
@@ -2494,6 +2496,7 @@ public class Leelaz {
             }
             throw failure;
           } finally {
+            if (binding != null) binding.startupCommandsPending = false;
             afterEngineGameBootstrapWorkerForTest(transaction);
           }
         };
@@ -3089,7 +3092,7 @@ public class Leelaz {
           || !engine.isStarted() || engine.isDownWithError || engine.isNormalEnd) {
         return false;
       }
-      if (automaticRestartReady(engine.isLoaded(), engine.isCheckingName, engine.endGetCommandList)) {
+      if (engine.isReadyForBoard(incarnation) && engine.endGetCommandList) {
         return true;
       }
       long remaining = progress.remainingNanos(System.nanoTime());
@@ -3108,9 +3111,14 @@ public class Leelaz {
     }
   }
 
-  static boolean automaticRestartReady(
-      boolean loaded, boolean checkingName, boolean commandListReady) {
-    return loaded && !checkingName && commandListReady;
+  /**
+   * Whether the board may follow: the engine has named itself, and its start has queued the last of
+   * its own commands. One that came later would clear the board, or never be sent.
+   */
+  boolean isReadyForBoard(Object incarnation) {
+    return isLoaded()
+        && !isCheckingName
+        && !(incarnation instanceof ReaderStreamBinding binding && binding.startupCommandsPending);
   }
 
   void restoreClosedEngineBoardState(boolean resumePonder) {
@@ -3244,6 +3252,12 @@ public class Leelaz {
       return false;
     }
     synchronized (engineArbitrationLock()) {
+      // The claim is for the board, which waits for the last command of the start.
+      if (Boolean.TRUE.equals(ordinaryEngineGameBootstrapCommands.get())
+          && readerStreamBinding != null
+          && readerStreamBinding.startupCommandsPending) {
+        return false;
+      }
       Object startupContext = startupPostActionCommandContext.get();
       Object startupBinding =
           startupContext instanceof StartupPostActionLease
@@ -5993,6 +6007,8 @@ public class Leelaz {
     private final long startupStartedNanos = System.nanoTime();
     private volatile EngineStartupProgress startupProgress;
     private EngineStartupDiagnostics.Attempt startupDiagnostic;
+    /** From the start of this process until all commands of that start are queued. */
+    private volatile boolean startupCommandsPending;
     /**
      * Set at construction, before any output can arrive, from the launch owner's choice. Protected
      * rules may later raise it to HIDDEN; nothing lowers it.
@@ -13857,12 +13873,37 @@ public class Leelaz {
 
   /**
    * The engine that gets a copy of a command sent now, or null. One that the completing owner does
-   * not hold would refuse the copy, and the refusal cancels the command of this engine with it.
+   * not hold would refuse the copy, and the refusal cancels the command of this engine with it. So
+   * would one that starts without this engine, as after both have died. It gets the board later.
    */
   private Leelaz defaultCopyRecipient() {
+    // An engine starts with commands of its own. Their board size would clear the other board.
+    if (Boolean.TRUE.equals(ordinaryEngineGameBootstrapCommands.get())) return null;
     Leelaz mirror = resolveDefaultCommandMirrorEngine();
+    if (mirror == null) return null;
     LifecycleCompletionClaim owner = LifecycleCompletionClaim.ownerOfNewCommands();
-    return owner == null || owner.holds(mirror) ? mirror : null;
+    if (owner != null) return owner.holds(mirror) ? mirror : null;
+    LifecycleCompletionClaim start = mirror.lifecycleCompletionClaim;
+    if (start == null || start.holds(this)) return mirror;
+    start.missedCopy = true;
+    // If it has ended in the meantime, it may not have seen that.
+    return mirror.lifecycleCompletionClaim == start ? null : mirror;
+  }
+
+  /** Brings this secondary to the board as it is now, and then to the analysis of the primary. */
+  private void catchUpWithPrimary() {
+    SwingUtilities.invokeLater(
+        () -> {
+          Leelaz primary = Lizzie.leelaz;
+          if (this != Lizzie.leelaz2
+              || primary == null
+              || primary.activeComparisonEngine() != this
+              || Lizzie.board == null
+              || EngineManager.hasActiveEngineGameTransaction()) return;
+          Lizzie.board.resendMoveToSecondary(
+              this,
+              confirmed -> primary.ponderAfterComparisonRestartIfAnalysisControlAllows(this));
+        });
   }
 
   private Leelaz resolveDefaultCommandMirrorEngine() {
@@ -13879,9 +13920,26 @@ public class Leelaz {
     if (primaryEngine == null || secondaryEngine == null || primaryEngine == secondaryEngine) {
       return null;
     }
-    // An engine that is off or still starting takes nothing yet. Its own start gives it its setup
-    // and the position. The copy would fail, and cancel the command of the primary with it.
-    return this == primaryEngine && secondaryEngine.outputStream != null ? secondaryEngine : null;
+    // An engine without a process takes nothing. Its own start gives it its setup and the position.
+    // The copy would fail, and cancel the command of the primary with it.
+    return this == primaryEngine
+            && secondaryEngine.outputStream != null
+            && !secondaryEngine.hasEnded()
+        ? secondaryEngine
+        : null;
+  }
+
+  /**
+   * Whether this engine was turned off, has died or could not start, and has no new process yet. It
+   * keeps its place in front then, but the other engine must not wait for it. {@code started} and
+   * {@code isDownWithError} follow only while a dead process is cleaned up. Takes no lock, as callers
+   * may hold those of both engines.
+   */
+  private boolean hasEnded() {
+    ReaderStreamBinding binding = readerStreamBinding;
+    return binding == null
+        ? isDownWithError
+        : binding.terminated || binding.readerShutdownRequested;
   }
 
   public void loadSgf(Path sgfFile, Runnable afterConsumed) {
@@ -14330,6 +14388,12 @@ public class Leelaz {
   }
 
   Leelaz resolveLoadSgfMirrorEngine() {
+    Leelaz other = otherEngineInFront();
+    return other == null || other.hasEnded() ? null : other;
+  }
+
+  /** The engine in front beside this one, even if it has ended. */
+  private Leelaz otherEngineInFront() {
     if (Lizzie.config == null || !Lizzie.config.isDoubleEngineMode()) {
       return null;
     }
@@ -14338,17 +14402,23 @@ public class Leelaz {
     if (primaryEngine == null || secondaryEngine == null || primaryEngine == secondaryEngine) {
       return null;
     }
-    if (this == primaryEngine) {
-      return gtpCapableRestoreMirror(this, secondaryEngine);
-    }
-    if (this == secondaryEngine) {
-      return gtpCapableRestoreMirror(this, primaryEngine);
-    }
-    return null;
+    Leelaz other =
+        this == primaryEngine ? secondaryEngine : this == secondaryEngine ? primaryEngine : null;
+    return gtpCapableRestoreMirror(this, other);
   }
 
+  /** The engine in front beside this one that has to follow the board with it, or null. */
   public Leelaz activeComparisonEngine() {
     return resolveLoadSgfMirrorEngine();
+  }
+
+  /**
+   * Whether what this engine has done together with {@code partner}, or alone if that is null, still
+   * counts. It does after the partner has ended in its place, as this engine goes on without it. One
+   * that runs again is the same partner with a new process, which the caller tells by its reader.
+   */
+  public boolean isStillBeside(Leelaz partner) {
+    return partner == null ? activeComparisonEngine() == null : partner == otherEngineInFront();
   }
 
   private static Leelaz gtpCapableRestoreMirror(Leelaz source, Leelaz candidate) {
@@ -20300,6 +20370,8 @@ public class Leelaz {
     private final AtomicBoolean endpointsReleased = new AtomicBoolean(false);
     /** Set before release once the owner's success callback returned normally. */
     private volatile boolean ownerSucceeded;
+    /** The primary went on alone meanwhile, perhaps after this start has last read the board. */
+    private volatile boolean missedCopy;
     private final List<Runnable> afterEndpointRelease = new ArrayList<>();
     private Runnable afterSettlement;
     private ReaderStreamBinding deferredInitializationAnalysisBinding;
@@ -20595,6 +20667,7 @@ public class Leelaz {
       // asks at its own confirmation.
       if (ownerSucceeded) AwaitedEngineMove.primaryConfirmedTheBoard();
       else AwaitedEngineMove.primaryDidNotConfirmTheBoard();
+      if (ownerSucceeded && missedCopy) authority.catchUpWithPrimary();
       rethrowEngineCleanupFailure(callbackFailure);
     }
 

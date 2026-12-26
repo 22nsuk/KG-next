@@ -77,6 +77,7 @@ public class NewAnaGameDialog extends JDialog {
   private Leelaz chosenEngine;
   private EngineManager.EngineSwitchUiSnapshot requestedSwitch;
   private int handicap;
+  private volatile boolean asksForHandicap;
   private double komi;
 
   public NewAnaGameDialog(Window owner) {
@@ -897,8 +898,8 @@ public class NewAnaGameDialog extends JDialog {
       Lizzie.config.persistNewGameShowCandidates(
           chkShowBlack.isSelected(), chkShowWhite.isSelected());
 
+      asksForHandicap = !checkContinuePlay.isSelected() && handicap >= 2;
       Lizzie.frame.setPendingAnalysisGame(this);
-      boolean asksForHandicap = !checkContinuePlay.isSelected() && handicap >= 2;
       Runnable syncBoard =
           new Runnable() {
             public void run() {
@@ -971,12 +972,25 @@ public class NewAnaGameDialog extends JDialog {
               begins.run();
             }
           };
-      Thread syncBoardTh = new Thread(syncBoard);
+      Thread syncBoardTh =
+          new Thread(
+              () -> {
+                try {
+                  syncBoard.run();
+                } finally {
+                  Lizzie.frame.endPreparationOfAnalysisGame(this);
+                }
+              });
       syncBoardTh.start();
 
     } catch (Exception e) {
       // hide input mistakes.
     }
+  }
+
+  /** Its komi is the one for the stones, which it gets only when it begins. */
+  boolean asksForHandicap() {
+    return asksForHandicap;
   }
 
   private void placeHandicap(int handicap) {
