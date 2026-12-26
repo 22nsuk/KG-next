@@ -454,6 +454,27 @@ class KataGoRuntimeHelperCudaInt8Test {
   }
 
   @Test
+  void newerEngineThatRunsTheWholeModelInInt8TurnsItOn() throws Exception {
+    assumeShell();
+    fakeEngine(
+        0, "Cuda backend: using INT8 for transformer blocks, calibrated", GRAPHS, THROUGHPUT);
+    assertEquals(Int8Decision.ACTIVE, resolve(command(model), LaunchPurpose.MAIN_GTP).int8());
+  }
+
+  @Test
+  void newerEngineKeptFromInt8ByASettingSaysSoWithoutAMarker() throws Exception {
+    assumeShell();
+    fakeEngine(
+        0, "Cuda backend: not using INT8, since it needs FP16 and NHWC", GRAPHS, THROUGHPUT);
+    List<String> command = command(model);
+    assertEquals(Int8Decision.OFF_SETTINGS, resolve(command, LaunchPurpose.MAIN_GTP).int8());
+    // The stored result gives the same answer without another probe.
+    assertEquals(Int8Decision.OFF_SETTINGS, resolve(command, LaunchPurpose.ANALYSIS).int8());
+    assertEquals(1, probeRuns());
+    assertTrue(CudaInt8Support.disableMarkers().isEmpty());
+  }
+
+  @Test
   void engineWithoutTheKeyIsUnconfirmed() throws Exception {
     assumeShell();
     fakeEngine(0, GRAPHS, THROUGHPUT);

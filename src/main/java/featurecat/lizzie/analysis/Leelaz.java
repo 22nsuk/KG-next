@@ -3969,7 +3969,7 @@ public class Leelaz {
           preparationFailure =
               runEngineCleanupStep(preparationFailure, Leelaz.this::notPondering);
         }
-        executors = requestReaderShutdown(binding, true);
+        executors = requestFailedStartShutdown(binding);
         if (current) {
           stoppedObservation = markReaderBindingStoppedLocked(binding, executors);
           if (preparationFailure != null) {
@@ -5062,9 +5062,27 @@ public class Leelaz {
 
   private static ReaderExecutorSnapshot requestReaderShutdown(
       ReaderStreamBinding binding, boolean normalExitRequested) {
+    return requestReaderShutdown(binding, normalExitRequested, normalExitRequested);
+  }
+
+  /**
+   * Ends a start that failed. If its engine had already ended by itself, that failure is recorded,
+   * not cancelled.
+   */
+  private static ReaderExecutorSnapshot requestFailedStartShutdown(ReaderStreamBinding binding) {
+    boolean endedByItself =
+        binding.process != null
+            && binding.endedByItself()
+            && !binding.normalExitRequested
+            && binding.startupDiagnostic != null
+            && binding.startupDiagnostic.fail("startup-exit", "stdout EOF before ready") != null;
+    return requestReaderShutdown(binding, true, !endedByItself);
+  }
+
+  private static ReaderExecutorSnapshot requestReaderShutdown(
+      ReaderStreamBinding binding, boolean normalExitRequested, boolean cancelsStart) {
     synchronized (binding.readerExecutorLock) {
-      if (normalExitRequested && binding.startupDiagnostic != null)
-        binding.startupDiagnostic.cancel();
+      if (cancelsStart && binding.startupDiagnostic != null) binding.startupDiagnostic.cancel();
       binding.readerShutdownRequested = true;
       binding.closeAnalysisModelLookup();
       binding.normalExitRequested |= normalExitRequested;
@@ -5188,6 +5206,27 @@ public class Leelaz {
     }
     Throwable cleanupFailure =
         stoppedObservation == null ? null : stoppedObservation.preparationFailure;
+    if (executors.ownsTransportClose
+        && binding.closesAfterItsOutputCompletes()
+        && binding.startupDiagnostic.collectingOutput()) {
+      // A start can be settled on any thread, so none of them waits for the exit.
+      Thread cleanup =
+          new Thread(
+              () -> {
+                binding.completeOutputBeforeClose();
+                closeFailedStart(binding, executors, null);
+              },
+              "lizzie-failed-start-cleanup");
+      cleanup.setDaemon(true);
+      cleanup.start();
+      rethrowEngineCleanupFailure(cleanupFailure);
+      return;
+    }
+    closeFailedStart(binding, executors, cleanupFailure);
+  }
+
+  private void closeFailedStart(
+      ReaderStreamBinding binding, ReaderExecutorSnapshot executors, Throwable cleanupFailure) {
     if (executors.ownsTransportClose) {
       if (binding.javaSSH != null) {
         cleanupFailure =
@@ -5199,11 +5238,14 @@ public class Leelaz {
         cleanupFailure =
             runEngineCleanupStep(cleanupFailure, binding.process::destroyForcibly);
       }
+      cleanupFailure =
+          runEngineCleanupStep(cleanupFailure, () -> shutdownExecutor(executors.stdoutExecutor));
+      cleanupFailure =
+          runEngineCleanupStep(cleanupFailure, () -> shutdownExecutor(executors.stderrExecutor));
+    } else {
+      // The readers end with the close that somebody else owns, and that close can still wait.
+      shutdownReaderExecutors(executors);
     }
-    cleanupFailure =
-        runEngineCleanupStep(cleanupFailure, () -> shutdownExecutor(executors.stdoutExecutor));
-    cleanupFailure =
-        runEngineCleanupStep(cleanupFailure, () -> shutdownExecutor(executors.stderrExecutor));
     cleanupFailure =
         runEngineCleanupStep(cleanupFailure, () -> clearOutputStreamIfCurrent(binding));
     rethrowEngineCleanupFailure(cleanupFailure);
@@ -5284,6 +5326,11 @@ public class Leelaz {
       if (engineIncarnationLeaseOwners.containsKey(Thread.currentThread())) {
         throw new IllegalStateException(
             "Cannot replace engine streams from an incarnation-lease owner");
+      }
+      if (readerStreamBinding != null && readerStreamBinding.startupDiagnostic != null) {
+        // A replacement may start on the EDT. It does not wait for the old launch's last output,
+        // even if the old launch is closed only after this.
+        readerStreamBinding.startupDiagnostic.releaseClose();
       }
       while (readerStreamRebindInProgress
           || readerTerminalCleanupInProgress
@@ -5986,6 +6033,7 @@ public class Leelaz {
     private int runtimeUiPresentationsInProgress;
     private AnalysisStateLineage queuedAnalysisStateLineage;
     private Throwable terminalFailure;
+    private volatile boolean stdoutEnded;
     private volatile String unsupportedEngineReason;
     private boolean terminalCleanupStarted;
     /** The dead carrier's command leases were settled before deferred engine-game recovery. */
@@ -6056,6 +6104,39 @@ public class Leelaz {
     /** An SSH connection can still deliver stderr after its stdout has closed. */
     private boolean drainsOutputAfterStdoutEnds() {
       return startupDiagnostic != null && startupDiagnostic.isSsh();
+    }
+
+    /**
+     * Whether the engine broke off by itself: its stdout ended, or reading or writing its pipes
+     * failed. Any other failure is this application's own, and leaves the engine running.
+     */
+    private boolean endedByItself() {
+      Throwable failure = terminalFailure;
+      while (failure != null && !(failure instanceof IOException)) failure = failure.getCause();
+      return stdoutEnded || failure != null;
+    }
+
+    /**
+     * Whether the close waits for what can still follow. An engine that ends before it is ready
+     * closes its pipes before its exit can be seen, and an engine closed before that has no exit
+     * code of its own.
+     */
+    private boolean closesAfterItsOutputCompletes() {
+      return drainsOutputAfterStdoutEnds()
+          || (startupDiagnostic != null && process != null && endedByItself());
+    }
+
+    /** Waits for the exit and the last output, then settles whether the engine ended by itself. */
+    private void completeOutputBeforeClose() {
+      if (startupDiagnostic == null) return;
+      if (closesAfterItsOutputCompletes()) {
+        try {
+          startupDiagnostic.awaitOutputCompletion();
+        } catch (InterruptedException interrupted) {
+          Thread.currentThread().interrupt();
+        }
+      }
+      startupDiagnostic.beforeTermination();
     }
 
     private void closeAnalysisModelLookup() {
@@ -10094,16 +10175,44 @@ public class Leelaz {
     readError(currentReaderStreamBinding());
   }
 
-  private void recordDiagnosticOutput(ReaderStreamBinding binding, String stream, String line) {
-    if (binding.startupDiagnostic != null)
-      binding.startupDiagnostic.output(stream, line, binding.localFailureOutput);
+  /**
+   * The next line of the engine's stdout or stderr, or null at its end. Only this records that a
+   * stream ended: a reader can also stop early, while the engine still writes.
+   */
+  private String readEngineLine(ReaderStreamBinding binding, String stream) throws IOException {
+    EngineStartupDiagnostics.Attempt attempt = binding.startupDiagnostic;
+    String line;
+    try {
+      line = ("stderr".equals(stream) ? binding.stderr : binding.stdout).readLine();
+    } catch (IOException failure) {
+      if (attempt != null) attempt.streamEnded(stream, failure.toString());
+      throw failure;
+    }
+    if (attempt != null) {
+      if (line == null) attempt.streamEnded(stream, null);
+      else attempt.output(stream, line, binding.localFailureOutput);
+    }
+    return line;
+  }
+
+  /**
+   * Reads a retired engine's stdout for its startup record alone, never for the parser. An engine
+   * whose output nobody reads can block on it instead of ending.
+   */
+  private void drainRetiredStdout(ReaderStreamBinding binding) {
+    try {
+      while (binding.startupDiagnostic != null
+          && binding.startupDiagnostic.collectingOutput()
+          && readEngineLine(binding, "stdout") != null) {}
+    } catch (IOException recorded) {
+      // The startup record has it, and nothing else follows a retired engine.
+    }
   }
 
   private void readError(ReaderStreamBinding binding) {
     String line = "";
     try {
-      while ((line = binding.stderr.readLine()) != null) {
-        recordDiagnosticOutput(binding, "stderr", line);
+      while ((line = readEngineLine(binding, "stderr")) != null) {
         observeCudaInt8FailureLine(binding, line);
         if (!beginReaderLine(binding)) {
           if ((binding.startupDiagnostic == null
@@ -10128,8 +10237,6 @@ public class Leelaz {
         }
       }
     } catch (IOException | RuntimeException failure) {
-      if (binding.startupDiagnostic != null)
-        binding.startupDiagnostic.streamEnded("stderr", failure.toString());
       if (isCurrentReaderStreamBinding(binding)) {
         EngineObservation.recordTransportFailure(
             loggingEngineId,
@@ -10137,8 +10244,6 @@ public class Leelaz {
             failure instanceof IOException ? "io-error" : "reader-error",
             failure);
       }
-    } finally {
-      if (binding.startupDiagnostic != null) binding.startupDiagnostic.streamEnded("stderr", null);
     }
   }
 
@@ -11042,9 +11147,9 @@ public class Leelaz {
     Throwable failure = null;
     try {
       String line = "";
-      while ((line = binding.stdout.readLine()) != null) {
-        recordDiagnosticOutput(binding, "stdout", line);
+      while ((line = readEngineLine(binding, "stdout")) != null) {
         if (!beginReaderLine(binding)) {
+          drainRetiredStdout(binding);
           return;
         }
         lineInProgress = true;
@@ -11147,17 +11252,17 @@ public class Leelaz {
         //					isCommandLine = true;
         //				}
       }
+      binding.stdoutEnded = true;
     } catch (IOException | RuntimeException | Error readFailure) {
       failure = readFailure;
     } finally {
-      if (binding.startupDiagnostic != null)
-        binding.startupDiagnostic.streamEnded(
-            "stdout", failure == null ? null : failure.toString());
       if (lineInProgress) {
         endReaderLine(binding);
       }
     }
     terminateReaderIncarnation(binding, failure);
+    // A line that failed ended the parsing, not the output.
+    if (!binding.stdoutEnded) drainRetiredStdout(binding);
   }
 
   private void terminateReaderIncarnation(ReaderStreamBinding binding, Throwable failure) {
@@ -11222,11 +11327,12 @@ public class Leelaz {
     } finally {
       // A restart during the drain replaces the engine's id; this close belongs to the old one.
       String engineId = loggingEngineId;
-      if (binding.drainsOutputAfterStdoutEnds() && binding.startupDiagnostic.collectingOutput()) {
-        // Either reader can release the last parser line. Keep both free to drain SSH output.
+      if (binding.closesAfterItsOutputCompletes()
+          && binding.startupDiagnostic.collectingOutput()) {
+        // Either reader can release the last parser line. Keep both free to drain the output.
         Thread cleanup = new Thread(
             () -> closeTerminatedReader(binding, terminalUiFence, engineId),
-            "lizzie-ssh-reader-cleanup");
+            "lizzie-reader-cleanup");
         cleanup.setDaemon(true);
         cleanup.start();
       } else {
@@ -11343,14 +11449,7 @@ public class Leelaz {
     ReaderExecutorSnapshot executors = requestReaderShutdown(binding);
     try {
       if (executors.ownsTransportClose) {
-        if (binding.drainsOutputAfterStdoutEnds()) {
-          try {
-            binding.startupDiagnostic.awaitOutputCompletion();
-          } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-          }
-        }
-        if (binding.startupDiagnostic != null) binding.startupDiagnostic.beforeTermination();
+        binding.completeOutputBeforeClose();
         if (binding.javaSSH != null) {
           binding.javaSSH.close();
         } else {
@@ -13898,6 +13997,29 @@ public class Leelaz {
    */
   private boolean advertisedBy(ReaderStreamBinding binding, String command) {
     return endGetCommandList && commandListBinding == binding && commandLists.contains(command);
+  }
+
+  /**
+   * For this engine alone, as the one beside it may differ. Only KataGo gets the command while the
+   * list of this process is unknown. A refusal ends the start of an engine game, whereas an engine
+   * that is not asked only keeps what it has calculated.
+   */
+  public void clearCacheIfSupported() {
+    ReaderStreamBinding binding;
+    synchronized (engineArbitrationLock()) {
+      binding = currentReaderStreamBinding();
+      boolean known = endGetCommandList && commandListBinding == binding;
+      if (!(known ? commandLists.contains("clear_cache") : isKatago)) return;
+    }
+    // A command that is bound to its process would otherwise be written on the event thread.
+    boolean defer =
+        SwingUtilities.isEventDispatchThread() && DEFER_COMMAND_TRANSPORT.get() == null;
+    if (defer) DEFER_COMMAND_TRANSPORT.set(true);
+    try {
+      sendCommandWithAdmission("clear_cache", false, null, null, false, binding);
+    } finally {
+      if (defer) DEFER_COMMAND_TRANSPORT.remove();
+    }
   }
 
   /**
@@ -26388,6 +26510,20 @@ public class Leelaz {
 
   public boolean isStarted() {
     return started;
+  }
+
+  /**
+   * Whoever decides whether to end the process asks this, not {@link #isStarted}. A start that
+   * failed no longer counts as started, but its close can still wait for its process.
+   */
+  boolean isStartedOrClosing() {
+    ReaderStreamBinding binding = readerStreamBinding;
+    return isStarted()
+        || (binding != null
+            && binding.process != null
+            && binding.startupDiagnostic != null
+            && binding.startupDiagnostic.snapshot() != null
+            && binding.process.isAlive());
   }
 
   public void clearPDA() {

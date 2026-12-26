@@ -81,6 +81,8 @@ public final class CudaKernelOptions {
     OFF_GPU_UNKNOWN,
     OFF_ENGINE,
     OFF_MODEL,
+    /** The engine says a setting of the launch, such as FP16 off, rules INT8 out. */
+    OFF_SETTINGS,
     OFF_NO_GRAPHS,
     OFF_GRAPHS_MISMATCH,
     OFF_UNCONFIRMED,
