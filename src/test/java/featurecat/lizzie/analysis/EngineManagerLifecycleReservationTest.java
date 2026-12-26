@@ -1306,6 +1306,7 @@ class EngineManagerLifecycleReservationTest {
         Files.writeString(pair.state.startupGate, "ready");
       }
       pair.awaitPair("P", "S");
+      pair.settle("komi 4.5", 2);
       assertEquals(2, pair.timesSent("boardsize 19"));
       // The primary starts with the komi of the game on the board, and the secondary with its own.
       assertEquals(empty ? 2 : 1, pair.timesSent("komi 7.5"));
@@ -1330,9 +1331,8 @@ class EngineManagerLifecycleReservationTest {
         request.join();
       }
       pair.awaitChosen("B", false);
+      pair.settle("komi 4.5", 2);
       assertEquals(1, pair.timesSent("komi 5.5"));
-      Lizzie.leelaz.sendCommand("komi 4.5");
-      awaitCondition(() -> pair.timesSent("komi 4.5") == 2);
     }
   }
 
@@ -1389,6 +1389,7 @@ class EngineManagerLifecycleReservationTest {
         request.join();
       }
       pair.awaitChosen("B", false);
+      pair.settle("komi 4.5", 2);
       assertEquals(0, pair.timesSent("play B C17"));
       assertEquals(0, pair.timesSent("genmove W"));
 
@@ -1437,6 +1438,7 @@ class EngineManagerLifecycleReservationTest {
           Lizzie.board.getHistory().add(moveNode(2, 2, Stone.BLACK, false, 2));
         }
         primary.playMove(Stone.BLACK, "C17", true, false);
+        pair.settle("komi 4.5", 1);
         assertEquals(0, pair.timesSent("play B C17"));
         Path asked =
             Files.writeString(
@@ -1682,6 +1684,7 @@ class EngineManagerLifecycleReservationTest {
           () ->
               !primary.hasExclusiveGtpWorkInProgress()
                   && !secondary.hasExclusiveGtpWorkInProgress());
+      pair.settle("komi 6.5", 2);
       Runnable move =
           () -> {
             synchronized (Lizzie.board) {
@@ -1702,7 +1705,7 @@ class EngineManagerLifecycleReservationTest {
         Method run = type.getDeclaredMethod("runUntilStable");
         run.setAccessible(true);
         run.invoke(start);
-        pair.settle("komi 5.5");
+        pair.settle("komi 5.5", 2);
         move.run();
       } else if (what.equals("a move of an engine game")) {
         Method bind =
@@ -1717,7 +1720,7 @@ class EngineManagerLifecycleReservationTest {
       start.close();
       if (due) primary.endMissedMoveRestore(false);
 
-      pair.settle("komi 4.5");
+      pair.settle("komi 4.5", 2);
       assertFalse(primary.awaitsMissedMoves());
       assertEquals(restores, pair.timesSent("clear_board") > sent);
       assertEquals(restores, pair.timesSent("play B C17") > 0);
@@ -1855,6 +1858,8 @@ class EngineManagerLifecycleReservationTest {
       if (how.equals("refuses the move")) {
         started.setEngineCommand(java + " \"" + rulesEngine(root, "refuses moves") + "\"");
       } else {
+        String failed = root.resolve("failed.log").toString();
+        started.setEngineCommand(pair.command.replace(pair.state.commandLog.toString(), failed));
         started.onDetach =
             () -> {
               throw new IllegalStateException("controlled failure of the last step");
@@ -1868,14 +1873,29 @@ class EngineManagerLifecycleReservationTest {
       }
       started.mayStart.countDown();
       request.join();
-      awaitCondition(
+      java.util.function.BooleanSupplier failed =
           () ->
               pair.manager.engineSwitchUiSnapshot(false).phase()
-                      == EngineManager.EngineSwitchUiPhase.FAILED
-                  && !RunningPair.isBeingSynchronized(primary));
+                  == EngineManager.EngineSwitchUiPhase.FAILED;
+      java.util.function.Supplier<String> shown =
+          () ->
+              pair.manager.engineSwitchUiSnapshot(false).phase()
+                  + ", secondary "
+                  + (Lizzie.leelaz2 == null ? null : Lizzie.leelaz2.oriEnginename)
+                  + ", primary being synchronized: "
+                  + RunningPair.isBeingSynchronized(primary);
+      awaitCondition(
+          () -> started.isLoaded() || failed.getAsBoolean(),
+          () -> "the next one did not load: " + shown.get(),
+          20);
+      // Less than the time after which a check that got no answer fails by itself.
+      awaitCondition(
+          () ->
+              failed.getAsBoolean()
+                  && Lizzie.leelaz2 == secondary
+                  && !RunningPair.isBeingSynchronized(primary),
+          () -> "the previous one did not come back: " + shown.get());
       assertSame(primary, Lizzie.leelaz);
-      assertSame(secondary, Lizzie.leelaz2);
-      long sent = pair.timesSent("clear_board");
       java.util.function.Supplier<String> got =
           () -> {
             try {
@@ -1897,7 +1917,11 @@ class EngineManagerLifecycleReservationTest {
         awaitCondition(() -> pair.timesSent("genmove W") == 1);
         assertEquals(expected, pair.movesSentSinceTheLastClear());
       }
-      assertEquals(sent, pair.timesSent("clear_board"), "the primary has the board already");
+      // The failed start has brought it the move, and a board that is sent again would, too.
+      awaitCondition(() -> !primary.awaitsMissedMoves());
+      // The other failure ends the primary. What a restore of it had confirmed is logged by now.
+      if (how.equals("refuses the move")) pair.settle("komi 4.5", 1);
+      assertEquals(1, pair.timesSent("play B C17"), "the primary has the board already");
       assertSame(secondary, Lizzie.leelaz2);
     }
   }
@@ -1914,12 +1938,12 @@ class EngineManagerLifecycleReservationTest {
       created.get("B").setEngineCommand(root.resolve("missing").toString());
       created.get("B").mayStart.countDown();
       Leelaz secondary = Lizzie.leelaz2;
-      pair.settle("komi 4.5");
+      pair.settle("komi 4.5", 2);
       long sent = pair.timesSent("clear_board");
       pair.failToSwitch(1, false);
       awaitCondition(() -> !RunningPair.isBeingSynchronized(Lizzie.leelaz));
       assertSame(secondary, Lizzie.leelaz2);
-      pair.settle("komi 5.5");
+      pair.settle("komi 5.5", 2);
       assertEquals(sent, pair.timesSent("clear_board"));
     }
   }
@@ -2779,11 +2803,14 @@ class EngineManagerLifecycleReservationTest {
       return request;
     }
 
-    /** Until the engines have what the board had queued. The command must be a new one. */
-    private void settle(String command) throws Exception {
-      restoreQueue().submit(() -> {}).get();
+    /**
+     * Until the engines have what the board had queued. They log what they read, so only then are the
+     * commands before it counted. The command must be a new one, and so many engines share the log.
+     */
+    private void settle(String command, int engines) throws Exception {
+      restoreQueue().submit(() -> {}).get(20, TimeUnit.SECONDS);
       Lizzie.leelaz.sendCommand(command);
-      awaitCondition(() -> timesSent(command) == 2);
+      awaitCondition(() -> timesSent(command) == engines);
     }
 
     private static java.util.concurrent.ExecutorService restoreQueue() throws Exception {
@@ -2904,7 +2931,19 @@ class EngineManagerLifecycleReservationTest {
                   && !EngineManager.isEmpty
                   && manager.engineList.indexOf(Lizzie.leelaz) == EngineManager.currentEngineNo
                   && !Lizzie.leelaz.hasExclusiveGtpWorkInProgress()
-                  && !isBeingSynchronized(Lizzie.leelaz));
+                  && !isBeingSynchronized(Lizzie.leelaz)
+                  && !isStarting());
+    }
+
+    /** Until a start is over it keeps the list, and a switch may be refused. */
+    private boolean isStarting() {
+      try {
+        Method keeps = EngineManager.class.getDeclaredMethod("engineStartKeepsCatalog");
+        keeps.setAccessible(true);
+        return (boolean) keeps.invoke(manager);
+      } catch (ReflectiveOperationException failure) {
+        throw new AssertionError(failure);
+      }
     }
 
     /** The reservation is free for a moment between two rounds, with the board of the first one. */
@@ -2946,7 +2985,8 @@ class EngineManagerLifecycleReservationTest {
                 && shown.targetName().equals(name)
                 && engine != null
                 && engine.isLoaded()
-                && !engine.hasExclusiveGtpWorkInProgress();
+                && !engine.hasExclusiveGtpWorkInProgress()
+                && !isStarting();
           });
     }
 
@@ -2974,7 +3014,7 @@ class EngineManagerLifecycleReservationTest {
 
     /** Only an engine in use may run without an entry. The cleanup would hide any other. */
     @Override
-    public void close() throws InterruptedException {
+    public void close() throws Exception {
       java.util.function.Supplier<List<String>> left =
           () ->
               manager.createdEngines.stream()
@@ -2984,6 +3024,16 @@ class EngineManagerLifecycleReservationTest {
                   .toList();
       try {
         awaitCondition(() -> left.get().isEmpty(), () -> "still running: " + left.get());
+        // All tests share the queue, and a restore whose engine has ended holds it for seconds. The
+        // restore of the primary is queued only when the one of the secondary ends.
+        awaitCondition(
+            () -> {
+              Leelaz primary = Lizzie.leelaz;
+              return !isStarting() && (primary == null || !primary.awaitsMissedMoves());
+            },
+            () -> "a restore of the pair did not end",
+            20);
+        restoreQueue().submit(() -> {}).get(20, TimeUnit.SECONDS);
       } finally {
         state.restore();
         LizzieFrame.boardRenderer = previousRenderer;
