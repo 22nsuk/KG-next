@@ -19755,8 +19755,62 @@ public class Leelaz {
           AutomaticRestartState.CONVERGING, AutomaticRestartState.FENCE_PENDING)) {
         return;
       }
-      completionClaim.confirmFinalBoardSynchronization(
-          this::completeAfterFence, this::failAfterFence);
+      completionClaim.startBoardSynchronizationAttempt(
+          this::completeOnTheCurrentBoard, this::failFence);
+    }
+
+    /**
+     * The claim refuses what the user does on the board until the engines have confirmed it, so the
+     * board may be another one by now.
+     */
+    private void completeOnTheCurrentBoard() {
+      try {
+        if (captureTheBoardIfItChanged()) {
+          // This may be the reader, which must not wait for a reply of its own engine.
+          new Thread(
+                  withCurrentRestartBootstrapReceipt(this::sendTheCurrentBoard),
+                  "lizzie-automatic-engine-restart")
+              .start();
+          return;
+        }
+      } catch (RuntimeException | Error failure) {
+        failCatchUp(failure);
+        return;
+      }
+      completionClaim.completeSuccess(this::completeAfterFence, this::failAfterFence);
+    }
+
+    private boolean captureTheBoardIfItChanged() {
+      if (board == null) return false;
+      synchronized (board) {
+        if (pendingRound.capturedFrame.matches(EngineManager.BoardFrame.capture(board))) {
+          return false;
+        }
+        barriersEnded.set(false);
+        beginBoardSynchronization();
+        pendingRound = captureCatchUpRound();
+        return true;
+      }
+    }
+
+    private void sendTheCurrentBoard() {
+      try {
+        acquireRoundReservation();
+        converge();
+        completionClaim.continueBoardSynchronizationAttempt(
+            this::completeOnTheCurrentBoard, this::failFence);
+      } catch (RuntimeException | Error failure) {
+        failCatchUp(failure);
+      }
+    }
+
+    private void failCatchUp(Throwable failure) {
+      failFence(safeFailureDetail(failure, "automatic engine board restore failed"));
+      reportAutomaticRestartSettlementFailure("Automatic restart catch-up failed", failure);
+    }
+
+    private void failFence(String detail) {
+      completionClaim.completeFailure(detail, this::failAfterFence);
     }
 
     private void converge() {
@@ -20182,13 +20236,6 @@ public class Leelaz {
         pendingBoardSyncCount++;
         return new BoardSyncCompletionLease(this);
       }
-    }
-
-    void confirmFinalBoardSynchronization(
-        Runnable onSuccess, Consumer<String> onFailure) {
-      startBoardSynchronizationAttempt(
-          () -> completeSuccess(onSuccess, onFailure),
-          detail -> completeFailure(detail, onFailure));
     }
 
     void startBoardSynchronizationAttempt(
@@ -24115,6 +24162,11 @@ public class Leelaz {
     }
 
     public void execute(Runnable commands) {
+      execute(commands, () -> {});
+    }
+
+    /** {@code discard} gives back what the commands hold if this refuses to run them. */
+    public void execute(Runnable commands, Runnable discard) {
       if (commands == null) {
         throw new IllegalArgumentException("commands");
       }
@@ -24122,7 +24174,8 @@ public class Leelaz {
         throw new IllegalStateException("Position restore has already been executed");
       }
       if (!authority.isCurrent() || (mirror != null && !mirror.isCurrent())) {
-        failLineages();
+        cancel();
+        discard.run();
         throw new IllegalStateException("Position restore reader binding is no longer current");
       }
       try {
