@@ -401,9 +401,6 @@ public class Leelaz {
   long startPonderTime;
   private boolean showStopTips = true;
 
-  // fixed_handicap
-  public boolean isSettingHandicap = false;
-
   // genmove
   public volatile boolean isThinking = false;
   /**
@@ -414,6 +411,9 @@ public class Leelaz {
 
   /** The request of a human game that this engine has not replied to; see AwaitedEngineMove. */
   volatile AwaitedEngineMove unansweredMove;
+
+  /** The stones of a game that this engine was asked for last; see HandicapRequest. */
+  volatile HandicapRequest handicapRequest;
 
   /** This engine has played a move that is not on the board, and no restore has undone it yet. */
   volatile boolean holdsUnusedMove;
@@ -2977,7 +2977,42 @@ public class Leelaz {
 
   /** Whether the stones of a new game may be asked for; see AwaitedEngineMove. */
   public boolean isReadyForHandicap() {
-    return AwaitedEngineMove.isAtTheBoard(this);
+    return !owesHandicapStones() && AwaitedEngineMove.isAtTheBoard(this);
+  }
+
+  /** Its position is not known until it has replied, also when the game is over by then. */
+  private boolean owesHandicapStones() {
+    HandicapRequest request = handicapRequest;
+    return request != null && request.isUnanswered();
+  }
+
+  /**
+   * Asks for the stones of {@code game}, for which this engine {@link #isReadyForHandicap() is
+   * ready}. To be called on the event thread.
+   */
+  public void askForHandicap(int stones, HandicapRequest.Game game) {
+    ReaderStreamBinding binding = readerStreamBinding;
+    HandicapRequest request = new HandicapRequest(this, game, binding);
+    handicapRequest = request;
+    request.watch();
+    boolean free = isKatago && Lizzie.config.useFreeHandicap;
+    String command = (free ? "place_free_handicap " : "fixed_handicap ") + stones;
+    boolean sent = false;
+    try {
+      sent = sendToProcess(command, request, request, binding);
+    } finally {
+      if (!sent) request.onSendFailure(null);
+    }
+  }
+
+  /** The search of an analysis game that begins: always, or only for a move of the engine. */
+  public void startSearchOfAnalysisGame() {
+    if (Lizzie.config.UsePureNetInGame && !isheatmap) toggleHeatmap(false);
+    Pondering();
+    if (Lizzie.config.playponder
+        || Lizzie.board.getHistory().isBlacksTurn() != Lizzie.frame.playerIsBlack) {
+      ponder();
+    }
   }
 
   boolean isLifecycleFree() {
@@ -9004,30 +9039,12 @@ public class Leelaz {
             answered != null && answered.handler instanceof AwaitedEngineMove
                 ? (AwaitedEngineMove) answered.handler
                 : null;
-        if (isSettingHandicap && (answered == null || asksForHandicap(answered.command))) {
-          Lizzie.board.hasStartStone = true;
-          for (int i = 1; i < params.length; i++) {
-            Optional<int[]> coordsOpt = Board.asCoordinates(params[i]);
-            if (coordsOpt.isPresent()) {
-              int[] coords = coordsOpt.get();
-              Lizzie.board.getHistory().setStone(coords, Stone.BLACK);
-              Lizzie.board.getHistory().getData().blackToPlay = false;
-              Lizzie.board.setStartListStone(coords, true);
-            }
+        if (answered != null && asksForHandicap(answered.command)) {
+          // Those of a game are up to its request. Others were asked for in the console.
+          if (this == Lizzie.leelaz && !(answered.handler instanceof HandicapRequest)) {
+            HandicapRequest.takeFromConsole(this, gtpResponsePayload(line));
+            if (Lizzie.frame.isAnaPlayingAgainstLeelaz) startSearchOfAnalysisGame();
           }
-          isSettingHandicap = false;
-          Lizzie.frame.allowPlaceStone = true;
-          if (Lizzie.frame.isAnaPlayingAgainstLeelaz) {
-            if (Lizzie.config.UsePureNetInGame && !Lizzie.leelaz.isheatmap)
-              Lizzie.leelaz.toggleHeatmap(false);
-            Lizzie.leelaz.Pondering();
-            if (Lizzie.config.playponder
-                || (Lizzie.board.getHistory().isBlacksTurn() && !Lizzie.frame.playerIsBlack)
-                || (!Lizzie.board.getHistory().isBlacksTurn() && Lizzie.frame.playerIsBlack)) {
-              Lizzie.leelaz.ponder();
-            }
-          }
-          Lizzie.frame.refresh();
         } else if (awaited != null) {
           // Also after the game: the engine has played its move either way.
           String reply = params[1];
@@ -13866,7 +13883,8 @@ public class Leelaz {
               || Lizzie.board == null
               || EngineManager.hasActiveEngineGameTransaction()) return;
           Lizzie.board.resendMoveToSecondary(
-              this, () -> primary.ponderAfterComparisonRestartIfAnalysisControlAllows(this));
+              this,
+              confirmed -> primary.ponderAfterComparisonRestartIfAnalysisControlAllows(this));
         });
   }
 
@@ -14050,12 +14068,25 @@ public class Leelaz {
       boolean known = endGetCommandList && commandListBinding == binding;
       if (!(known ? commandLists.contains("clear_cache") : isKatago)) return;
     }
-    // A command that is bound to its process would otherwise be written on the event thread.
+    sendToProcess("clear_cache", null, null, binding);
+  }
+
+  /**
+   * Sends {@code command} to the process of {@code binding} alone. Without the deferral a command
+   * that is bound to its process would be written on the event thread, which an engine that reads
+   * nothing for a while would stop.
+   */
+  private boolean sendToProcess(
+      String command,
+      Runnable onResponse,
+      CommandSendFailureHandler onSendFailure,
+      ReaderStreamBinding binding) {
     boolean defer =
         SwingUtilities.isEventDispatchThread() && DEFER_COMMAND_TRANSPORT.get() == null;
     if (defer) DEFER_COMMAND_TRANSPORT.set(true);
     try {
-      sendCommandWithAdmission("clear_cache", false, null, null, false, binding);
+      return sendCommandWithAdmission(
+          command, false, null, onResponse, onSendFailure, false, binding);
     } finally {
       if (defer) DEFER_COMMAND_TRANSPORT.remove();
     }
@@ -15058,7 +15089,6 @@ public class Leelaz {
       return null;
     }
     Runnable deferredResponse = null;
-    if (asksForHandicap(command)) isSettingHandicap = true;
     if (command.startsWith("benchmark")) {
       synchronized (commandQueue()) {
         currentCmdNum++;
@@ -22272,7 +22302,7 @@ public class Leelaz {
             ? null
             : AwaitedEngineMove.begin(
                 this, color, GtpCommandText.parse(command).isAnalyzeStyleGenmove());
-    if (!AwaitedEngineMove.mayAsk(this)) return false;
+    if (owesHandicapStones() || !AwaitedEngineMove.mayAsk(this)) return false;
     if (rejectGeneratedMoveForPendingSearchLimitRestore()) return false;
     if (webTrialOwnsGeneratedMoveEndpoint() || rejectNewExclusiveWorkDuringGtpLease()) return false;
     // Says nothing, so it comes after the check that tells the user why the engine is busy.
@@ -26795,6 +26825,16 @@ public class Leelaz {
 
   private static final class OrdinaryLiveBoardForwardingExecution {
     private boolean rejectedByStartupAdmission;
+  }
+
+  /**
+   * Whether a change or a restart, of this engine or of the other one of the pair, has taken over
+   * its board. Other restores are refused meanwhile, as that one sends the board itself.
+   */
+  boolean isHeldByAnEngineChange() {
+    synchronized (initialBoardSynchronizationLock()) {
+      return isOrdinaryForwardingOccupied();
+    }
   }
 
   private boolean isOrdinaryForwardingOccupied() {
