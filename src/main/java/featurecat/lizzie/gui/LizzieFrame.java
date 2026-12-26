@@ -18814,7 +18814,9 @@ public class LizzieFrame extends JFrame {
   public void refreshCurrentMove() {
     // TODO Auto-generated method stub
     Lizzie.board.clearbestmoves();
-    Lizzie.leelaz.sendCommand("clear_cache");
+    Lizzie.leelaz.clearCacheIfSupported();
+    Leelaz secondary = Lizzie.leelaz.activeComparisonEngine();
+    if (secondary != null) secondary.clearCacheIfSupported();
     if (Lizzie.leelaz.isPondering()) Lizzie.leelaz.ponder();
     refresh();
   }
