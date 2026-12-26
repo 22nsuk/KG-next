@@ -8,6 +8,10 @@ import featurecat.lizzie.Config;
 import featurecat.lizzie.ConfigTestHelper;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.gui.LizzieFrame;
+import featurecat.lizzie.gui.Menu;
+import featurecat.lizzie.rules.Board;
+import featurecat.lizzie.rules.BoardData;
+import featurecat.lizzie.rules.BoardHistoryList;
 import featurecat.lizzie.rules.Stone;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -35,6 +39,8 @@ class LeelazEdtCommandDispatchTest {
   private Leelaz previousPrimary;
   private Leelaz previousSecondary;
   private LizzieFrame previousFrame;
+  private Board previousBoard;
+  private Menu previousMenu;
 
   @AfterEach
   void tearDown() {
@@ -42,10 +48,14 @@ class LeelazEdtCommandDispatchTest {
     Lizzie.setPrimaryEngine(previousPrimary);
     Lizzie.leelaz2 = previousSecondary;
     Lizzie.frame = previousFrame;
+    Lizzie.board = previousBoard;
+    LizzieFrame.menu = previousMenu;
   }
 
   @ParameterizedTest
-  @CsvSource({"play,false", "pda,false", "ordinary-pda,false", "ordinary-pda,true"})
+  @CsvSource({
+    "play,false", "genmove,false", "pda,false", "ordinary-pda,false", "ordinary-pda,true"
+  })
   void blockedEngineOutputNeverBlocksTheSwingEventThread(String command, boolean mirrored)
       throws Exception {
     installGlobals();
@@ -62,12 +72,20 @@ class LeelazEdtCommandDispatchTest {
       Lizzie.config.extraMode = featurecat.lizzie.ExtraMode.Double_Engine;
     }
 
+    if (command.equals("genmove")) {
+      Lizzie.board = new Board();
+      Lizzie.board.setHistory(new BoardHistoryList(BoardData.empty(19, 19)));
+      Lizzie.frame.playerIsBlack = true;
+      Lizzie.frame.isPlayingAgainstLeelaz = true;
+    }
+
     CountDownLatch sendReturned = new CountDownLatch(1);
     CountDownLatch nextUiEventRan = new CountDownLatch(1);
     try {
       SwingUtilities.invokeLater(
           () -> {
             if (command.equals("play")) engine.sendCommandNoLeelaz2("play B D4");
+            else if (command.equals("genmove")) assertTrue(engine.genmove("w", false));
             else if (command.equals("ordinary-pda")) assertTrue(engine.trySetPda("0.25"));
             else assertTrue(engine.sendConsolePda(0.25, false));
             sendReturned.countDown();
@@ -300,6 +318,9 @@ class LeelazEdtCommandDispatchTest {
     Lizzie.config = ConfigTestHelper.createForTests(tempDir);
     Lizzie.leelaz2 = null;
     Lizzie.frame = allocate(LizzieFrame.class);
+    previousBoard = Lizzie.board;
+    previousMenu = LizzieFrame.menu;
+    LizzieFrame.menu = allocate(QuietMenu.class);
   }
 
   @ParameterizedTest

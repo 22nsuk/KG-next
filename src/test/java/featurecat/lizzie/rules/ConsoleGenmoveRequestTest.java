@@ -142,6 +142,87 @@ class ConsoleGenmoveRequestTest {
     }
   }
 
+  /** Whoever changes the board holds its lock while the engine is told, which needs its monitor. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void theReplyWaitsForTheBoardWithoutTheEngine(boolean analyze) throws Exception {
+    int id = request(analyze, "b");
+    AtomicReference<Throwable> failure = new AtomicReference<>();
+    Thread reader =
+        readerThread(
+            failure,
+            () -> {
+              if (analyze) {
+                line("=" + id);
+                line("play D4");
+                line("");
+              } else {
+                response(id, "D4");
+              }
+            });
+    synchronized (Lizzie.board) {
+      reader.start();
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+      java.lang.management.ThreadInfo waiting = null;
+      while (waiting == null || waiting.getLockOwnerId() != Thread.currentThread().getId()) {
+        assertTrue(System.nanoTime() < deadline, "the reader never waited for the board");
+        Thread.sleep(5L);
+        waiting =
+            ManagementFactory.getThreadMXBean()
+                .getThreadInfo(new long[] {reader.getId()}, true, false)[0];
+      }
+      for (var held : waiting.getLockedMonitors()) {
+        assertNotEquals(System.identityHashCode(engine), held.getIdentityHashCode());
+      }
+    }
+    reader.join(5000L);
+    assertFalse(reader.isAlive());
+    assertNull(failure.get());
+    assertEquals(1, Lizzie.board.getHistory().getMoveNumber());
+    idle();
+  }
+
+  /**
+   * A HumanSL game and board recognition mark the move that they place as not meant for the engine.
+   * What the engine says meanwhile is not the reply to a console command.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"play D4", "= D4"})
+  void aLineThatArrivesWhileAnotherFeaturePlacesItsMoveIsNotPlaced(String text) throws Exception {
+    AtomicReference<Throwable> failure = new AtomicReference<>();
+    Thread reader = readerThread(failure, () -> line(text));
+    engine.isInputCommand = true;
+    boolean waited;
+    synchronized (Lizzie.board) {
+      reader.start();
+      reader.join(2000L);
+      waited = reader.isAlive();
+    }
+    reader.join(5000L);
+    assertAll(
+        () -> assertNull(failure.get()),
+        () -> assertFalse(waited, "the reader waited for the board"),
+        () -> assertEquals(0, Lizzie.board.getHistory().getMoveNumber()),
+        () -> assertTrue(engine.isInputCommand, "the mark was taken from its owner"));
+    engine.isInputCommand = false;
+  }
+
+  private static Thread readerThread(
+      AtomicReference<Throwable> failure, org.junit.jupiter.api.function.Executable work) {
+    Thread reader =
+        new Thread(
+            () -> {
+              try {
+                work.execute();
+              } catch (Throwable problem) {
+                failure.set(problem);
+              }
+            },
+            "engine reader");
+    reader.setDaemon(true);
+    return reader;
+  }
+
   /** The restore drops the move of the user and puts it on the engine later, in its own round. */
   @ParameterizedTest
   @ValueSource(strings = {"human game", "human pass", "console", "raw console"})

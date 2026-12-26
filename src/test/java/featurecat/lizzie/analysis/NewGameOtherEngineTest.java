@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import featurecat.lizzie.ExtraMode;
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.gui.GtpConsolePane;
 import featurecat.lizzie.gui.JFontMenu;
 import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.Menu;
@@ -16,6 +17,7 @@ import featurecat.lizzie.gui.SubBoardRenderer;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.RulesLayerTestHarness;
 import featurecat.lizzie.rules.SGFParser;
+import featurecat.lizzie.rules.Stone;
 import java.awt.Window;
 import java.io.IOException;
 import java.lang.reflect.Field;
@@ -30,6 +32,7 @@ import javax.swing.SwingUtilities;
 import org.json.JSONObject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
@@ -41,6 +44,7 @@ class NewGameOtherEngineTest {
   private final int previousEngineNo2 = EngineManager.currentEngineNo2;
   private final boolean previousEmpty = EngineManager.isEmpty;
   private final SubBoardRenderer previousSubBoardRenderer = LizzieFrame.subBoardRenderer;
+  private final GtpConsolePane previousConsole = Lizzie.gtpConsole;
   private final double previousDefaultKomi = GameInfo.DEFAULT_KOMI;
   private RulesLayerTestHarness rules;
   private AutoCloseable toolbar;
@@ -61,15 +65,16 @@ class NewGameOtherEngineTest {
     Lizzie.config.leelazConfig = new JSONObject();
     Lizzie.config.txtKataEngineWRN = "0";
     LizzieFrame.subBoardRenderer = new SubBoardRenderer(false);
+    Lizzie.gtpConsole = RulesLayerTestHarness.allocate(GtpConsolePane.class);
     Menu.engineMenu = new JFontMenu();
     frame = RulesLayerTestHarness.allocate(GameFrame.class);
     frame.allowPlaceStone = true;
     Lizzie.frame = frame;
     RulesLayerTestHarness.stopBackgroundEngineSync(frame);
     current = new PlayingEngine();
-    current.comeUp();
     chosen = new PlayingEngine();
     Lizzie.engineManager = new QuietEngineManager(List.of(current, chosen));
+    current.comeUp();
     Lizzie.setPrimaryEngine(current);
     EngineManager.isEmpty = false;
     EngineManager.currentEngineNo = 0;
@@ -94,6 +99,7 @@ class NewGameOtherEngineTest {
     rules.close();
     LizzieFrame.subBoardRenderer = previousSubBoardRenderer;
     Lizzie.engineManager = previousManager;
+    Lizzie.gtpConsole = previousConsole;
     Menu.engineMenu = previousEngineMenu;
     EngineManager.isEmpty = previousEmpty;
     EngineManager.currentEngineNo = previousEngineNo;
@@ -148,6 +154,91 @@ class NewGameOtherEngineTest {
         assertEquals(-1, lastIndexOf(current, gameCommand), current.commands::toString);
       }
     }
+  }
+
+  /** Its first request already belongs to the game. Handicap stones arrive after the request. */
+  @ParameterizedTest(name = "{0}, {1}")
+  @CsvSource({
+    "running, new", "starting, new", "current, new",
+    "running, handicap", "starting, handicap", "current, handicap",
+    "running, go on", "starting, go on", "current, go on"
+  })
+  void theFirstMoveOfTheChosenEngineIsPlaced(String state, String kind) throws Exception {
+    PlayingEngine player = state.equals("current") ? current : chosen;
+    if (state.equals("running")) chosen.comeUp();
+    pressOk("genmove", player, kind);
+    if (state.equals("starting")) chosen.comeUp();
+    String request = kind.equals("new") ? "genmove b" : "genmove w";
+    await(request, () -> player.commands.contains(request));
+    SwingUtilities.invokeAndWait(() -> {});
+    int before = movesOnTheBoard();
+
+    if (kind.equals("handicap")) player.replies("fixed_handicap 3", "D4 Q16 D16");
+    player.replies(request, "K10");
+
+    await("the move of the engine", () -> movesOnTheBoard() == before + 1);
+    assertEquals(
+        kind.equals("new") ? Stone.BLACK : Stone.WHITE,
+        Lizzie.board.getHistory().getStones()[Board.getIndex(9, 9)]);
+    long stones =
+        java.util.Arrays.stream(Lizzie.board.getHistory().getStones())
+            .filter(stone -> stone != Stone.EMPTY)
+            .count();
+    assertEquals(kind.equals("new") ? 1 : 4, stones);
+    assertEquals(1, player.commands.stream().filter(c -> c.startsWith("genmove")).count());
+  }
+
+  /** The restore that undoes the last move would take the stones that the engine has just set up. */
+  @ParameterizedTest(name = "{0}, {1}")
+  @CsvSource({
+    "genmove, goes on", "analysis, goes on", "genmove, is stopped", "analysis, is stopped"
+  })
+  void aHandicapGameWaitsForTheMoveOfTheLastGame(String mode, String next) throws Exception {
+    SwingUtilities.invokeAndWait(
+        () -> {
+          frame.isPlayingAgainstLeelaz = true;
+          frame.playerIsBlack = true;
+          current.genmove("W");
+          frame.isPlayingAgainstLeelaz = false;
+        });
+    await("the last request", () -> current.commands.contains("genmove W"));
+    pressOk(mode, current, "handicap");
+    Thread.sleep(1500);
+    assertEquals(-1, lastIndexOf(current, "fixed_handicap"), current.commands::toString);
+    boolean stopped = next.equals("is stopped");
+    if (stopped) SwingUtilities.invokeAndWait(frame::stopAiPlayingAndPolicy);
+
+    current.replies("genmove W", "K10");
+    if (stopped) {
+      Thread.sleep(2500);
+      assertEquals(-1, lastIndexOf(current, "fixed_handicap"), current.commands::toString);
+      assertTrue(frame.allowPlaceStone);
+      return;
+    }
+    await("the stones", () -> current.commands.contains("fixed_handicap 3"));
+    assertFalse(current.holdsUnusedMove);
+    current.replies("fixed_handicap 3", "D4 Q16 D16");
+    await("the stones on the board", () -> Lizzie.board.hasStartStone);
+    assertEquals(
+        3,
+        java.util.Arrays.stream(Lizzie.board.getHistory().getStones())
+            .filter(stone -> stone == Stone.BLACK)
+            .count());
+  }
+
+  @Test
+  void onlyTheReplyToItsOwnRequestNamesTheHandicapStones() throws Exception {
+    SwingUtilities.invokeAndWait(
+        () -> {
+          Lizzie.board.clear(false);
+          assertTrue(current.genmove("b", true));
+          current.sendCommand("fixed_handicap 3");
+        });
+    Lizzie.board.hasStartStone = false;
+    current.replies("genmove b", "K10");
+    assertFalse(Lizzie.board.hasStartStone);
+    current.replies("fixed_handicap 3", "D4 Q16 D16");
+    assertTrue(Lizzie.board.hasStartStone);
   }
 
   /** A game that goes on keeps its size. Any other ends, so what was on its board does not count. */
@@ -550,6 +641,8 @@ class NewGameOtherEngineTest {
   private static final class PlayingEngine extends Leelaz {
     private static final String BREADTH = "analysisWideRootNoise";
     private final List<String> commands = new CopyOnWriteArrayList<>();
+    private final List<String> unanswered = new CopyOnWriteArrayList<>();
+    private ExactSnapshotRestoreProtocolFixture.Transport transport;
     private volatile double breadth;
 
     private PlayingEngine() throws IOException {
@@ -559,15 +652,44 @@ class NewGameOtherEngineTest {
       oriEnginename = "engine";
     }
 
+    /**
+     * Without a switch the engine starts here. A switch starts it itself, but first marks it as not
+     * ready, which would undo what an earlier call says.
+     */
     private void comeUp() {
-      if (!started) startEngine(0);
+      if (phase() == EngineManager.EngineSwitchUiPhase.SWITCHING) {
+        await("the switch to start the engine", () -> started);
+      } else if (!started) {
+        startEngine(0);
+      }
       isCheckingName = false;
       isLoaded = true;
     }
 
+    /** The reply to {@code request}, and then those to the commands that waited behind it. */
+    private void replies(String request, String move) {
+      assertEquals(request, unanswered.get(0));
+      answersNext(" " + move);
+      while (!unanswered.isEmpty() && !thinksAbout(unanswered.get(0))) answersNext("");
+    }
+
+    private void answersNext(String reply) {
+      String command = unanswered.remove(0);
+      String sent =
+          transport.rawCommands().stream().filter(c -> c.endsWith(command)).findFirst().orElseThrow();
+      String number = sent.substring(0, sent.length() - command.length()).trim();
+      String line = "=" + number + reply;
+      parseAnalysisLineForTest(line);
+      transport.respond(line);
+    }
+
+    private static boolean thinksAbout(String command) {
+      return command.startsWith("genmove") || command.startsWith("fixed_handicap");
+    }
+
     @Override
     public void startEngine(int index) {
-      ExactSnapshotRestoreProtocolFixture.install(
+      transport = ExactSnapshotRestoreProtocolFixture.install(
           this,
           true,
           command -> {
@@ -580,10 +702,12 @@ class NewGameOtherEngineTest {
             if (command.startsWith("kata-set-param " + BREADTH + " ")) {
               breadth = Double.parseDouble(command.substring(command.lastIndexOf(' ') + 1));
             }
-            // The engine thinks about its move until the test is over.
-            return command.startsWith("genmove")
-                ? null
-                : ExactSnapshotRestoreProtocolFixture.Response.success();
+            // The engine thinks about some until the test tells it the reply.
+            if (unanswered.isEmpty() && !thinksAbout(command)) {
+              return ExactSnapshotRestoreProtocolFixture.Response.success();
+            }
+            unanswered.add(command);
+            return null;
           });
       started = true;
     }
