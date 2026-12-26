@@ -11893,14 +11893,19 @@ public class Leelaz {
 
   private boolean noteSetByUser(AnalysisCondition condition, String value) {
     ReaderStreamBinding process = readerStreamBinding;
-    if (process != null) process.setByUser.put(condition, AnalysisCondition.finiteOrNull(value));
+    if (process != null) {
+      process.setByUser.put(condition, AnalysisCondition.finiteOrNull(value));
+      // What it had as the secondary is no longer what it has.
+      process.hadFromUser.remove(condition);
+    }
     return true;
   }
 
   /**
    * Gives the secondary what the user set while it was off or starting. Edits go to both engines
    * otherwise. Runs on the event thread, as the edits do, whenever an engine has become ready or
-   * has accepted a value; what cannot be given yet is looked at again then.
+   * has accepted a value; what cannot be given yet is looked at again then. Takes the locks of both
+   * engines, so the caller holds none.
    */
   public void giveUserParametersToSecondary() {
     Leelaz secondary = activeComparisonEngine();
@@ -11910,11 +11915,15 @@ public class Leelaz {
         || !secondary.canSetAnalysisWideRootNoise()) return;
     boolean wrn = secondary.takeUserParameter(AnalysisCondition.WRN, readerStreamBinding);
     boolean pda =
-        !secondary.isKataGoPda
-            && !secondary.isDymPda
+        !hasPdaOfItsOwn()
+            && !secondary.hasPdaOfItsOwn()
             && secondary.takeUserParameter(AnalysisCondition.PDA, readerStreamBinding);
     // Any command ends the analysis of the secondary.
     if (wrn || pda) ponderAfterComparisonRestartIfAnalysisControlAllows(secondary);
+  }
+
+  private boolean hasPdaOfItsOwn() {
+    return isKataGoPda || isDymPda;
   }
 
   /** Returns whether a command was sent. */

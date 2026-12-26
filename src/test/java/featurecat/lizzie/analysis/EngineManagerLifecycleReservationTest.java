@@ -6094,6 +6094,63 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** While it was the primary, the user gave it other values than it had as the secondary. */
+  @Test
+  void aSecondaryThatWasThePrimaryGetsTheParametersAgain(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      showParameterControls(game);
+      setParameters("0.2", "1.5");
+      awaitParameters(game, "B", List.of("0.2"), List.of("1.5"));
+      game.pair.choose("C", false);
+      game.pair.choose("B", true);
+      setParameters("0.1", "0.5");
+      game.pair.choose("A", true);
+      game.pair.choose("B", false);
+      awaitParameters(game, "B", List.of("0.2", "0.1", "0.2"), List.of("1.5", "0.5", "1.5"));
+    }
+  }
+
+  /** The answer is shown under the locks of the primary, which may come after that of B. */
+  @Test
+  void showingAnAnswerOfThePrimaryDoesNotWaitForTheSecondary(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      showParameterControls(game);
+      Method lockOf = Leelaz.class.getDeclaredMethod("engineArbitrationLock");
+      lockOf.setAccessible(true);
+      Object lock = lockOf.invoke(Lizzie.leelaz2);
+      CountDownLatch held = new CountDownLatch(1);
+      CountDownLatch shown = new CountDownLatch(1);
+      AtomicBoolean waited = new AtomicBoolean();
+      Thread holder =
+          new Thread(
+              () -> {
+                synchronized (lock) {
+                  held.countDown();
+                  try {
+                    waited.set(!shown.await(5, TimeUnit.SECONDS));
+                  } catch (InterruptedException stopped) {
+                    throw new AssertionError(stopped);
+                  }
+                }
+              });
+      SwingUtilities.invokeAndWait(
+          () -> {
+            holder.start();
+            try {
+              held.await();
+            } catch (InterruptedException stopped) {
+              throw new AssertionError(stopped);
+            }
+            assertTrue(Lizzie.leelaz.showConfirmedAnalysisParameters());
+            shown.countDown();
+          });
+      holder.join();
+      assertFalse(waited.get(), "the toolbar waited for the secondary");
+    }
+  }
+
   /** No game is played, and the toolbar shows what the primary has. */
   private static void showParameterControls(PairGame game) throws Exception {
     SwingUtilities.invokeAndWait(

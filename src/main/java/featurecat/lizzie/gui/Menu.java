@@ -234,6 +234,7 @@ public class Menu extends JMenuBar {
   private Double lastPdaValue;
   /** The engine process whose breadth and aggressiveness the toolbar shows. */
   private Object shownParameterProcess;
+  private boolean looksAtSecondaryParameters;
 
   public Menu() {
     setPreferredSize(new Dimension(100, Config.menuHeight)); // 中25 大30
@@ -9655,7 +9656,7 @@ public class Menu extends JMenuBar {
     boolean available = breadthAdmissionAvailable();
     if (engineParametersSettled()) {
       showForegroundEngineParameters(Lizzie.leelaz);
-      Lizzie.leelaz.giveUserParametersToSecondary();
+      requestParametersForSecondary();
     }
     chkWRN.setEnabled(available);
     txtWRN.setEnabled(available && chkWRN.isSelected());
@@ -9672,6 +9673,17 @@ public class Menu extends JMenuBar {
     if (txtPDA != null) txtPDA.setEnabled(!parametersOwned);
     EngineGameParameterControls.explainToolbarLock(
         parametersOwned, chkWRN, txtWRN, chkPDA, txtGfPDA, txtPDA);
+  }
+
+  /** Later, as the answer that is being shown may still hold the locks of the primary. */
+  private void requestParametersForSecondary() {
+    if (looksAtSecondaryParameters) return;
+    looksAtSecondaryParameters = true;
+    SwingUtilities.invokeLater(
+        () -> {
+          looksAtSecondaryParameters = false;
+          if (engineParametersSettled()) Lizzie.leelaz.giveUserParametersToSecondary();
+        });
   }
 
   /**
