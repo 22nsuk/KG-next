@@ -1267,15 +1267,71 @@ class LeelazReaderIncarnationTest {
     }
   }
 
-  /** Its reader stopped while the engine still runs, so there is no exit to wait for. */
+  /** The engine still writes after such a command failed, and ends only if somebody reads it. */
+  @ParameterizedTest
+  @ValueSource(ints = {2, 20_000})
+  void anEngineThatNoLongerListensIsReadToItsEnd(int lines) throws Exception {
+    Path goOn = loggingDirectory.resolve("go-on");
+    Process child = LeavingEngine.start(goOn, lines);
+    try (EndedStart start = new EndedStart(30_000, child, "")) {
+      Thread stdout = start.failOnItsAnswer();
+      Files.createFile(goOn);
+      assertTrue(child.waitFor(10, TimeUnit.SECONDS), "its output must not block the engine");
+      start.awaitClosed();
+
+      assertEquals(17, start.diagnostic().getInt("exitCode"));
+      assertEquals("natural", start.diagnostic().getString("exitObservation"));
+      assertEquals("completed", start.diagnostic().getString("collectionState"));
+      String output = start.diagnostic().getString("stdout");
+      assertTrue(output.endsWith("line " + lines), output);
+      assertTrue(start.diagnostic().getString("stderr").endsWith("last words"));
+      assertFalse(
+          recentLines(start.engine, "recentStdoutLines").contains("line " + lines),
+          "a retired reader must not pass its output on");
+      stdout.join(10_000);
+      assertFalse(stdout.isAlive());
+    } finally {
+      child.destroyForcibly();
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"deadline, 200", "replacement, 30000", "normalQuit, 30000", "forceQuit, 30000"})
+  void anEngineThatNeverStopsWritingIsStillClosed(String end, long deadlineMillis)
+      throws Exception {
+    Path goOn = Files.createFile(loggingDirectory.resolve("go-on"));
+    Process child = LeavingEngine.start(goOn, Integer.MAX_VALUE);
+    try (EndedStart start = new EndedStart(deadlineMillis, child, "")) {
+      Thread stdout = start.failOnItsAnswer();
+      switch (end) {
+        case "deadline" -> {}
+        case "replacement" -> start.finishReplacement(start.replace());
+        case "normalQuit" -> start.engine.normalQuit();
+        default -> start.engine.forceQuit();
+      }
+      assertTrue(child.waitFor(10, TimeUnit.SECONDS), "the engine must be closed");
+      start.awaitClosed();
+      stdout.join(10_000);
+      assertFalse(stdout.isAlive(), "its reader must end");
+      assertTrue(start.diagnostic().isNull("exitCode"));
+    } finally {
+      child.destroyForcibly();
+    }
+  }
+
+  /** This application refused an engine that still runs, so there is no exit to wait for. */
   @Test
-  void aLocalEngineWhoseReaderFailedIsClosedAtOnce() throws Exception {
-    try (EndedStart start = new EndedStart(5_000)) {
-      invokeTerminal(start.engine, start.binding, new IllegalStateException("refused engine"));
+  void aRefusedLocalEngineIsClosedAtOnce() throws Exception {
+    try (EndedStart start = new EndedStart(5_000, null, "= Pachi 12\nlast output\n")) {
+      start.engine.isCheckingName = true;
+      start.endOutput();
 
       assertEquals(1, start.process.destroyed.get());
       assertFalse(start.engine.isStarted());
       assertTrue(start.diagnostic().isNull("exitCode"));
+      // Its reader stopped at the refused line, which was not the end of the output.
+      assertEquals("exit-unavailable", start.terminalReason());
+      assertTrue(start.diagnostic().getString("stdout").endsWith("last output"));
     }
   }
 
@@ -1781,6 +1837,11 @@ class LeelazReaderIncarnationTest {
     private final Object binding;
 
     private EndedStart(long deadlineMillis) throws Exception {
+      this(deadlineMillis, null, "");
+    }
+
+    /** Without {@code child}, the engine has written {@code stdout} and the test decides its end. */
+    private EndedStart(long deadlineMillis, Process child, String stdout) throws Exception {
       diagnostics =
           new EngineStartupDiagnostics(
               new EngineStartupDiagnostics.Policy(1, deadlineMillis, 40, 1024, 65_536), null);
@@ -1792,11 +1853,26 @@ class LeelazReaderIncarnationTest {
               true,
               EngineCommandVisibility.VISIBLE,
               EngineStartupDiagnostics.Transport.OTHER);
-      setField(engine, "process", process);
+      setField(engine, "process", child == null ? process : child);
       setField(engine, "startupDiagnosticAttempt", attempt);
-      initializeStreams(engine, bytes(""), bytes("last words\n"));
+      if (child == null) initializeStreams(engine, bytes(stdout), bytes("last words\n"));
+      else engine.initializeStreams();
       binding = engine.currentEngineIncarnation();
       engine.started = true;
+    }
+
+    /**
+     * The child answers, and the first command after that no longer reaches it. Returns the stdout
+     * reader.
+     */
+    private Thread failOnItsAnswer() throws Exception {
+      engine.isCheckingName = true;
+      invokeInThread(engine, "readError", new AtomicReference<>());
+      Thread stdout = invokeInThread(engine, "read", new AtomicReference<>());
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+      while (attempt.snapshot() == null && System.nanoTime() < deadline) Thread.sleep(2);
+      assertNotNull(attempt.snapshot(), "the start must fail");
+      return stdout;
     }
 
     /** Both readers reach the end of their stream and return, whatever the close waits for. */
@@ -1891,11 +1967,15 @@ class LeelazReaderIncarnationTest {
       assertNotSame(binding, engine.currentEngineIncarnation());
     }
 
-    private JSONObject diagnostic() {
+    /** The final record. A replacement can be done a moment before the collector completes it. */
+    private JSONObject diagnostic() throws Exception {
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      while (attempt.collectingOutput() && System.nanoTime() < deadline) Thread.sleep(2);
+      assertFalse(attempt.collectingOutput(), "the record must be completed");
       return attempt.snapshot().toJson();
     }
 
-    private String terminalReason() {
+    private String terminalReason() throws Exception {
       return diagnostic()
           .getJSONObject("sources")
           .getJSONObject("process-tail")
@@ -1907,6 +1987,31 @@ class LeelazReaderIncarnationTest {
       engine.forceQuit();
       diagnostics.close();
       global.close();
+    }
+  }
+
+  /** Stops listening, answers once, and writes the rest and ends only when told to. */
+  public static final class LeavingEngine {
+    private static Process start(Path goOn, int lines) throws IOException {
+      return new ProcessBuilder(
+              ProcessHandle.current().info().command().orElseThrow(),
+              "-cp",
+              System.getProperty("java.class.path"),
+              LeavingEngine.class.getName(),
+              goOn.toString(),
+              String.valueOf(lines))
+          .start();
+    }
+
+    public static void main(String[] args) throws Exception {
+      System.in.close();
+      System.out.println("= KataGo");
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+      while (!Files.exists(Path.of(args[0])) && System.nanoTime() < deadline) Thread.sleep(5);
+      for (int line = 1; line <= Integer.parseInt(args[1]) && !System.out.checkError(); line++)
+        System.out.println("line " + line);
+      System.err.println("last words");
+      System.exit(17);
     }
   }
 

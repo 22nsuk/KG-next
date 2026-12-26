@@ -10173,16 +10173,44 @@ public class Leelaz {
     readError(currentReaderStreamBinding());
   }
 
-  private void recordDiagnosticOutput(ReaderStreamBinding binding, String stream, String line) {
-    if (binding.startupDiagnostic != null)
-      binding.startupDiagnostic.output(stream, line, binding.localFailureOutput);
+  /**
+   * The next line of the engine's stdout or stderr, or null at its end. Only this records that a
+   * stream ended: a reader can also stop early, while the engine still writes.
+   */
+  private String readEngineLine(ReaderStreamBinding binding, String stream) throws IOException {
+    EngineStartupDiagnostics.Attempt attempt = binding.startupDiagnostic;
+    String line;
+    try {
+      line = ("stderr".equals(stream) ? binding.stderr : binding.stdout).readLine();
+    } catch (IOException failure) {
+      if (attempt != null) attempt.streamEnded(stream, failure.toString());
+      throw failure;
+    }
+    if (attempt != null) {
+      if (line == null) attempt.streamEnded(stream, null);
+      else attempt.output(stream, line, binding.localFailureOutput);
+    }
+    return line;
+  }
+
+  /**
+   * Reads a retired engine's stdout for its startup record alone, never for the parser. An engine
+   * whose output nobody reads can block on it instead of ending.
+   */
+  private void drainRetiredStdout(ReaderStreamBinding binding) {
+    try {
+      while (binding.startupDiagnostic != null
+          && binding.startupDiagnostic.collectingOutput()
+          && readEngineLine(binding, "stdout") != null) {}
+    } catch (IOException recorded) {
+      // The startup record has it, and nothing else follows a retired engine.
+    }
   }
 
   private void readError(ReaderStreamBinding binding) {
     String line = "";
     try {
-      while ((line = binding.stderr.readLine()) != null) {
-        recordDiagnosticOutput(binding, "stderr", line);
+      while ((line = readEngineLine(binding, "stderr")) != null) {
         observeCudaInt8FailureLine(binding, line);
         if (!beginReaderLine(binding)) {
           if ((binding.startupDiagnostic == null
@@ -10207,8 +10235,6 @@ public class Leelaz {
         }
       }
     } catch (IOException | RuntimeException failure) {
-      if (binding.startupDiagnostic != null)
-        binding.startupDiagnostic.streamEnded("stderr", failure.toString());
       if (isCurrentReaderStreamBinding(binding)) {
         EngineObservation.recordTransportFailure(
             loggingEngineId,
@@ -10216,8 +10242,6 @@ public class Leelaz {
             failure instanceof IOException ? "io-error" : "reader-error",
             failure);
       }
-    } finally {
-      if (binding.startupDiagnostic != null) binding.startupDiagnostic.streamEnded("stderr", null);
     }
   }
 
@@ -11121,9 +11145,9 @@ public class Leelaz {
     Throwable failure = null;
     try {
       String line = "";
-      while ((line = binding.stdout.readLine()) != null) {
-        recordDiagnosticOutput(binding, "stdout", line);
+      while ((line = readEngineLine(binding, "stdout")) != null) {
         if (!beginReaderLine(binding)) {
+          drainRetiredStdout(binding);
           return;
         }
         lineInProgress = true;
@@ -11230,14 +11254,13 @@ public class Leelaz {
     } catch (IOException | RuntimeException | Error readFailure) {
       failure = readFailure;
     } finally {
-      if (binding.startupDiagnostic != null)
-        binding.startupDiagnostic.streamEnded(
-            "stdout", failure == null ? null : failure.toString());
       if (lineInProgress) {
         endReaderLine(binding);
       }
     }
     terminateReaderIncarnation(binding, failure);
+    // A line that failed ended the parsing, not the output.
+    if (!binding.stdoutEnded) drainRetiredStdout(binding);
   }
 
   private void terminateReaderIncarnation(ReaderStreamBinding binding, Throwable failure) {
