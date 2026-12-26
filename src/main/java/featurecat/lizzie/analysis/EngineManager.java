@@ -12830,6 +12830,11 @@ public class EngineManager {
         target,
         onSuccess,
         (failedEngine, detail) -> {
+          if (failedEngine == null && isRestartedAndConfirmed(lifecycleRestore, target)) {
+            // The user turned the other one off, or does not want to wait for it.
+            onSuccess.run();
+            return;
+          }
           if (failedEngine == null || failedEngine == target) {
             onFailure.accept(failedEngine, detail);
             return;
@@ -12837,10 +12842,29 @@ public class EngineManager {
           try {
             failOtherEngineBoardSynchronization(failedEngine, detail);
           } finally {
-            onSuccess.run();
+            try {
+              onSuccess.run();
+            } finally {
+              showEngineSynchronizationFailure(failedEngine, detail);
+            }
           }
-          showEngineSynchronizationFailure(failedEngine, detail);
         });
+  }
+
+  /** Not if the engine belongs to a later change by now, such as another restart of it. */
+  private boolean isRestartedAndConfirmed(PreparedLifecycleRestore restore, Leelaz target) {
+    return restore != null
+        && restore.targetConfirmed
+        && target.isStarted()
+        && target.isLoaded()
+        && (engineSwitchUiTracker.isSwitching(restore.engineSwitchUiToken, true)
+            || engineSwitchUiTracker.isSwitching(restore.engineSwitchUiToken, false));
+  }
+
+  /** The other engine goes on with the board; this one is already out of use. */
+  void engineLostItsBoard(Leelaz engine, String detail) {
+    invalidateUnavailableEngineUiState(engine, detail);
+    showEngineSynchronizationFailure(engine, detail);
   }
 
   private void failOtherEngineBoardSynchronization(Leelaz failedEngine, String detail) {
@@ -15267,6 +15291,7 @@ public class EngineManager {
     private volatile boolean engineSwitchUiMain;
     private volatile boolean engineSwitchUiCompletionAtLifecycleFence;
     private volatile EngineSwitchTransaction engineSwitchTransaction;
+    private volatile boolean targetConfirmed;
     private List<Leelaz> switchCatalog;
     private InitialEngineStartupSynchronization initialStartupSynchronization;
 
@@ -15410,6 +15435,7 @@ public class EngineManager {
               onSuccess.run();
               return;
             }
+            targetConfirmed = true;
             confirmBoardSynchronizationOnce(
                 mirrorEngine,
                 onSuccess,
