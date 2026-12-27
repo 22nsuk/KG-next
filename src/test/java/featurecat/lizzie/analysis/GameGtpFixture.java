@@ -84,6 +84,11 @@ public final class GameGtpFixture {
     return directory.resolve(name + ".position");
   }
 
+  /** The moves that the engine knows, passes included, the last one first. */
+  static Path moves(Path directory, String name) {
+    return directory.resolve(name + ".moves");
+  }
+
   /** Why the engine has ended, if no test asked it to. */
   static Path failure(Path directory, String name) {
     return directory.resolve(name + ".failure");
@@ -331,6 +336,7 @@ public final class GameGtpFixture {
    * can read it as soon as the log names such a command.
    */
   private void writePosition() throws IOException {
+    Files.writeString(moves(directory, name), String.join(" ", moves).toUpperCase());
     String position = stones.toString();
     if (position.equals(writtenPosition)) return;
     Files.writeString(position(directory, name), position);

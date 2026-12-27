@@ -23,6 +23,7 @@ import featurecat.lizzie.gui.BoardRenderer;
 import featurecat.lizzie.gui.BottomToolbar;
 import featurecat.lizzie.gui.EngineData;
 import featurecat.lizzie.gui.GtpConsolePane;
+import featurecat.lizzie.gui.JFontButton;
 import featurecat.lizzie.gui.JFontLabel;
 import featurecat.lizzie.gui.JFontMenu;
 import featurecat.lizzie.gui.LizzieFrame;
@@ -1382,6 +1383,154 @@ class EngineManagerLifecycleReservationTest {
   }
 
   /**
+   * In a game by analysis the engine looks for its move once the user has made one, whichever color
+   * the user has and whether that move is new or was taken back before.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "KataGo, W, pass, once", "KataGo, W, pass, again", "KataGo, W, Q16, again",
+    "Sayuri, W, pass, once", "Gnugo, W, pass, once", "Gnugo, W, Q16, again",
+    "KataGo, B, pass, once", "KataGo, B, pass, again", "KataGo, B, Q16, again"
+  })
+  void aGameByAnalysisGoesOnAfterTheMoveOfTheUser(
+      String program, String user, String move, String how,
+      @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    BottomToolbar previousToolbar = LizzieFrame.toolbar;
+    try (PairGame game = new PairGame(root, program, null)) {
+      Files.createFile(GameGtpFixture.analysis(game.directory, "A"));
+      boolean black = user.equals("B");
+      SwingUtilities.invokeAndWait(() -> game.beginsByAnalysis(black));
+      Map<String, String> stones = new java.util.TreeMap<>();
+      if (!black) {
+        game.awaitAnalysisAfter("A", null);
+        game.replies("A", "C17");
+        stones.put("C17", "B");
+        game.awaitEverywhere(stones.toString());
+      }
+      Runnable moves =
+          () -> {
+            if (move.equals("pass")) Lizzie.board.pass();
+            else Lizzie.board.place(15, 3);
+          };
+      SwingUtilities.invokeAndWait(moves);
+      if (how.equals("again")) {
+        takeBack(1);
+        game.awaitEverywhere(stones.toString());
+        SwingUtilities.invokeAndWait(moves);
+      }
+      game.awaitAnalysisAfter("A", user + " " + move);
+      if (!move.equals("pass")) stones.put(move, user);
+      game.replies("A", "D4");
+      stones.put("D4", black ? "W" : "B");
+      game.awaitEverywhere(stones.toString());
+    } finally {
+      LizzieFrame.toolbar = previousToolbar;
+    }
+  }
+
+  /**
+   * A pass that the engine finds best is its move. It is told of that pass once, and then it is the
+   * turn of the user, however often the analysis names a pass again.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "KataGo, B, Q16", "KataGo, B, pass", "KataGo, W, Q16", "KataGo, W, pass",
+    "Sayuri, B, pass", "Sayuri, W, Q16", "Gnugo, B, Q16", "Gnugo, W, pass"
+  })
+  void theEnginePassesInAGameByAnalysis(
+      String program, String user, String move, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    BottomToolbar previousToolbar = LizzieFrame.toolbar;
+    try (PairGame game = new PairGame(root, program, null)) {
+      Files.createFile(GameGtpFixture.analysis(game.directory, "A"));
+      boolean black = user.equals("B");
+      String engine = black ? "W" : "B";
+      SwingUtilities.invokeAndWait(() -> game.beginsByAnalysis(black));
+      Map<String, String> stones = new java.util.TreeMap<>();
+      if (!black) {
+        game.awaitAnalysisAfter("A", null);
+        game.replies("A", "C17");
+        stones.put("C17", "B");
+        game.awaitEverywhere(stones.toString());
+      }
+      SwingUtilities.invokeAndWait(
+          () -> {
+            if (move.equals("pass")) Lizzie.board.pass();
+            else Lizzie.board.place(15, 3);
+          });
+      if (!move.equals("pass")) stones.put(move, user);
+      game.awaitAnalysisAfter("A", user + " " + move);
+      int moves = Lizzie.board.getHistory().getMoveNumber();
+
+      game.replies("A", "pass");
+      game.awaitAnalysisAfter("A", engine + " pass");
+      assertTrue(Lizzie.board.getData().isPassNode());
+      assertEquals(engine.equals("B"), Lizzie.board.getData().lastMoveColor.isBlack());
+      assertEquals(black, Lizzie.board.getHistory().isBlacksTurn());
+
+      // The engine goes on analysing for the user. The second reply shows that the first was read.
+      for (String best : List.of("pass", "D16")) {
+        game.replies("A", best);
+        awaitCondition(
+            () -> {
+              List<MoveData> found = Lizzie.leelaz.getBestMoves();
+              return !found.isEmpty() && found.get(0).coordinate.equals(best);
+            },
+            () -> "not analysed: " + best + ", " + game,
+            15);
+      }
+      assertEquals(moves + 1, Lizzie.board.getHistory().getMoveNumber());
+
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.place(16, 15));
+      stones.put("R4", user);
+      game.awaitAnalysisAfter("A", user + " R4");
+      game.replies("A", "D4");
+      stones.put("D4", engine);
+      game.awaitEverywhere(stones.toString());
+      List<String> passes = new ArrayList<>(List.of("play " + engine + " pass"));
+      if (move.equals("pass")) passes.add(0, "play " + user + " pass");
+      assertEquals(passes, game.told("A", "pass"));
+    } finally {
+      LizzieFrame.toolbar = previousToolbar;
+    }
+  }
+
+  /**
+   * The same analysis plays for the user as well if both colors are chosen, on a board that is
+   * recognised on the screen, and without any game. A pass would have no end or reach nobody there.
+   */
+  @ParameterizedTest
+  @CsvSource({"for the user", "one-way recognition", "two-way recognition", "no game"})
+  void theAnalysisPassesOnlyForTheEngineOfAGame(
+      String how, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    BottomToolbar previousToolbar = LizzieFrame.toolbar;
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      Files.createFile(GameGtpFixture.analysis(game.directory, "A"));
+      boolean userIsBlack = how.equals("for the user");
+      SwingUtilities.invokeAndWait(
+          () -> {
+            game.beginsByAnalysis(userIsBlack);
+            LizzieFrame.toolbar.chkAutoPlayBlack.setSelected(true);
+            Lizzie.frame.syncBoard = how.endsWith("recognition");
+            Lizzie.frame.bothSync = how.startsWith("two-way");
+            Lizzie.config.readBoardPonder = true;
+            Lizzie.frame.isAnaPlayingAgainstLeelaz = !how.equals("no game");
+          });
+      game.awaitAnalysisAfter("A", null);
+      int analyses = game.told("A", "analyze").size();
+      game.replies("A", "pass");
+      awaitCondition(
+          () -> game.told("A", "analyze").size() > analyses, () -> "not read, " + game, 15);
+      game.replies("A", "D4");
+      game.awaitEverywhere("{D4=B}");
+      assertEquals(List.of(), game.told("A", "pass"));
+    } finally {
+      LizzieFrame.toolbar = previousToolbar;
+    }
+  }
+
+  /**
    * The engines of an engine game do not hear of a pass that the user makes in it. If the board took
    * one, the next move would not fit and the game would never go on.
    */
@@ -1437,16 +1586,18 @@ class EngineManagerLifecycleReservationTest {
   }
 
   /** The start has its board by the time it asks for the parameters, and fails if that changes. */
-  @Test
-  void aPassOfTheUserDoesNotEndTheStartOfAnEngineGame(@org.junit.jupiter.api.io.TempDir Path root)
-      throws Exception {
+  @ParameterizedTest
+  @CsvSource({"key", "console"})
+  void aPassOfTheUserDoesNotEndTheStartOfAnEngineGame(
+      String how, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
     try (PairGame game = new PairGame(root, "KataGo", null)) {
       Path hold = GameGtpFixture.hold(game.directory, "A");
       Files.writeString(hold, "kata-get-param-state");
       game.startsAnEngineGame(false);
       awaitCondition(() -> !game.told("A", "kata-get-param-state").isEmpty(), game::toString, 15);
       assertTrue(Lizzie.engineGame.current().starting());
-      SwingUtilities.invokeAndWait(() -> Lizzie.board.passOfTheUser());
+      if (how.equals("console")) typeInTheConsole("play B pass");
+      else SwingUtilities.invokeAndWait(() -> Lizzie.board.passOfTheUser());
       Files.delete(hold);
       awaitCondition(
           () -> Lizzie.engineGame.current().playing() || !game.failedStarts.isEmpty(),
@@ -1770,15 +1921,19 @@ class EngineManagerLifecycleReservationTest {
 
   /** Until the returned file is gone, the engine in front does not get its own parameters back. */
   private static Path holdsTheParameters(PairGame game, AtomicBoolean fails) throws Exception {
-    Leelaz front = Lizzie.leelaz;
-    Path hold = GameGtpFixture.hold(game.directory, front.oriEnginename);
+    return holdsTheParameters(game, fails, Lizzie.leelaz);
+  }
+
+  private static Path holdsTheParameters(PairGame game, AtomicBoolean fails, Leelaz engine)
+      throws Exception {
+    Path hold = GameGtpFixture.hold(game.directory, engine.oriEnginename);
     Files.writeString(hold, "kata-set-params");
     fails.set(false);
     assertTrue(game.pair.manager.retryEngineGameSave().get(15, TimeUnit.SECONDS));
-    awaitCondition(() -> !front.isLifecycleFree(), game::toString, 15);
+    awaitCondition(() -> !engine.isLifecycleFree(), game::toString, 15);
     // Until then the engine still reads what it was sent before.
     awaitCondition(
-        () -> game.lastTold(front).startsWith("kata-set-params"),
+        () -> game.lastTold(engine).startsWith("kata-set-params"),
         game::toString,
         15);
     return hold;
@@ -1841,6 +1996,55 @@ class EngineManagerLifecycleReservationTest {
       Board.boardWidth = width;
       Board.boardHeight = height;
       Zobrist.init();
+    }
+  }
+
+  /** With a button of another window, before or after the engines have the new record. */
+  @ParameterizedTest
+  @CsvSource({
+    "stops, none, during", "stops, another, during", "stops and goes on, none, during",
+    "stops, none, after"
+  })
+  void theAnalysisOfANewRecordThatTheUserHasStoppedDoesNotGoOn(
+      String user, String beside, String when, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      AtomicBoolean fails = new AtomicBoolean(true);
+      playsAGameThatIsNotSaved(game, fails);
+      Leelaz front = Lizzie.leelaz;
+      if (!beside.equals("none")) game.pair.choose("B", false);
+      takeBack(2);
+      game.awaitEverywhere("{C17=B, D16=B, Q16=W}");
+      SwingUtilities.invokeAndWait(front::ponder);
+      Path hold = holdsTheParameters(game, fails);
+      theUser(game, "clears it");
+      if (when.equals("after")) {
+        Files.delete(hold);
+        awaitCondition(
+            () -> !Lizzie.board.isEngineAlignmentPending()
+                && game.lastTold(front).contains("analyze"),
+            game::toString,
+            15);
+      }
+      assertTrue(front.isPondering());
+      SwingUtilities.invokeAndWait(Lizzie.frame::togglePonderAlone);
+      assertFalse(front.isPondering());
+      boolean goesOn = user.endsWith("goes on");
+      if (goesOn) SwingUtilities.invokeAndWait(Lizzie.frame::togglePonderAlone);
+      Files.deleteIfExists(hold);
+
+      game.awaitNoEngineGame();
+      awaitCondition(
+          () -> !Lizzie.board.isEngineAlignmentPending(), () -> "the mark stays, " + game, 15);
+      game.awaitEverywhere("{}");
+      if (goesOn) {
+        awaitCondition(() -> game.lastTold(front).contains("analyze"), game::toString, 15);
+      } else {
+        Thread.sleep(300L);
+        assertFalse(game.lastTold(front).contains("analyze"), () -> "analyses again, " + game);
+      }
+      assertEquals(goesOn, front.isPondering());
+      assertEquals(0, ((PairGameFrame) Lizzie.frame).restoreFailures);
     }
   }
 
@@ -2041,6 +2245,302 @@ class EngineManagerLifecycleReservationTest {
       if (process == front.currentEngineIncarnation()) {
         assertEquals(0, ((PairGameFrame) Lizzie.frame).restoreFailures);
       }
+    }
+  }
+
+  /**
+   * The engine in front was not in the engine game. The one beside it was, and still gets its own
+   * parameters back when the game with the user begins.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"moves", "moves while the board is sent", "moves afterwards"})
+  void anEngineThatWasNotInTheEngineGameIsAskedForItsFirstMove(
+      String user, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      AtomicBoolean fails = new AtomicBoolean(true);
+      playsAGameThatIsNotSaved(game, fails);
+      String player = Lizzie.leelaz.oriEnginename;
+      game.pair.choose("B", true);
+      game.pair.choose(player, false);
+      Leelaz front = Lizzie.leelaz;
+      Leelaz restored = Lizzie.leelaz2;
+      Path hold = holdsTheParameters(game, fails, restored);
+      game.startsAgain(0, true, false);
+      awaitCondition(() -> Lizzie.frame.allowPlaceStone, () -> "not begun, " + game, 15);
+      assertFalse(restored.isLifecycleFree());
+      assertTrue(front.isLifecycleFree());
+      Path confirmation = GameGtpFixture.hold(game.directory, "B");
+      if (user.endsWith("is sent")) {
+        int boards = game.told("B", "clear_board").size();
+        Files.writeString(confirmation, "name");
+        Files.delete(hold);
+        awaitCondition(
+            () -> game.told("B", "clear_board").size() > boards
+                && game.lastTold(front).equals("name"),
+            game::toString,
+            15);
+      }
+      if (user.endsWith("afterwards")) {
+        Files.delete(hold);
+        awaitCondition(
+            () -> restored.isLifecycleFree() && !Lizzie.board.isEngineAlignmentPending(),
+            game::toString,
+            15);
+      }
+      game.userPlays(9, 9);
+      Files.deleteIfExists(hold);
+      Files.deleteIfExists(confirmation);
+
+      game.awaitNoEngineGame();
+      game.awaitAsked("B", 1);
+      theEnginesAnswer(game, player, 1);
+      assertEquals("{K10=B, R4=W}", PairGame.shown());
+      assertEquals(0, ((PairGameFrame) Lizzie.frame).restoreFailures);
+    }
+  }
+
+  /** The user has moved, and pauses the game before the engine can be asked. */
+  @ParameterizedTest
+  @CsvSource({
+    "the parameters are restored, goes on afterwards, 1",
+    "the parameters are restored, goes on before, 1",
+    "the board is sent, goes on afterwards, 1", "the board is sent, goes on before, 1",
+    "the board is sent, takes back and goes on, 0"
+  })
+  void theEngineIsNotAskedWhileTheGameIsPaused(
+      String when, String user, int asked, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      AtomicBoolean fails = new AtomicBoolean(true);
+      playsAGameThatIsNotSaved(game, fails);
+      Leelaz front = Lizzie.leelaz;
+      String name = front.oriEnginename;
+      game.startsAgain(0, true, false);
+      awaitCondition(() -> Lizzie.frame.allowPlaceStone, () -> "not begun, " + game, 15);
+      game.awaitEverywhere("{}");
+      Path hold = holdsTheParameters(game, fails);
+      if (when.equals("the board is sent")) {
+        Files.writeString(hold, "name");
+        awaitCondition(
+            () -> front.isLifecycleFree() && game.lastTold(front).equals("name"),
+            game::toString,
+            15);
+      }
+      game.userPlays(9, 9);
+      game.presses("pauseGame");
+      assertTrue(Leelaz.isGamePaused);
+      if (user.equals("goes on before")) game.presses("pauseGame");
+      Files.delete(hold);
+      game.awaitNoEngineGame();
+      awaitCondition(
+          () -> !Lizzie.board.isEngineAlignmentPending(), () -> "the mark stays, " + game, 15);
+      if (!user.equals("goes on before")) {
+        game.awaitEverywhere("{K10=B}");
+        Thread.sleep(300L);
+        assertEquals(0, game.timesAsked(name), "asked during the pause");
+        assertFalse(front.isThinking);
+        if (user.startsWith("takes back")) takeBack(1);
+        game.presses("pauseGame");
+      }
+      assertFalse(Leelaz.isGamePaused);
+
+      game.awaitAsked(name, asked);
+      if (asked == 1) theEnginesAnswer(game, "none", 1);
+      else {
+        game.awaitEverywhere("{}");
+        Thread.sleep(300L);
+        assertEquals(0, game.timesAsked(name));
+      }
+      assertEquals(0, ((PairGameFrame) Lizzie.frame).restoreFailures);
+    }
+  }
+
+  /** The engine that takes over knows nothing of the pause, which is the game's. */
+  @Test
+  void aPausedGameStaysPausedWithAnotherEngine(@org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      AtomicBoolean fails = new AtomicBoolean(true);
+      playsAGameThatIsNotSaved(game, fails);
+      String name = Lizzie.leelaz.oriEnginename;
+      game.startsAgain(0, true, false);
+      awaitCondition(() -> Lizzie.frame.allowPlaceStone, () -> "not begun, " + game, 15);
+      game.awaitEverywhere("{}");
+      Path hold = holdsTheParameters(game, fails);
+      game.userPlays(9, 9);
+      game.presses("pauseGame");
+      Files.delete(hold);
+      game.awaitNoEngineGame();
+      awaitCondition(
+          () -> !Lizzie.board.isEngineAlignmentPending(), () -> "the mark stays, " + game, 15);
+
+      game.pair.choose("B", true);
+      game.awaitEverywhere("{K10=B}");
+      Thread.sleep(300L);
+      assertEquals(0, game.timesAsked(name));
+      assertEquals(0, game.timesAsked("B"), "asked during the pause");
+      assertTrue(Leelaz.isGamePaused);
+      game.presses("pauseGame");
+      assertFalse(Leelaz.isGamePaused);
+      theEnginesAnswer(game, "none", 1);
+      assertEquals(0, game.timesAsked(name));
+    }
+  }
+
+  /** Some controls end a game without the steps that otherwise go with it. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void thePauseOfAGameThatHasEndedIsNotOneOfTheNext(
+      boolean paused, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      game.startsAgain(0, true, false);
+      awaitCondition(() -> Lizzie.frame.allowPlaceStone, () -> "not begun, " + game, 15);
+      game.awaitEverywhere("{}");
+      if (paused) game.presses("pauseGame");
+      assertEquals(paused, Leelaz.isGamePaused);
+      SwingUtilities.invokeAndWait(
+          () -> {
+            Lizzie.frame.isPlayingAgainstLeelaz = false;
+            Lizzie.leelaz.isThinking = false;
+            Lizzie.frame.continueAiPlaying(true, true, true, false);
+          });
+      theEnginesAnswer(game, "none", 1);
+      assertEquals("{R4=B}", PairGame.shown());
+      assertFalse(Leelaz.isGamePaused);
+    }
+  }
+
+  /** The engine has the first move, but does not have its own parameters back yet. */
+  @ParameterizedTest
+  @ValueSource(strings = {"goes on afterwards", "goes on before"})
+  void aGameThatIsPausedBeforeItBeginsWaitsForTheUser(
+      String user, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      AtomicBoolean fails = new AtomicBoolean(true);
+      playsAGameThatIsNotSaved(game, fails);
+      Leelaz front = Lizzie.leelaz;
+      String name = front.oriEnginename;
+      Path hold = holdsTheParameters(game, fails);
+      game.startsAgain(0, false, false);
+      game.presses("pauseGame");
+      assertTrue(Leelaz.isGamePaused);
+      if (user.equals("goes on before")) game.presses("pauseGame");
+      Files.delete(hold);
+      awaitCondition(() -> Lizzie.frame.allowPlaceStone, () -> "not begun, " + game, 15);
+      if (user.equals("goes on afterwards")) {
+        Thread.sleep(300L);
+        assertEquals(0, game.timesAsked(name), "asked during the pause");
+        assertTrue(Leelaz.isGamePaused);
+        assertFalse(front.isThinking);
+        game.presses("pauseGame");
+      }
+      game.awaitAsked(name, 1);
+      theEnginesAnswer(game, "none", 1);
+      assertEquals("{R4=B}", PairGame.shown());
+    }
+  }
+
+  /** The app ends an engine that does not take its parameters back, and may start it again. */
+  @ParameterizedTest
+  @ValueSource(strings = {"stays away", "is started again"})
+  void aGameDoesNotWaitForAnEngineThatHasEndedForGood(
+      String engine, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      AtomicBoolean fails = new AtomicBoolean(true);
+      playsAGameThatIsNotSaved(game, fails);
+      Leelaz front = Lizzie.leelaz;
+      String name = front.oriEnginename;
+      Path hold = holdsTheParameters(game, fails);
+      game.startsAgain(0, false, false);
+      Path commands = GameGtpFixture.commands(game.directory, name);
+      Files.writeString(
+          commands,
+          "boardsize\nclear_board\nkata-genmove_analyze\nkomi\nlist_commands\nname\nplay\nversion");
+      if (engine.equals("stays away")) {
+        Files.delete(hold);
+        awaitCondition(
+            () -> !Lizzie.frame.isHumanGameStartPending(), () -> "still waits, " + game, 15);
+        SwingUtilities.invokeAndWait(() -> {});
+        assertTrue(Lizzie.frame.allowPlaceStone);
+        assertFalse(Lizzie.frame.isPlayingAgainstLeelaz);
+        assertEquals(1, ((PairGameFrame) Lizzie.frame).gamesNotStarted);
+        assertEquals(0, game.timesAsked(name));
+        return;
+      }
+      AtomicReference<Leelaz.AutomaticRestartAttempt> attempt = new AtomicReference<>();
+      // As in a recovery, the restart owns the engine before the game looks at it again.
+      SwingUtilities.invokeAndWait(
+          () -> {
+            try {
+              Files.delete(hold);
+              awaitCondition(
+                  () -> !front.isStarted() && front.isLifecycleFree(), game::toString, 15);
+              attempt.set(front.beginAutomaticEngineRestartAttempt());
+            } catch (Exception failure) {
+              throw new AssertionError(failure);
+            }
+          });
+      assertNotNull(attempt.get());
+      // The game looks again several times.
+      Thread.sleep(400L);
+      assertTrue(Lizzie.frame.isHumanGameStartPending());
+      Files.delete(commands);
+      attempt.get().restartClosedEngine();
+      game.awaitAsked(name, 1);
+      theEnginesAnswer(game, "none", 1);
+      assertEquals("{R4=B}", PairGame.shown());
+      assertEquals(0, ((PairGameFrame) Lizzie.frame).gamesNotStarted);
+    }
+  }
+
+  /**
+   * The engine game has ended and is not saved. Its button to save it stays, but the one that stops
+   * a game now means the game with the user.
+   */
+  @Test
+  void theGameWithTheUserIsStoppedWhileTheParametersAreRestored(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      AtomicBoolean fails = new AtomicBoolean(true);
+      playsAGameThatIsNotSaved(game, fails);
+      Leelaz front = Lizzie.leelaz;
+      game.startsAgain(0, true, false);
+      awaitCondition(() -> Lizzie.frame.allowPlaceStone, () -> "not begun, " + game, 15);
+      game.awaitEverywhere("{}");
+      Path hold = GameGtpFixture.hold(game.directory, front.oriEnginename);
+      Files.writeString(hold, "kata-set-params");
+      fails.set(false);
+      game.presses("pauseGame");
+      assertFalse(Leelaz.isGamePaused);
+      awaitCondition(
+          () -> game.lastTold(front).startsWith("kata-set-params"), game::toString, 15);
+      assertFalse(front.isLifecycleFree());
+      game.userPlays(9, 9);
+      game.presses("stopGame");
+      assertFalse(Lizzie.frame.isPlayingAgainstLeelaz);
+      Files.delete(hold);
+
+      game.awaitNoEngineGame();
+      awaitCondition(
+          () -> !Lizzie.board.isEngineAlignmentPending(), () -> "the mark stays, " + game, 15);
+      game.awaitEverywhere("{K10=B}");
+      Thread.sleep(300L);
+      assertEquals(0, game.timesAsked(front.oriEnginename));
+      assertFalse(front.isThinking);
+    }
+  }
+
+  @Test
+  void theButtonsMeanAnEngineGameThatIsPlayed(@org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      game.startsAnEngineGame(false);
+      game.enginesPlay(List.of("C17", "Q16"), 0, () -> null);
+      game.presses("pauseGame");
+      awaitCondition(() -> Lizzie.engineGame.current().paused(), game::toString, 15);
+      assertFalse(Leelaz.isGamePaused);
+      game.presses("stopGame");
+      game.awaitNoEngineGame();
     }
   }
 
@@ -4853,8 +5353,15 @@ class EngineManagerLifecycleReservationTest {
             20);
         restoreQueue().submit(() -> {}).get(20, TimeUnit.SECONDS);
       } finally {
-        state.restore();
-        LizzieFrame.boardRenderer = previousRenderer;
+        try {
+          // The end of a game saves it into the folder of the test, on a thread of its own.
+          featurecat.lizzie.gui.SgfSaveCoordinator.pendingSaves()
+              .handle((saved, failure) -> null)
+              .get(20, TimeUnit.SECONDS);
+        } finally {
+          state.restore();
+          LizzieFrame.boardRenderer = previousRenderer;
+        }
       }
     }
   }
@@ -4982,6 +5489,7 @@ class EngineManagerLifecycleReservationTest {
       SwingUtilities.invokeAndWait(
           () -> {
             Lizzie.frame.isPlayingAgainstLeelaz = false;
+            Leelaz.isGamePaused = false;
             Lizzie.leelaz.isThinking = false;
             featurecat.lizzie.analysis.GameInfo info = new featurecat.lizzie.analysis.GameInfo();
             try {
@@ -4990,6 +5498,30 @@ class EngineManagerLifecycleReservationTest {
               throw new AssertionError(failure);
             }
           });
+    }
+
+    /** The engine plays the first move that its analysis names. */
+    private void beginsByAnalysis(boolean userIsBlack) {
+      try {
+        LizzieFrame.toolbar = allocate(SilentSwitchToolbar.class);
+      } catch (Exception failure) {
+        throw new AssertionError(failure);
+      }
+      LizzieFrame.toolbar.chkAutoPlayBlack = new javax.swing.JCheckBox("", !userIsBlack);
+      LizzieFrame.toolbar.chkAutoPlayWhite = new javax.swing.JCheckBox("", userIsBlack);
+      LizzieFrame.toolbar.chkAutoPlayTime = new javax.swing.JCheckBox();
+      LizzieFrame.toolbar.chkAutoPlayPlayouts = new javax.swing.JCheckBox();
+      LizzieFrame.toolbar.chkAutoPlayFirstPlayouts = new javax.swing.JCheckBox("", true);
+      LizzieFrame.toolbar.txtAutoPlayFirstPlayouts = new javax.swing.JTextField("1");
+      LizzieFrame.toolbar.isAutoPlay = true;
+      Lizzie.config.analyzeBlack = true;
+      Lizzie.config.analyzeWhite = true;
+      Lizzie.config.playponder = true;
+      Lizzie.config.anaGameResignMove = 100;
+      Lizzie.frame.isPlayingAgainstLeelaz = false;
+      Lizzie.frame.isAnaPlayingAgainstLeelaz = true;
+      Lizzie.frame.playerIsBlack = userIsBlack;
+      Lizzie.leelaz.ponder();
     }
 
     /** A plays Black against C. */
@@ -5101,6 +5633,28 @@ class EngineManagerLifecycleReservationTest {
       Leelaz engine = pair.manager.engineList.get(entry);
       return new featurecat.lizzie.enginegame.EngineParticipantIdentity(
           engine.oriEngineCommand, engine.oriEnginename);
+    }
+
+    /** What the button in the menu does. */
+    private void presses(String button) throws Exception {
+      for (String name : List.of("doubleMenuPauseGame", "resourceBundle")) {
+        Field field = featurecat.lizzie.gui.Menu.class.getDeclaredField(name);
+        field.setAccessible(true);
+        if (field.get(LizzieFrame.menu) != null) continue;
+        field.set(
+            LizzieFrame.menu,
+            name.equals("resourceBundle") ? Lizzie.resourceBundle : new JFontButton());
+      }
+      Method press = featurecat.lizzie.gui.Menu.class.getDeclaredMethod(button);
+      press.setAccessible(true);
+      SwingUtilities.invokeAndWait(
+          () -> {
+            try {
+              press.invoke(LizzieFrame.menu);
+            } catch (ReflectiveOperationException failure) {
+              throw new AssertionError(failure);
+            }
+          });
     }
 
     private void userPlays(int x, int y) throws Exception {
@@ -5378,6 +5932,13 @@ class EngineManagerLifecycleReservationTest {
 
     /** What the engine said each time. */
     private List<String> withoutHandicapStones;
+
+    private volatile int gamesNotStarted;
+
+    @Override
+    protected void showGameNotStarted() {
+      gamesNotStarted++;
+    }
 
     @Override
     protected void showNoHandicapStones(int stones, String reason) {
@@ -6775,7 +7336,8 @@ class EngineManagerLifecycleReservationTest {
               } catch (IllegalAccessException failure) {
                 throw new AssertionError(failure);
               }
-              return analysis.get() != null;
+              // The window has the analysis before that has started.
+              return analysis.get() != null && analysis.get().isActive();
             },
             () -> "the record is not analysed, " + game,
             15);
@@ -7309,6 +7871,309 @@ class EngineManagerLifecycleReservationTest {
       Files.deleteIfExists(GameGtpFixture.hold(game.directory, lost));
       awaitTheReturnToTheEngineBefore(game.pair.manager);
     }
+  }
+
+  /** The change goes on with the process that an automatic restart starts, however long it takes. */
+  @ParameterizedTest
+  @CsvSource({
+    "add, B, , at once", "add, A, , at once", "switch the primary, C, , at once",
+    "switch the primary, C, B, at once", "switch the primary, B, B, at once",
+    "restart the primary, A, , at once", "restart the secondary, B, B, at once",
+    "restart the secondary, A, B, at once", "add, B, , later", "add, A, , later",
+    "switch the primary, C, , later", "restart the primary, A, , later",
+    "restart the primary, B, B, later"
+  })
+  void aChangeUsesTheProcessThatAnAutomaticRestartHasStarted(
+      String change, String lost, String secondary, String when,
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    boolean later = when.equals("later");
+    try (PairGame game = new PairGame(root, "KataGo", secondary)) {
+      OrderedStartLeelaz engine =
+          beginAChangeThatWaitsFor(game, change, lost, later ? 2000L : 20_000L);
+      boolean primary = change.endsWith("the primary");
+      Path hold = GameGtpFixture.hold(game.directory, lost);
+      Process ended = processOf(engine);
+      Leelaz.AutomaticRestartAttempt restart = endsAndWillBeRestarted(engine);
+      if (!later) Files.delete(hold);
+      restart.restartClosedEngine();
+      if (later) {
+        Thread.sleep(3000L);
+        assertEquals(EngineManager.EngineSwitchUiPhase.SWITCHING, phase(game, primary));
+        Files.delete(hold);
+      }
+      awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.ACTIVE);
+      assertNotSame(ended, processOf(engine));
+      assertTrue(engine.isLoaded(), game::toString);
+      Leelaz changed = primary ? Lizzie.leelaz : Lizzie.leelaz2;
+      String expected = change.equals("switch the primary") ? "C" : primary ? "A" : "B";
+      assertSame(game.created.get(expected), changed);
+      assertEquals(
+          game.pair.manager.engineList.indexOf(changed),
+          primary ? EngineManager.currentEngineNo : EngineManager.currentEngineNo2);
+      if (secondary != null || !primary) {
+        assertSame(game.created.get("B"), Lizzie.leelaz2);
+        assertTrue(Lizzie.leelaz2.isLoaded(), game::toString);
+      }
+      game.awaitEverywhere(PairGame.shown());
+      assertAnalyzes(game);
+    }
+  }
+
+  /** An engine that has the board ends before anybody has asked it to confirm that. */
+  @ParameterizedTest
+  @CsvSource({
+    "switch the primary, C, , has restarted", "switch the primary, C, B, has restarted",
+    "switch the primary, B, B, has restarted", "add, B, , has restarted",
+    "add, A, , has restarted", "restart the primary, A, , has restarted",
+    "restart the secondary, B, B, has restarted", "switch the primary, C, , restarts",
+    "switch the primary, C, B, restarts", "add, B, , restarts", "add, A, , restarts",
+    "restart the primary, A, , restarts", "restart the secondary, B, B, restarts",
+    "switch the primary, C, , restarts in vain", "add, B, , restarts in vain",
+    "switch the primary, C, , goes on", "add, B, , goes on", "restart the primary, A, , goes on",
+    "restart the secondary, B, B, goes on"
+  })
+  void aChangeUsesTheProcessThatStartedBeforeTheConfirmation(
+      String change, String lost, String secondary, String how,
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    boolean primary = change.endsWith("the primary");
+    try (PairGame game = new PairGame(root, "KataGo", secondary)) {
+      beginWithTwoStones(game);
+      String name = change.equals("switch the primary") ? "C" : primary ? "A" : "B";
+      OrderedStartLeelaz target = game.created.get(name);
+      OrderedStartLeelaz engine = game.created.get(lost);
+      Path hold = GameGtpFixture.hold(game.directory, lost);
+      var done = new java.util.concurrent.CompletableFuture<Process>();
+      target.onceTheBoardIsSent =
+          () -> {
+            try {
+              Process ended = processOf(engine);
+              if (!how.equals("goes on")) {
+                Leelaz.AutomaticRestartAttempt restart = endsAndWillBeRestarted(engine);
+                if (!how.equals("has restarted")) Files.createFile(hold);
+                restart.restartClosedEngine();
+                if (how.equals("has restarted")) {
+                  awaitCondition(engine::isLifecycleFree, () -> "still restarting, " + game, 15);
+                  assertTrue(engine.isLoaded(), game::toString);
+                }
+              }
+              done.complete(ended);
+            } catch (Throwable failure) {
+              done.completeExceptionally(failure);
+            }
+          };
+      game.change(() -> change(game.pair.manager, change));
+      Process ended = done.get(30, TimeUnit.SECONDS);
+      if (how.startsWith("restarts")) {
+        awaitCondition(
+            () ->
+                phase(game, primary) != EngineManager.EngineSwitchUiPhase.SWITCHING
+                    || isAwaited(engine),
+            () -> "nobody waits for the restart, " + game,
+            15);
+        assertEquals(EngineManager.EngineSwitchUiPhase.SWITCHING, phase(game, primary));
+        if (how.equals("restarts in vain")) processOf(engine).destroyForcibly();
+        Files.delete(hold);
+      }
+      if (how.equals("restarts in vain")) {
+        awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.FAILED);
+        awaitTheEngineBefore(game);
+        return;
+      }
+      awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.ACTIVE);
+      assertEquals(how.equals("goes on"), ended == processOf(engine));
+      assertTrue(engine.isLoaded(), game::toString);
+      assertSame(target, primary ? Lizzie.leelaz : Lizzie.leelaz2);
+      assertEquals(
+          game.pair.manager.engineList.indexOf(target),
+          primary ? EngineManager.currentEngineNo : EngineManager.currentEngineNo2);
+      game.awaitEverywhere(PairGame.shown());
+      assertAnalyzes(game);
+    }
+  }
+
+  /** Somebody goes on once nothing holds this engine. */
+  private static boolean isAwaited(Leelaz engine) {
+    try {
+      return getLeelazField(engine, "lifecycleWaiters") != null;
+    } catch (ReflectiveOperationException failure) {
+      throw new AssertionError(failure);
+    }
+  }
+
+  /** Nobody has confirmed the board, so the engine is not used, and the one before comes back. */
+  @ParameterizedTest
+  @CsvSource({"add, B", "switch the primary, C", "restart the primary, A"})
+  void aChangeFailsWithTheAutomaticRestartOfItsEngine(
+      String change, String lost, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      OrderedStartLeelaz engine = beginAChangeThatWaitsFor(game, change, lost, 20_000L);
+      boolean primary = change.endsWith("the primary");
+      Process ended = processOf(engine);
+      endsAndWillBeRestarted(engine).restartClosedEngine();
+      assertNotSame(ended, processOf(engine));
+      processOf(engine).destroyForcibly();
+      awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.FAILED);
+      Files.deleteIfExists(GameGtpFixture.hold(game.directory, lost));
+      assertFalse(engine.isLoaded());
+      awaitTheEngineBefore(game);
+      // The restart of the added one takes the primary out of use with it.
+      if (!lost.equals("C")) return;
+      game.awaitEverywhere(PairGame.shown());
+      assertAnalyzes(game);
+    }
+  }
+
+  /** A move while the engine starts gives the change another board, which it asks for once. */
+  @ParameterizedTest
+  @CsvSource({
+    "switch the primary, C, ", "add, B, ", "restart the primary, A, ",
+    "restart the secondary, B, B"
+  })
+  void aChangeEndsWhenTheUserMovesWhileItsEngineStarts(
+      String change, String name, String secondary,
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    boolean primary = change.endsWith("the primary");
+    try (PairGame game = new PairGame(root, "KataGo", secondary)) {
+      Runnable goOn = beginAChangeHeldWhile(game, change, name, "starts");
+      playNext(9, 9);
+      goOn.run();
+      awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.ACTIVE);
+      assertSame(game.created.get(name), primary ? Lizzie.leelaz : Lizzie.leelaz2);
+      game.awaitEverywhere(PairGame.shown());
+      awaitQuiet(game, name);
+      int asked = game.told(name, "name").size();
+      assertTrue(asked < 20, () -> "asked " + asked + " times");
+      assertAnalyzes(game);
+    }
+  }
+
+  /** The process that is to confirm the later board ends. */
+  @ParameterizedTest
+  @CsvSource({
+    "switch the primary, C, true", "add, B, true", "add, A, true", "restart the primary, A, true",
+    "switch the primary, C, false", "add, B, false"
+  })
+  void aChangeKnowsTheProcessThatConfirmsALaterBoard(
+      String change, String lost, boolean isRestarted,
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    boolean primary = change.endsWith("the primary");
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      OrderedStartLeelaz engine = beginAChangeThatWaitsFor(game, change, lost, 20_000L);
+      Path hold = GameGtpFixture.hold(game.directory, lost);
+      playNext(9, 9);
+      engine.onBarrierEnd = () -> assertDoesNotThrow(() -> Files.createFile(hold));
+      Files.delete(hold);
+      awaitCondition(
+          () -> Files.exists(hold) && awaitsConfirmation(engine),
+          () -> "nobody waits for the later board, " + game,
+          15);
+      if (isRestarted) {
+        Leelaz.AutomaticRestartAttempt restart = endsAndWillBeRestarted(engine);
+        Files.delete(hold);
+        restart.restartClosedEngine();
+        awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.ACTIVE);
+        assertTrue(engine.isLoaded(), game::toString);
+      } else {
+        processOf(engine).destroyForcibly();
+        awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.FAILED);
+        Files.delete(hold);
+        awaitTheEngineBefore(game);
+      }
+      game.awaitEverywhere(PairGame.shown());
+      assertAnalyzes(game);
+    }
+  }
+
+  /** The restarted one has confirmed the board of the user, which is not the first one. */
+  @Test
+  void aRestartedEngineWithALaterBoardStaysWhenTheUserTurnsTheOtherOneOff(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      Runnable goOn = beginAChangeHeldWhile(game, "restart the primary", "A", "starts");
+      OrderedStartLeelaz other = game.created.get("B");
+      other.restoreTimeoutMillis = 20_000L;
+      playNext(9, 9);
+      Path hold = GameGtpFixture.hold(game.directory, "B");
+      other.onBarrierEnd = () -> assertDoesNotThrow(() -> Files.createFile(hold));
+      goOn.run();
+      awaitCondition(
+          () -> Files.exists(hold) && awaitsConfirmation(other),
+          () -> "nobody waits for the board, " + game,
+          15);
+      game.change(game.pair.manager::killThisEngines2);
+      awaitPhase(game, true, EngineManager.EngineSwitchUiPhase.ACTIVE);
+      Files.delete(hold);
+      assertSame(game.created.get("A"), Lizzie.leelaz);
+      assertTrue(Lizzie.leelaz.isLoaded());
+    }
+  }
+
+  /** The late failure of the first restart is not one of the second, which can fail by itself. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void onlyTheLastRestartByTheUserDecidesWhetherTheEngineIsUsed(
+      boolean lastFails, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      OrderedStartLeelaz engine =
+          beginAChangeThatWaitsFor(game, "restart the primary", "A", 2000L);
+      Path hold = GameGtpFixture.hold(game.directory, "A");
+      Process first = processOf(engine);
+      long token = game.pair.manager.engineSwitchUiSnapshot(true).token();
+      game.change(() -> game.pair.manager.reStartEngine());
+      awaitCondition(
+          () -> game.pair.manager.engineSwitchUiSnapshot(true).token() != token,
+          () -> "no second restart, " + game,
+          15);
+      // The time of the first one is up while the second one still starts.
+      Thread.sleep(3000L);
+      assertNotSame(first, processOf(engine));
+      assertEquals(EngineManager.EngineSwitchUiPhase.SWITCHING, phase(game, true));
+      if (lastFails) {
+        engine.restoreTimeoutMillis = 20_000L;
+        engine.onBarrierEnd = () -> assertDoesNotThrow(() -> Files.createFile(hold));
+      }
+      Files.delete(hold);
+      if (lastFails) {
+        awaitCondition(
+            () -> Files.exists(hold) && awaitsConfirmation(engine),
+            () -> "nobody waits for the second one, " + game,
+            15);
+        processOf(engine).destroyForcibly();
+      }
+      awaitPhase(
+          game,
+          true,
+          lastFails
+              ? EngineManager.EngineSwitchUiPhase.FAILED
+              : EngineManager.EngineSwitchUiPhase.ACTIVE);
+      Files.deleteIfExists(hold);
+      Thread.sleep(300L);
+      assertEquals(!lastFails, engine.isLoaded());
+      if (!lastFails) game.awaitEverywhere(PairGame.shown());
+    }
+  }
+
+  /** The failure is told just before the engine of the change loses its place. */
+  private static void awaitTheEngineBefore(PairGame game) throws Exception {
+    awaitCondition(
+        () -> Lizzie.leelaz == game.created.get("A") && Lizzie.leelaz2 == null,
+        () -> "the engine before is not back, " + game,
+        15);
+    awaitTheReturnToTheEngineBefore(game.pair.manager);
+  }
+
+  /**
+   * The restart holds the engine before its process ends. The recovery of an INT8 or OpenCL failure
+   * takes it a moment after that, and a change that looks in between fails as without a restart.
+   */
+  private static Leelaz.AutomaticRestartAttempt endsAndWillBeRestarted(Leelaz engine)
+      throws Exception {
+    Leelaz.AutomaticRestartAttempt restart = engine.beginAutomaticEngineRestartAttempt();
+    assertNotNull(restart);
+    processOf(engine).destroyForcibly().waitFor();
+    awaitCondition(() -> !engine.isStarted(), () -> "its end was not noticed", 15);
+    engine.isLoaded = false;
+    return restart;
   }
 
   /** It would not be asked before the restarted one has replied, which goes on without it. */
@@ -8382,6 +9247,29 @@ class EngineManagerLifecycleReservationTest {
     game.awaitAsked("A", 2);
   }
 
+  private static void typeInTheConsole(String command) throws Exception {
+    GtpConsolePane console = allocate(SilentGtpConsole.class);
+    for (Map.Entry<String, Object> each :
+        Map.of(
+            "txtCommand", new featurecat.lizzie.gui.JFontTextField(command),
+            "resourceBundle", Lizzie.resourceBundle)
+            .entrySet()) {
+      Field field = GtpConsolePane.class.getDeclaredField(each.getKey());
+      field.setAccessible(true);
+      field.set(console, each.getValue());
+    }
+    Method post = GtpConsolePane.class.getDeclaredMethod("postCommand", java.awt.event.ActionEvent.class);
+    post.setAccessible(true);
+    SwingUtilities.invokeAndWait(
+        () -> {
+          try {
+            post.invoke(console, (Object) null);
+          } catch (ReflectiveOperationException failure) {
+            throw new AssertionError(failure);
+          }
+        });
+  }
+
   private static void takeBack(int moves) throws Exception {
     SwingUtilities.invokeAndWait(
         () -> {
@@ -8805,6 +9693,443 @@ class EngineManagerLifecycleReservationTest {
         game.awaitEverywhere(board);
       }
       assertEquals(3, game.timesAsked("A"));
+    }
+  }
+
+  /**
+   * Both are asked, and each plays the move that it chooses, but the board has that of the primary.
+   * The secondary is brought to it without a restore, whatever it chose and whenever.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "KataGo, S5, A", "KataGo, S5, B", "KataGo, R4, A", "KataGo, R4, B", "KataGo, pass, A",
+    "KataGo, pass, B", "KataGo, resign, A", "KataGo, resign, B", "KataGo, ?, A",
+    "Sayuri, S5, A", "Sayuri, S5, B", "Gnugo, S5, A", "Gnugo, S5, B", "Gnugo, R4, A",
+    "Gnugo, R4, B", "Gnugo, resign, A", "Gnugo, resign, B", "Gnugo, ?, A",
+    // Gets one command at a time.
+    "Golaxy, S5, A", "Golaxy, S5, B"
+  })
+  void theSecondaryFollowsTheMoveOfThePrimary(
+      String program, String chosen, String first, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, program, "B")) {
+      playUntilThePairThinks(game);
+      int cleared = game.told("B", "clear_board").size();
+      game.replies(first, first.equals("A") ? "R4" : chosen);
+      Thread.sleep(300L);
+      game.replies(first.equals("A") ? "B" : "A", first.equals("A") ? chosen : "R4");
+      game.awaitEverywhere("{C17=B, D16=B, Q16=W, R4=W}");
+
+      game.userPlays(4, 4);
+      for (String engine : List.of("A", "B")) {
+        game.awaitAsked(engine, 3);
+        game.replies(engine, engine.equals("A") ? "T3" : "T4");
+      }
+      game.awaitEverywhere("{C17=B, D16=B, E15=B, Q16=W, R4=W, T3=W}");
+      assertEquals(cleared, game.told("B", "clear_board").size());
+      assertTrue(Lizzie.leelaz2.isLoaded());
+    }
+  }
+
+  /** The user goes on with the primary, and the secondary catches up move by move. */
+  @ParameterizedTest
+  @CsvSource({
+    "KataGo, S5, plays", "KataGo, R4, plays", "KataGo, resign, plays", "KataGo, S5, takes back",
+    "KataGo, R4, takes back", "KataGo, resign, takes back", "Gnugo, S5, plays",
+    "Gnugo, resign, plays", "Gnugo, S5, takes back", "Golaxy, S5, plays", "Golaxy, S5, takes back"
+  })
+  void theUserDoesNotWaitForTheSecondary(
+      String program, String chosen, String next, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, program, "B")) {
+      playUntilThePairThinks(game);
+      for (OrderedStartLeelaz engine : game.created.values()) engine.restoreTimeoutMillis = 700;
+      game.replies("A", "R4");
+      awaitCondition(
+          () -> PairGame.shown().equals("{C17=B, D16=B, Q16=W, R4=W}"), game::toString, 15);
+      if (next.equals("takes back")) takeBack(2);
+      game.userPlays(4, 4);
+      game.awaitAsked("A", 3);
+      game.replies("A", "T3");
+      String before = next.equals("takes back") ? "{C17=B, " : "{C17=B, D16=B, ";
+      String after = next.equals("takes back") ? "Q16=W, " : "Q16=W, R4=W, ";
+      String board = before + "E15=B, " + after + "T3=W}";
+      awaitCondition(() -> PairGame.shown().equals(board), game::toString, 15);
+      // Longer than a command that changes the board may take when no engine thinks.
+      Thread.sleep(1000L);
+      assertEquals(2, game.timesAsked("B"));
+      game.replies("B", chosen);
+      game.awaitAsked("B", 3);
+      game.replies("B", "T4");
+      game.awaitEverywhere(board);
+      assertTrue(Lizzie.leelaz2.isLoaded());
+    }
+  }
+
+  /** Nothing takes the place of the move that the secondary has too much. */
+  @ParameterizedTest
+  @CsvSource({"KataGo, A", "KataGo, B", "Gnugo, A", "Gnugo, B"})
+  void theSecondaryTakesItsMoveBackWhenThePrimaryResigns(
+      String program, String first, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, program, "B")) {
+      playUntilThePairThinks(game);
+      setLeelazField(Lizzie.leelaz, "msg", allocate(VisibleMessage.class));
+      game.replies(first, first.equals("A") ? "resign" : "S5");
+      Thread.sleep(300L);
+      game.replies(first.equals("A") ? "B" : "A", first.equals("A") ? "S5" : "resign");
+      game.awaitEverywhere("{C17=B, D16=B, Q16=W}");
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"KataGo, A", "KataGo, B", "Gnugo, A", "Gnugo, B"})
+  void theSecondaryFollowsAPassOfThePrimary(
+      String program, String first, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, program, "B")) {
+      playUntilThePairThinks(game);
+      game.replies(first, first.equals("A") ? "pass" : "S5");
+      Thread.sleep(300L);
+      game.replies(first.equals("A") ? "B" : "A", first.equals("A") ? "S5" : "pass");
+      for (String engine : List.of("A", "B")) {
+        awaitCondition(
+            () -> movesOf(game, engine).equals("PASS D16 Q16 C17"),
+            () -> engine + " knows " + movesOf(game, engine) + ", told " + game.told(engine, "pass"),
+            15);
+      }
+      // The primary chose it, and only the secondary is told, once.
+      game.awaitEverywhere("{C17=B, D16=B, Q16=W}");
+      for (String engine : List.of("A", "B")) {
+        assertEquals(engine.equals("A") ? 0 : 1, game.toldBeforeNow(engine, "pass"), engine);
+        assertEquals("PASS D16 Q16 C17", movesOf(game, engine), engine);
+      }
+      takeBack(2);
+      game.awaitEverywhere("{C17=B, Q16=W}");
+    }
+  }
+
+  private static String movesOf(PairGame game, String engine) {
+    try {
+      return Files.readString(GameGtpFixture.moves(game.directory, engine));
+    } catch (IOException failure) {
+      return failure.toString();
+    }
+  }
+
+  private static boolean isSet(java.lang.reflect.Field flag, Object owner) {
+    try {
+      return flag.getBoolean(owner);
+    } catch (IllegalAccessException failure) {
+      throw new AssertionError(failure);
+    }
+  }
+
+  /** What is written to an engine from now on, which a test may hold up or have fail once. */
+  private static final class WatchedOutput extends java.io.BufferedOutputStream {
+    private final String command;
+    private final boolean fails;
+    private final CountDownLatch reached = new CountDownLatch(1);
+    private final CountDownLatch goesOn = new CountDownLatch(1);
+    private final List<String> writtenWithTheBoard = new CopyOnWriteArrayList<>();
+
+    private WatchedOutput(Leelaz engine, String command, boolean fails) throws Exception {
+      super((java.io.OutputStream) getLeelazField(engine, "outputStream"));
+      this.command = command;
+      this.fails = fails;
+      Object binding = getLeelazField(engine, "readerStreamBinding");
+      java.lang.reflect.Field output = binding.getClass().getDeclaredField("output");
+      output.setAccessible(true);
+      output.set(binding, this);
+      setLeelazField(engine, "outputStream", this);
+    }
+
+    @Override
+    public void write(byte[] bytes, int offset, int length) throws IOException {
+      String line = new String(bytes, offset, length).trim().replaceFirst("^\\d+ ", "");
+      if (Thread.holdsLock(Lizzie.board)) writtenWithTheBoard.add(line);
+      if (reached.getCount() > 0 && line.startsWith(command)) {
+        reached.countDown();
+        if (fails) throw new IOException("the test lets this write fail");
+        try {
+          goesOn.await();
+        } catch (InterruptedException interrupted) {
+          throw new IOException(interrupted);
+        }
+      }
+      super.write(bytes, offset, length);
+    }
+  }
+
+  private static void awaitNoMoveRequest(PairGame game, Leelaz engine) throws Exception {
+    Object binding = getLeelazField(engine, "readerStreamBinding");
+    java.lang.reflect.Field request = binding.getClass().getDeclaredField("moveRequest");
+    request.setAccessible(true);
+    awaitCondition(
+        () -> {
+          try {
+            return request.get(binding) == null;
+          } catch (IllegalAccessException failure) {
+            throw new AssertionError(failure);
+          }
+        },
+        game::toString,
+        15);
+  }
+
+  /** It takes nothing for a while. What it has to be told waits, in order, and nothing else does. */
+  @ParameterizedTest
+  @CsvSource({
+    "KataGo, name, R4", "KataGo, undo, R4", "KataGo, play, R4", "Gnugo, name, R4",
+    "Golaxy, name, R4", "KataGo, name, pass", "KataGo, name, resign"
+  })
+  void theMoveOfThePrimaryCountsWhileTheSecondaryReadsNothing(
+      String program, String stuck, String move, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, program, "B")) {
+      playUntilThePairThinks(game);
+      Leelaz primary = Lizzie.leelaz;
+      setLeelazField(primary, "msg", allocate(VisibleMessage.class));
+      game.replies("B", "S5");
+      awaitCondition(() -> game.known("B").contains("S5=W"), game::toString, 15);
+      awaitNoMoveRequest(game, Lizzie.leelaz2);
+      WatchedOutput output = new WatchedOutput(Lizzie.leelaz2, stuck, false);
+      try {
+        game.replies("A", move);
+        assertTrue(output.reached.await(15, TimeUnit.SECONDS), game::toString);
+        awaitCondition(() -> primary.unansweredMove == null && !primary.isThinking, game::toString);
+        CountDownLatch free = new CountDownLatch(1);
+        new Thread(
+                () -> {
+                  synchronized (Lizzie.board) {
+                    free.countDown();
+                  }
+                })
+            .start();
+        assertTrue(free.await(5, TimeUnit.SECONDS), "somebody keeps the board");
+        String white = move.equals("R4") ? ", R4=W" : "";
+        assertEquals("{C17=B, D16=B, Q16=W" + white + "}", PairGame.shown());
+        if (move.equals("R4")) {
+          SwingUtilities.invokeLater(() -> Lizzie.board.place(4, 4, Stone.BLACK));
+          awaitCondition(() -> PairGame.shown().contains("E15=B"), game::toString);
+        }
+        assertEquals(List.of(), output.writtenWithTheBoard);
+      } finally {
+        output.goesOn.countDown();
+      }
+      if (!move.equals("R4")) {
+        game.awaitEverywhere("{C17=B, D16=B, Q16=W}");
+        assertEquals(move.equals("pass") ? "PASS D16 Q16 C17" : "D16 Q16 C17", movesOf(game, "B"));
+        return;
+      }
+      for (String engine : List.of("A", "B")) game.awaitAsked(engine, 3);
+      assertEquals("E15 R4 D16 Q16 C17", movesOf(game, "B"));
+      game.replies("A", "T3");
+      game.replies("B", "T4");
+      game.awaitEverywhere("{C17=B, D16=B, E15=B, Q16=W, R4=W, T3=W}");
+      assertEquals(List.of(), output.writtenWithTheBoard);
+    }
+  }
+
+  /** The engine never sees that command, so it has another board, and gets all of it again. */
+  @ParameterizedTest
+  @CsvSource({
+    "KataGo, undo", "KataGo, play", "Gnugo, undo", "Gnugo, play", "Golaxy, undo",
+    // Nothing fails.
+    "KataGo, no such command"
+  })
+  void aSecondaryThatACommandDoesNotReachGetsTheBoard(
+      String program, String lost, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, program, "B")) {
+      playUntilThePairThinks(game);
+      Leelaz secondary = Lizzie.leelaz2;
+      game.replies("B", "S5");
+      awaitCondition(() -> game.known("B").contains("S5=W"), game::toString, 15);
+      awaitNoMoveRequest(game, secondary);
+      WatchedOutput output = new WatchedOutput(secondary, lost, true);
+      game.replies("A", "R4");
+      game.awaitEverywhere("{C17=B, D16=B, Q16=W, R4=W}");
+      assertEquals(lost.equals("no such command") ? 1 : 0, output.reached.getCount());
+      assertSame(secondary, EngineManager.secondaryInUse());
+      game.userPlays(4, 4);
+      for (String engine : List.of("A", "B")) game.awaitAsked(engine, 3);
+      game.replies("A", "T3");
+      game.replies("B", "T4");
+      game.awaitEverywhere("{C17=B, D16=B, E15=B, Q16=W, R4=W, T3=W}");
+    }
+  }
+
+  /** The secondary is turned off after the first of the commands that bring it to that move. */
+  @ParameterizedTest
+  @CsvSource({"KataGo, R4", "Gnugo, R4", "KataGo, resign"})
+  void theMoveOfThePrimaryCountsIfTheSecondaryEndsMeanwhile(
+      String program, String move, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, program, "B")) {
+      playUntilThePairThinks(game);
+      Leelaz primary = Lizzie.leelaz;
+      setLeelazField(primary, "msg", allocate(VisibleMessage.class));
+      game.replies("B", "S5");
+      awaitCondition(() -> game.known("B").contains("S5=W"), game::toString, 15);
+      Thread.sleep(200L);
+      Object binding = getLeelazField(Lizzie.leelaz2, "readerStreamBinding");
+      java.lang.reflect.Field ended = binding.getClass().getDeclaredField("readerShutdownRequested");
+      java.lang.reflect.Field output = binding.getClass().getDeclaredField("output");
+      ended.setAccessible(true);
+      output.setAccessible(true);
+      java.io.BufferedOutputStream endsAfterACommand =
+          new java.io.BufferedOutputStream((java.io.BufferedOutputStream) output.get(binding)) {
+            @Override
+            public synchronized void flush() throws IOException {
+              super.flush();
+              try {
+                ended.set(binding, true);
+              } catch (IllegalAccessException failure) {
+                throw new AssertionError(failure);
+              }
+            }
+          };
+      output.set(binding, endsAfterACommand);
+      setLeelazField(Lizzie.leelaz2, "outputStream", endsAfterACommand);
+      try {
+        game.replies("A", move);
+        awaitCondition(() -> isSet(ended, binding), game::toString);
+        awaitCondition(() -> primary.unansweredMove == null && !primary.isThinking);
+        if (move.equals("resign")) return;
+        String board = "{C17=B, D16=B, Q16=W, R4=W}";
+        awaitCondition(() -> PairGame.shown().equals(board), game::toString);
+        game.userPlays(4, 4);
+        game.awaitAsked("A", 3);
+        assertEquals("{C17=B, D16=B, E15=B, Q16=W, R4=W}", game.known(primary));
+        game.replies("A", "T3");
+        awaitCondition(() -> PairGame.shown().contains("T3=W"), game::toString);
+      } finally {
+        ended.set(binding, false);
+      }
+    }
+  }
+
+  /** What it chose is gone with the board that it had then. */
+  @ParameterizedTest
+  @CsvSource({
+    "KataGo, it gets the board", "Gnugo, it gets the board", "KataGo, it is restarted",
+    "Gnugo, it is restarted", "KataGo, it comes only now", "Gnugo, it comes only now"
+  })
+  void aSecondaryThatGotTheBoardInTheMeantimeHasNoMoveToTakeBack(
+      String program, String event, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    boolean added = event.equals("it comes only now");
+    try (PairGame game = new PairGame(root, program, added ? null : "B")) {
+      if (added) playUntilTheEngineThinks(game);
+      else {
+        playUntilThePairThinks(game);
+        game.replies("B", "S5");
+        // Or the restart ends the process before that, and the next one takes this reply.
+        awaitCondition(() -> game.known("B").contains("S5=W"), game::toString, 15);
+      }
+      switch (event) {
+        case "it gets the board" ->
+            SwingUtilities.invokeAndWait(
+                () -> Lizzie.board.resendMoveToSecondary(Lizzie.leelaz2, confirmed -> {}));
+        case "it is restarted" -> game.change(game.pair.manager::reStartEngine2);
+        default -> game.change(() -> game.pair.manager.switchEngine(1, false));
+      }
+      Thread.sleep(1500L);
+      game.replies("A", "R4");
+      game.awaitEverywhere("{C17=B, D16=B, Q16=W, R4=W}");
+      game.userPlays(4, 4);
+      game.awaitAsked("A", 3);
+      game.replies("A", "T3");
+      game.replies("B", "T4");
+      game.awaitEverywhere("{C17=B, D16=B, E15=B, Q16=W, R4=W, T3=W}");
+    }
+  }
+
+  /** An engine that knows no undo gets the whole board, or is not used if it does not take it. */
+  @ParameterizedTest
+  @CsvSource({"KataGo, true", "Gnugo, true", "KataGo, false", "Gnugo, false"})
+  void aSecondaryThatRefusesToFollowDoesNotKeepAnotherBoard(
+      String program, boolean takesTheBoard, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, program, "B")) {
+      playUntilThePairThinks(game);
+      Leelaz secondary = Lizzie.leelaz2;
+      List<String> known = new ArrayList<>(GameGtpFixture.BASIC_COMMANDS);
+      known.remove("undo");
+      known.add("kata-genmove_analyze");
+      if (takesTheBoard) known.add("loadsgf");
+      else known.remove("clear_board");
+      Files.write(GameGtpFixture.commands(game.directory, "B"), known);
+      game.replies("A", "R4");
+      game.replies("B", "S5");
+      if (!takesTheBoard) {
+        awaitCondition(() -> EngineManager.secondaryInUse() == null, game::toString, 15);
+      }
+      game.awaitEverywhere("{C17=B, D16=B, Q16=W, R4=W}");
+      assertEquals(takesTheBoard, EngineManager.secondaryInUse() == secondary);
+      game.userPlays(4, 4);
+      game.awaitAsked("A", 3);
+      game.replies("A", "T3");
+      if (takesTheBoard) game.replies("B", "T3");
+      game.awaitEverywhere("{C17=B, D16=B, E15=B, Q16=W, R4=W, T3=W}");
+    }
+  }
+
+  /** Nothing can be sent to it then, so no restore fails that would take it out of use. */
+  @ParameterizedTest
+  @ValueSource(strings = {"KataGo", "Gnugo"})
+  void aSecondaryThatCanGetNoBoardIsTurnedOff(
+      String program, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, program, "B")) {
+      game.startsAgain(2);
+      for (String engine : List.of("A", "B")) game.awaitAsked(engine, 1);
+      Leelaz secondary = Lizzie.leelaz2;
+      List<String> known = new ArrayList<>(GameGtpFixture.BASIC_COMMANDS);
+      known.remove("undo");
+      Files.write(GameGtpFixture.commands(game.directory, "B"), known);
+      game.replies("A", "C3");
+      game.replies("B", "S5");
+      awaitCondition(() -> !secondary.isStarted(), game::toString, 15);
+      game.userPlays(4, 4);
+      game.awaitAsked("A", 2);
+      game.replies("A", "T3");
+      game.awaitEverywhere("{C3=W, D4=B, E15=B, Q16=B, T3=W}");
+    }
+  }
+
+  /** It ends, or never replies, after the primary has moved. */
+  @ParameterizedTest
+  @CsvSource({"KataGo, exit", "Gnugo, exit", "KataGo, nothing", "Gnugo, nothing"})
+  void theGameGoesOnWithoutAReplyOfTheSecondary(
+      String program, String reply, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, program, "B")) {
+      playUntilThePairThinks(game);
+      Leelaz primary = Lizzie.leelaz;
+      game.replies("A", "R4");
+      awaitCondition(
+          () -> PairGame.shown().equals("{C17=B, D16=B, Q16=W, R4=W}"), game::toString, 15);
+      if (reply.equals("exit")) game.replies("B", reply);
+      game.userPlays(4, 4);
+      game.awaitAsked("A", 3);
+      game.replies("A", "T3");
+      String board = "{C17=B, D16=B, E15=B, Q16=W, R4=W, T3=W}";
+      awaitCondition(() -> PairGame.shown().equals(board), game::toString, 15);
+      assertEquals(board, game.known(primary));
+      assertTrue(primary.isLoaded());
+    }
+  }
+
+  /** A game by analysis asks neither engine for a move, so both are told all of them. */
+  @Test
+  void bothEnginesAreToldTheMovesOfAGameByAnalysis(@org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      SwingUtilities.invokeAndWait(
+          () -> {
+            Lizzie.frame.isPlayingAgainstLeelaz = false;
+            Lizzie.frame.isAnaPlayingAgainstLeelaz = true;
+          });
+      game.userPlays(2, 2);
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.place("R4"));
+      game.awaitEverywhere("{C17=B, R4=W}");
+      assertEquals(0, game.timesAsked("A") + game.timesAsked("B"));
+      Lizzie.frame.isAnaPlayingAgainstLeelaz = false;
     }
   }
 
@@ -9677,6 +11002,11 @@ class EngineManagerLifecycleReservationTest {
     active.setAccessible(true);
     try (PairGame game = new PairGame(root, "KataGo", null)) {
       Leelaz engine = Lizzie.leelaz;
+      // Its reader ends the start, and forgets an unused move, after it has let go of the engine.
+      // It takes the next reply only when it is done with that.
+      CountDownLatch started = new CountDownLatch(1);
+      engine.afterItsReplies(() -> true, started::countDown);
+      assertTrue(started.await(5, TimeUnit.SECONDS));
       int before = game.told("A", "").size();
       active.set(null, allocate(EngineManager.EngineGameOwnerTransaction.class));
       try {
@@ -18865,8 +20195,41 @@ class EngineManagerLifecycleReservationTest {
           : once.apply(() -> super.capturePositionRestore(mirror));
     }
 
+    /** Once, on the thread that has sent the board, before it asks for the confirmation. */
+    private volatile Runnable onceTheBoardIsSent;
+
+    private volatile Thread sender;
+
+    private void boardIsSent() {
+      Runnable once = onceTheBoardIsSent;
+      if (once == null || sender != Thread.currentThread() || Thread.holdsLock(Lizzie.board)) {
+        return;
+      }
+      onceTheBoardIsSent = null;
+      once.run();
+    }
+
+    @Override
+    public boolean isStarted() {
+      boardIsSent();
+      return super.isStarted();
+    }
+
+    @Override
+    boolean isBeingRestartedAutomatically() {
+      boardIsSent();
+      return super.isBeingRestartedAutomatically();
+    }
+
+    @Override
+    public void setResponseUpToDate() {
+      boardIsSent();
+      super.setResponseUpToDate();
+    }
+
     /** Before anybody asks this engine to confirm its board. */
     private void barrierEnds() {
+      sender = Thread.currentThread();
       Runnable once = onBarrierEnd;
       onBarrierEnd = null;
       if (once != null) once.run();

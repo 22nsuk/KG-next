@@ -481,7 +481,8 @@ public class Leelaz {
   private volatile boolean threadPolicyReloadPending;
   private final AtomicBoolean openClCompatibilityRecoveryAttempted = new AtomicBoolean(false);
   // The local process this object started with KG-next's INT8 key, the first INT8 failure seen in
-  // its output, and whether its one automatic restart without INT8 was used.
+  // its output that it cannot go on from, and whether its one automatic restart without INT8 was
+  // used.
   private volatile Process cudaInt8InjectedProcess;
   private volatile String cudaInt8DisableSignature;
   private final AtomicReference<CudaInt8Support.FailureReason> cudaInt8Failure =
@@ -625,7 +626,11 @@ public class Leelaz {
 
   public ArrayList<Double> heatPolicy = new ArrayList<Double>();
   public ArrayList<Double> heatOwnership = new ArrayList<Double>();
-  public boolean isGamePaused = false;
+  /**
+   * Whether the user has paused the game. That belongs to the game and not to an engine: it lasts
+   * when another engine takes over, and while the game waits for its engine to begin.
+   */
+  public static volatile boolean isGamePaused = false;
   // public boolean isReadyForGenmoveGame=false;
   // private boolean isModifying=false;
   // private int ignoreCmdNumber=0;
@@ -3121,6 +3126,10 @@ public class Leelaz {
     return claim == null || claim.authority != this ? null : claim.restart;
   }
 
+  boolean isBeingRestartedAutomatically() {
+    return ownAutomaticRestart() != null;
+  }
+
   /** Whether this engine is in an automatic restart that the removal of its entry cancelled. */
   private boolean isAutomaticRestartCancelled() {
     return removedFromCatalog && ownAutomaticRestart() != null;
@@ -3287,6 +3296,16 @@ public class Leelaz {
     return LifecycleCompletionClaim.tryAcquire(this, owner, frozenMirror);
   }
 
+  /**
+   * Whether this engine was ended on purpose, as after a failure to get its parameters back, and is
+   * not being started again. One that ended by itself may still be.
+   */
+  public boolean hasEndedForGood() {
+    synchronized (engineArbitrationLock()) {
+      return isNormalEnd && !started && isLifecycleFreeLocked();
+    }
+  }
+
   /** Meanwhile it drops what a new game sends, such as the clock and the request for a move. */
   public boolean isGettingItsParametersBack() {
     return parametersBeingRestored() != null;
@@ -3320,7 +3339,7 @@ public class Leelaz {
         || "rectangular_boardsize".equals(commandName)) {
       return false;
     }
-    synchronized (engineArbitrationLock()) {
+    return withArbitrationForRestoreCheck(() -> {
       // The claim is for the board, which waits for the last command of the start.
       if (Boolean.TRUE.equals(ordinaryEngineGameBootstrapCommands.get())
           && readerStreamBinding != null
@@ -3342,7 +3361,7 @@ public class Leelaz {
       return claim != null
           && claim != lifecycleCompletionCommandContext.get()
           && !isExactSnapshotRestoreAdmissionContextActive();
-    }
+    });
   }
 
   private boolean hasLifecycleCompletionOwnedByOtherLocked(Object owner) {
@@ -4552,6 +4571,24 @@ public class Leelaz {
       synchronized (upper.engineArbitrationLock()) {
         return action.get();
       }
+    }
+  }
+
+  /**
+   * Takes the arbitration lock of this engine for an action that may check the restore which this
+   * thread sends. The check also takes the lock of the engine that leads the restore, so both are
+   * taken here first, in endpoint order.
+   */
+  private <T> T withArbitrationForRestoreCheck(Supplier<T> action) {
+    ExactSnapshotRestoreAdmission admission = exactSnapshotRestoreAdmissionContext.get();
+    if (admission != null
+        && admission.authority != null
+        && admission.authority != this
+        && admission.includes(this)) {
+      return withOrderedEngineArbitrationLocks(admission.authority, this, action);
+    }
+    synchronized (engineArbitrationLock()) {
+      return action.get();
     }
   }
 
@@ -6091,11 +6128,19 @@ public class Leelaz {
     /** The last request for a move, until its reply has ended; see isThinkingAboutMove. */
     private volatile PendingResponseHandler moveRequest;
 
+    /** As above, but until the engine is brought to another board; see FollowPrimary. */
+    private volatile PendingResponseHandler ownMoveRequest;
+
     /** By System.nanoTime, null before the first move. */
     private volatile Long lastMoveAt;
 
-    private void moveRequestEnded() {
-      if (moveRequest == null) return;
+    /** {@code move} is what the engine has replied, or null if that is not known. */
+    private void moveRequestEnded(String move) {
+      PendingResponseHandler request = moveRequest;
+      if (request == null) return;
+      if (move != null && !move.isEmpty() && !move.equalsIgnoreCase("resign")) {
+        request.ownMove = move;
+      }
       lastMoveAt = System.nanoTime();
       moveRequest = null;
     }
@@ -9513,13 +9558,17 @@ public class Leelaz {
                     acceptedMoves, Lizzie.config.anaGameRandomWinrateDiff, true);
           else playMove = acceptedMoves.get(0);
 
-          int coords[] = Board.convertNameToCoordinates(playMove.coordinate);
-          Lizzie.board.place(coords[0], coords[1]);
-          if ((Lizzie.board.getData().blackToPlay
-                  && LizzieFrame.toolbar.chkAutoPlayBlack.isSelected())
-              || (!Lizzie.board.getData().blackToPlay
-                  && LizzieFrame.toolbar.chkAutoPlayWhite.isSelected())) {
+          if ("pass".equalsIgnoreCase(playMove.coordinate) && isItsTurnInAGameByAnalysis()) {
+            Lizzie.board.pass();
+          } else {
+            int coords[] = Board.convertNameToCoordinates(playMove.coordinate);
             Lizzie.board.place(coords[0], coords[1]);
+            if ((Lizzie.board.getData().blackToPlay
+                    && LizzieFrame.toolbar.chkAutoPlayBlack.isSelected())
+                || (!Lizzie.board.getData().blackToPlay
+                    && LizzieFrame.toolbar.chkAutoPlayWhite.isSelected())) {
+              Lizzie.board.place(coords[0], coords[1]);
+            }
           }
           if (Lizzie.frame.bothSync) {
             if (!Lizzie.config.readBoardPonder) nameCmd();
@@ -9530,6 +9579,17 @@ public class Leelaz {
         }
       }
     }
+  }
+
+  /**
+   * Whether the engine may pass. It never does so for the user, or a pass would answer a pass for
+   * ever. A board that is recognised on the screen has no way to be told of a pass.
+   */
+  private static boolean isItsTurnInAGameByAnalysis() {
+    return Lizzie.frame.isAnaPlayingAgainstLeelaz
+        && !Lizzie.frame.syncBoard
+        && !Lizzie.frame.bothSync
+        && Lizzie.frame.playerIsBlack != Lizzie.board.getHistory().isBlacksTurn();
   }
 
   private boolean notifyAnaResign(boolean isResgined, List<MoveData> acceptedMoves) {
@@ -10833,7 +10893,7 @@ public class Leelaz {
     Leelaz capturedMirror = mirroredEngine;
     java.util.function.LongSupplier admission = () -> {
       if (capturedMirror == null) {
-        synchronized (engineArbitrationLock()) {
+        return withArbitrationForRestoreCheck(() -> {
           synchronized (commandQueue()) {
             return admitStatefulOrdinaryCommandsLocked(
                     capturedCommands,
@@ -10850,7 +10910,7 @@ public class Leelaz {
                     pdaUpdate,
                     gamePdaUpdate);
           }
-        }
+        });
       } else {
         return withOrderedEngineArbitrationAndQueueLocks(
                 this,
@@ -11266,7 +11326,7 @@ public class Leelaz {
         }
         lineInProgress = true;
         // Even if nobody wants the move any more, the engine now goes on to what follows it.
-        if (line.startsWith("play")) binding.moveRequestEnded();
+        if (line.startsWith("play")) binding.moveRequestEnded(line.substring(4).trim());
         rememberSharedLine(recentStdoutLines, binding.diagnosticVisibility.engineOutput(line));
         if (dispatchMoveFocusLine(binding, line)) {
           lineInProgress = false;
@@ -11628,7 +11688,16 @@ public class Leelaz {
   private void observeCudaInt8FailureLine(ReaderStreamBinding binding, String line) {
     if (!isCudaInt8Launch(binding)) return;
     CudaInt8Support.classifyFailureLine(line)
-        .ifPresent(reason -> failCudaInt8Launch(reason, line));
+        .ifPresent(
+            reason -> {
+              if (reason == CudaInt8Support.FailureReason.CALIBRATION_FAILED) {
+                // The engine goes on in FP16, so this turns INT8 off for the next start only. It is
+                // not why this launch ends later, and a failure that is still restarts it.
+                recordCudaInt8Failure(reason, line);
+              } else {
+                failCudaInt8Launch(reason, line);
+              }
+            });
   }
 
   /**
@@ -11645,7 +11714,7 @@ public class Leelaz {
     return true;
   }
 
-  /** Saves the disable marker for this launch's engine, driver and GPUs; once per launch. */
+  /** Saves the disable marker for this launch's engine, driver and GPUs. */
   private void recordCudaInt8Failure(CudaInt8Support.FailureReason reason, String evidence) {
     String signature = cudaInt8DisableSignature;
     if (signature == null) return;
@@ -13734,7 +13803,7 @@ public class Leelaz {
       EngineManager.EngineGameOwnerTransaction startupTransactionAtAdmission,
       OrdinaryEnqueueEffects effects,
       Double admittedPda) {
-    synchronized (engineArbitrationLock()) {
+    return withArbitrationForRestoreCheck(() -> {
       synchronized (commandQueue()) {
         if (!canAdmitOrdinaryCommandLocked(
             command,
@@ -13757,9 +13826,9 @@ public class Leelaz {
             bootstrapReceipt,
             effects);
         recordAdmittedPda(admittedPda, effects);
+        return true;
       }
-    }
-    return true;
+    });
   }
 
   private boolean withOrdinaryPdaAdmission(
@@ -15128,6 +15197,9 @@ public class Leelaz {
       if (queueHead.onResponse instanceof BreadthStep && hasUnconfirmedOrdinaryResponse(false)) {
         return false;
       }
+      if (queueHead.onResponse instanceof FollowPrimary
+          && readerStreamBinding != null
+          && readerStreamBinding.moveRequest != null) return false;
       if (exclusiveGtpLifecycleQueueGate
           && queueHead.completionOwner != lifecycleCompletionClaim
           && queueHead.restoreAdmission == null
@@ -15299,6 +15371,9 @@ public class Leelaz {
             ? step.valueFor(outputBinding.breadth)
             : null;
     if (breadth != null) command += " " + (breadth == 0 ? "0" : breadth);
+    if (queuedCommand.onResponse instanceof FollowPrimary step) {
+      command = step.commandFor(command);
+    }
     EngineCommandVisibility diagnosticVisibility = sharedDiagnosticVisibility(outputBinding);
     PendingResponseHandler pendingHandler =
         buildPendingResponseHandler(command, responseHandler, queuedCommand, diagnosticVisibility);
@@ -15396,6 +15471,9 @@ public class Leelaz {
       if (!queuedCommand.isEngineGameCommand()
           && GtpCommandText.parse(command).playsGeneratedMove()) {
         outputBinding.moveRequest = pendingHandler;
+        outputBinding.ownMoveRequest = pendingHandler;
+      } else if (startsFreshAnalysisStateLineage(command)) {
+        outputBinding.ownMoveRequest = null;
       }
       try {
         // Validate Board before taking the global output admission lock: Board mutations may
@@ -15642,6 +15720,11 @@ public class Leelaz {
                 cleanupFailure, () -> rememberRecentLine(recentStderrLines, diagnostic));
         cleanupFailure =
             runEngineCleanupStep(cleanupFailure, () -> System.err.println(diagnostic));
+        boolean follows = queuedCommand.onResponse instanceof FollowPrimary;
+        if (follows && !physicalWriteCompleted) {
+          // The engine lacks the command, as if it had refused it.
+          ((FollowPrimary) queuedCommand.onResponse).sendTheBoardInstead();
+        }
         if (e instanceof Error) {
           // Settlement must wake an exact startup waiter, but broadening this boundary must not
           // downgrade JVM Errors for ordinary command callers that historically observed them.
@@ -15652,7 +15735,7 @@ public class Leelaz {
             || queuedCommand.failOnSendError) {
           throw commandFailure;
         }
-        deferredResponse = queuedCommand.onResponse;
+        deferredResponse = follows ? null : queuedCommand.onResponse;
         runEngineCleanupStep(cleanupFailure, () -> noteCommandFailed(pendingHandler));
       } finally {
         if (analysisOutputBindingLocked) {
@@ -16290,13 +16373,14 @@ public class Leelaz {
     if (answered == request) {
       boolean streams = GtpCommandText.parse(request.command).isAnalyzeStyleGenmove();
       if (streams && line.startsWith("=") && gtpResponsePayload(line).isEmpty()) return;
+      binding.moveRequestEnded(line.startsWith("=") ? gtpResponsePayload(line) : null);
     } else {
       ArrayDeque<PendingResponseHandler> handlers = pendingResponseHandlers();
       synchronized (handlers) {
         if (handlers.contains(request)) return;
       }
+      binding.moveRequestEnded(null);
     }
-    binding.moveRequestEnded();
   }
 
   private void removePendingResponseHandler(PendingResponseHandler handler) {
@@ -19160,6 +19244,9 @@ public class Leelaz {
     private volatile Map<AnalysisCondition, Double> provenanceConditions = Map.of();
     private volatile Object provenanceToken;
     private ScoringRestriction pendingScoring;
+
+    /** The move that the engine has played on this request, if it has. */
+    private volatile String ownMove;
 
     private PendingResponseHandler(
         String command,
@@ -22213,7 +22300,8 @@ public class Leelaz {
    * @param move coordinate of the coordinate
    */
   public void playMove(Stone color, String move) {
-    playMove(color, move, false, false);
+    // Whose turn is next decides in a game by analysis whether the engine goes on.
+    playMove(color, move, false, color.isWhite());
   }
 
   public void playMove(Stone color, String move, boolean addPlayer, boolean blackToPlay) {
@@ -22542,6 +22630,8 @@ public class Leelaz {
             ? null
             : AwaitedEngineMove.begin(
                 this, color, GtpCommandText.parse(command).isAnalyzeStyleGenmove());
+    // The user asks for it by going on with the game.
+    if (awaited != null && isGamePaused) return false;
     // The end of that restore asks again.
     if (awaited != null && lacksTheBoard()) return false;
     if (owesHandicapStones() || !AwaitedEngineMove.mayAsk(this)) return false;
@@ -22612,6 +22702,89 @@ public class Leelaz {
       if (!Lizzie.config.playponder) Lizzie.leelaz.nameCmdfornoponder();
     } else {
       AwaitedEngineMove.sendTheBoardAgain(this);
+    }
+  }
+
+  /**
+   * To be called with the lock of the board when this primary has chosen its move in a game, or has
+   * resigned, which is null. The secondary was asked as well, and has played a move of its own or
+   * is still going to. Nobody waits for it: what it has to be told takes its place in its queue,
+   * and is written by another thread, as one that reads nothing would keep the board locked.
+   */
+  void bringSecondaryTo(String color, String move) {
+    Leelaz secondary = defaultCopyRecipient();
+    ReaderStreamBinding binding = secondary == null ? null : secondary.readerStreamBinding;
+    if (binding == null) return;
+    boolean defer = DEFER_COMMAND_TRANSPORT.get() == null;
+    if (defer) DEFER_COMMAND_TRANSPORT.set(true);
+    try {
+      // Its reply shows that the secondary has chosen, even if no move came of that.
+      secondary.sendCommand("name", null, null, false, false, null, false, binding);
+      secondary.follow("undo", move, binding);
+      if (move != null) secondary.follow("play " + color.toUpperCase() + " " + move, move, binding);
+    } finally {
+      if (defer) DEFER_COMMAND_TRANSPORT.remove();
+    }
+  }
+
+  private void follow(String command, String move, ReaderStreamBinding binding) {
+    sendCommand(
+        command, new FollowPrimary(move, binding), null, false, false, null, false, binding);
+  }
+
+  /**
+   * Brings this secondary from its own move to {@code move}. It is written only after the reply to
+   * the request, as only that shows whether there is a move to undo. A command that is not needed
+   * is replaced, because one that is dropped would count as a board that the engine lacks.
+   */
+  private final class FollowPrimary implements Runnable {
+    private final String move;
+    private final ReaderStreamBinding binding;
+
+    private FollowPrimary(String move, ReaderStreamBinding binding) {
+      this.move = move;
+      this.binding = binding;
+    }
+
+    private String commandFor(String command) {
+      PendingResponseHandler request = binding.ownMoveRequest;
+      String own = request == null ? null : request.ownMove;
+      boolean hasTheMove = own != null && own.equalsIgnoreCase(move);
+      boolean undo = command.equals("undo");
+      boolean needed = undo ? own != null && !hasTheMove : !hasTheMove;
+      if (needed || !undo) binding.ownMoveRequest = null;
+      return needed ? command : "name";
+    }
+
+    /** An engine that refuses gets the whole board, or is turned off if it does not take that. */
+    @Override
+    public void run() {
+      if (rawCommandResponseLine().startsWith("?")) sendTheBoardInstead();
+    }
+
+    private void sendTheBoardInstead() {
+      SwingUtilities.invokeLater(
+          () -> {
+            if (!mayLackTheBoard()) return;
+            Lizzie.board.resendMoveToSecondary(
+                Leelaz.this,
+                confirmed -> {
+                  // Seen at once as well, as the change may be over by the time of the event.
+                  if (confirmed || HandicapRequest.isInAChange(Leelaz.this)) return;
+                  SwingUtilities.invokeLater(
+                      () -> {
+                        if (mayLackTheBoard()) {
+                          EngineManager.turnOffSecondaryWithoutBoard(Leelaz.this, binding);
+                        }
+                      });
+                });
+          });
+    }
+
+    private boolean mayLackTheBoard() {
+      return Leelaz.this == EngineManager.secondaryInUse()
+          && isCurrentLiveEngineIncarnation(binding)
+          && !HandicapRequest.isInAChange(Leelaz.this);
     }
   }
 
@@ -27013,7 +27186,8 @@ public class Leelaz {
 
   /**
    * The best move and each other move within {@code diffWinrate} of it. With {@code limitVisits}
-   * the others also need {@code minVisitsPercent} of the most visits any move has.
+   * the others also need {@code minVisitsPercent} of the most visits any move has. A pass is only
+   * drawn as the best move.
    */
   static List<MoveData> randomMoveCandidates(
       List<MoveData> bestMoves, double diffWinrate, boolean limitVisits, double minVisitsPercent) {
@@ -27033,6 +27207,7 @@ public class Leelaz {
     candidates.add(bestMoves.get(0));
     for (MoveData move : bestMoves.subList(1, bestMoves.size())) {
       if (move.winrate >= minWinrate
+          && !"pass".equalsIgnoreCase(move.coordinate)
           && BigDecimal.valueOf(move.playouts).compareTo(minPlayouts) >= 0) {
         candidates.add(move);
       }

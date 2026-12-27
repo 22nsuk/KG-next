@@ -3,7 +3,7 @@
 [CmdletBinding()]
 param(
     # The part of the Java tests this CI job runs; see GROUP_PARTS in run_local_ci.py.
-    [ValidateSet('all', 'engine', 'lifecycle', 'rest')]
+    [ValidateSet('all', 'engine', 'lifecycle-1', 'lifecycle-2', 'rest')]
     [string]$Part = 'all',
     [string]$Executable = 'python',
     [string[]]$CommandArguments = @(
