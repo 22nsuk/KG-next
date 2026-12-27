@@ -2752,6 +2752,46 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** The user has no name for the training yet. The engine gets the board while the app says so. */
+  @Test
+  void aTrainingThatDoesNotStartDoesNotLoseTheRequest(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      Lizzie.config.contributeUserName = "";
+      Lizzie.config.autoQuickAnalyzeOnLoad = false;
+      Lizzie.config.genmoveGameNoTime = true;
+      SwingUtilities.invokeAndWait(() -> Lizzie.frame.isPlayingAgainstLeelaz = false);
+      Leelaz front = Lizzie.leelaz;
+      theUser(game, "opens a record");
+      awaitTheBoardEverywhere(game, false);
+      Path hold = GameGtpFixture.hold(game.directory, "A");
+      Files.writeString(hold, "clear_board");
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.resendMoveToEngine(front, false));
+      awaitCondition(
+          () -> game.lastTold(front).startsWith("clear_board"), game::toString, 15);
+      SwingUtilities.invokeAndWait(() -> Lizzie.frame.continueAiPlaying(true, true, true, false));
+      assertFalse(front.isThinking, "asked without the board");
+
+      AtomicBoolean restored = new AtomicBoolean();
+      ((PairGameFrame) Lizzie.frame).atContributeSettings =
+          () -> {
+            assertTrue(front.runAfterRestores(() -> restored.set(true)));
+            try {
+              Files.delete(hold);
+              awaitCondition(restored::get, game::toString, 15);
+            } catch (IOException | InterruptedException failure) {
+              throw new AssertionError(failure);
+            }
+            assertFalse(front.isLifecycleFree());
+          };
+      SwingUtilities.invokeAndWait(() -> Lizzie.frame.startContributeEngine());
+      assertTrue(restored.get());
+      game.awaitAsked("A", 1);
+      assertEquals("{K10=B, L11=W}", game.known("A"));
+      theEnginesAnswer(game, "none", 1);
+    }
+  }
+
   /** The rest of a record that the engine is still told does not end up on the board after it. */
   @ParameterizedTest
   @CsvSource({
@@ -2843,6 +2883,30 @@ class EngineManagerLifecycleReservationTest {
       }
       SwingUtilities.invokeAndWait(() -> Lizzie.frame.continueAiPlaying(true, true, true, false));
       game.awaitAsked("A", 1);
+    }
+  }
+
+  /** The engine has no stones of the record, so it is not asked about the move of the user. */
+  @Test
+  void aPausedGameThatGoesOnDoesNotAskAnEngineThatLacksTheRecord(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      Lizzie.config.autoQuickAnalyzeOnLoad = false;
+      Lizzie.config.genmoveGameNoTime = true;
+      SwingUtilities.invokeAndWait(() -> Lizzie.frame.isPlayingAgainstLeelaz = false);
+      PairGameFrame frame = (PairGameFrame) Lizzie.frame;
+      frame.acceptsRules = false;
+      theUser(game, "opens a record with unknown rules");
+      awaitCondition(() -> frame.rulesQuestions == 1, game::toString, 15);
+      SwingUtilities.invokeAndWait(() -> Lizzie.frame.continueAiPlaying(true, false, true, false));
+      game.userPlays(2, 2);
+      game.presses("pauseGame");
+      assertTrue(Leelaz.isGamePaused);
+      game.presses("pauseGame");
+      assertFalse(Leelaz.isGamePaused);
+      Thread.sleep(500L);
+      assertEquals(0, game.timesAsked("A"));
+      assertFalse(Lizzie.leelaz.isThinking);
     }
   }
 
@@ -5904,6 +5968,14 @@ class EngineManagerLifecycleReservationTest {
 
     /** Runs once, while the action that begins or continues a game still holds the engine. */
     private Runnable atNextTitle;
+
+    /** Runs while the training that lacks a setting still holds the engine. */
+    private Runnable atContributeSettings;
+
+    @Override
+    public void openContributeSettings() {
+      atContributeSettings.run();
+    }
 
     @Override
     protected int showImportedRulesFailurePrompt(String message) {
