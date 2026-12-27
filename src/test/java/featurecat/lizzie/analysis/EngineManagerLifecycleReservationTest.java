@@ -17666,12 +17666,7 @@ class EngineManagerLifecycleReservationTest {
     public boolean submitOrdinaryLiveBoardForwarding(
         EngineManager.OrdinaryLiveBoardForwardingIntent intent) {
       Runnable once = onRestoreAlone;
-      if (once != null
-          && StackWalker.getInstance()
-              .walk(
-                  frames ->
-                      frames.anyMatch(
-                          frame -> frame.getMethodName().equals("resendMoveToEngineAlone")))) {
+      if (once != null && isForTheRestoreAlone()) {
         onRestoreAlone = null;
         once.run();
       }
@@ -17682,11 +17677,20 @@ class EngineManagerLifecycleReservationTest {
     public boolean runAfterRestores(Runnable action) {
       boolean waits = super.runAfterRestores(action);
       Runnable once = onRefusal;
-      if (!waits && once != null) {
+      // A move of the game asks as well, whether an earlier board is still on its way.
+      if (!waits && once != null && isForTheRestoreAlone()) {
         onRefusal = null;
         once.run();
       }
       return waits;
+    }
+
+    private static boolean isForTheRestoreAlone() {
+      return StackWalker.getInstance()
+          .walk(
+              frames ->
+                  frames.anyMatch(
+                      frame -> frame.getMethodName().equals("resendMoveToEngineAlone")));
     }
 
     /** Counts down when the one that waited for all replies has gone on. */
