@@ -268,6 +268,11 @@ public class Board {
     if (!navigationOwnsAlignment()) leftAlignment = pendingAlignment;
   }
 
+  /** The user has accepted the rules after all, so the record is on its way again. */
+  public synchronized void takeUpEngineAlignment() {
+    leftAlignment = null;
+  }
+
   /** Whether the engine in front is still to get this board, which it is not if that has failed. */
   public boolean isOnItsWay() {
     PendingAlignment pending = pendingAlignment;
@@ -3055,6 +3060,14 @@ public class Board {
    */
   public void askForTheAwaitedMove() {
     if (!isEngineAlignmentPending()) Leelaz.askForAwaitedMove();
+  }
+
+  /**
+   * For the end of something that may have held the request back. The engine is not bothered again
+   * with one that it has refused itself.
+   */
+  public void askForTheMoveNotRefused() {
+    if (!Leelaz.wasAwaitedMoveRefused()) askForTheAwaitedMove();
   }
 
   private void sendReadBoardPlaceIfAllowed(

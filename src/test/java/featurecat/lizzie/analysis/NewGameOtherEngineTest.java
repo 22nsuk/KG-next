@@ -912,6 +912,49 @@ class NewGameOtherEngineTest {
     assertEquals(String.valueOf(player.breadth), Lizzie.config.txtKataEngineWRN);
   }
 
+  private static final class Question
+      implements Runnable, java.util.function.Consumer<Runnable> {
+    private int asked;
+    private Runnable whenAccepted;
+
+    @Override
+    public void run() {
+      accept(null);
+    }
+
+    @Override
+    public void accept(Runnable whenAccepted) {
+      asked++;
+      this.whenAccepted = whenAccepted;
+    }
+  }
+
+  /** The user has refused the rules of the record, so the engine lacks it. A new board is its own. */
+  @ParameterizedTest
+  @ValueSource(strings = {"go on", "new"})
+  void anAnalysisGameFromARecordWithRefusedRulesAsksAboutThem(String kind) throws Exception {
+    Question question = new Question();
+    field(LizzieFrame.class, "pendingKifuRulesConsent").set(frame, question);
+    field(LizzieFrame.class, "pendingKifuEngineSyncRoot")
+        .set(frame, Lizzie.board.getHistory().getStart());
+    Lizzie.board.requireEngineAlignment();
+    Lizzie.board.leaveEngineAlignment();
+
+    pressOk("analysis", current, kind);
+    if (kind.equals("new")) {
+      assertEquals(0, question.asked);
+      assertTrue(frame.isAnaPlayingAgainstLeelaz);
+      return;
+    }
+    assertEquals(1, question.asked, "the user is not asked");
+    assertNoGame(0);
+    assertEquals(3, movesOnTheBoard());
+    // The user has said yes, and the engine has the board.
+    SwingUtilities.invokeAndWait(question.whenAccepted);
+    assertTrue(frame.isAnaPlayingAgainstLeelaz);
+    assertEquals(3, movesOnTheBoard());
+  }
+
   private void pressOk(String mode, PlayingEngine engine, String kind) throws Exception {
     SwingUtilities.invokeAndWait(fillIn(mode, engine, kind));
   }

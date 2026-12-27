@@ -16685,7 +16685,7 @@ public class EngineManager {
         board.resendMoveToSecondary(
             previousEngine,
             confirmed -> {
-              mirrorEngine.endMissedMoveRestore(true);
+              mirrorEngine.endMissedMoveRestoreOfTheOther();
               // The restore ends the search of the secondary, which copies that of the primary.
               mirrorEngine.ponderAfterComparisonRestartIfAnalysisControlAllows(previousEngine);
             });
@@ -16722,7 +16722,8 @@ public class EngineManager {
         }
       } finally {
         if (!handedOver) {
-          mirrorEngine.endMissedMoveRestore(missedNothing);
+          if (missedNothing) mirrorEngine.endMissedMoveRestoreOfTheOther();
+          else mirrorEngine.endMissedMoveRestore(false);
           AwaitedEngineMove.boardWasSent(mirrorEngine);
         }
       }
