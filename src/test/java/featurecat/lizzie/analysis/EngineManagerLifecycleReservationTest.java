@@ -9511,9 +9511,17 @@ class EngineManagerLifecycleReservationTest {
       awaitPhase(game, primary, ends);
       if (second.startsWith("failed")) awaitTheReturnToTheEngineBefore(manager);
       awaitCondition(
-          () -> Lizzie.leelaz.isLoaded() && Lizzie.leelaz2.isLoaded(),
+          () -> {
+            // The place is empty for a moment while the engine before returns.
+            Leelaz front = Lizzie.leelaz;
+            Leelaz behind = Lizzie.leelaz2;
+            return front != null && front.isLoaded() && behind != null && behind.isLoaded();
+          },
           () -> "not in use after the second change, " + game,
           15);
+      if (second.startsWith("failed")) {
+        awaitCondition(() -> game.pair.manager.toldOfFailure.contains("C"), game::toString);
+      }
       List<String> told = List.copyOf(game.pair.manager.toldOfFailure);
 
       try {
