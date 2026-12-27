@@ -4568,6 +4568,7 @@ class PositionConfirmedRollbackTest {
     private final Menu previousMenu;
     private final BottomToolbar previousToolbar;
     private final boolean previousEngineEmpty;
+    private final int previousEngineNo;
     private final int previousBoardWidth;
     private final int previousBoardHeight;
     private final boolean previousKeepForcing;
@@ -4601,6 +4602,7 @@ class PositionConfirmedRollbackTest {
         Menu previousMenu,
         BottomToolbar previousToolbar,
         boolean previousEngineEmpty,
+        int previousEngineNo,
         int previousBoardWidth,
         int previousBoardHeight,
         boolean previousKeepForcing,
@@ -4622,6 +4624,7 @@ class PositionConfirmedRollbackTest {
       this.previousMenu = previousMenu;
       this.previousToolbar = previousToolbar;
       this.previousEngineEmpty = previousEngineEmpty;
+      this.previousEngineNo = previousEngineNo;
       this.previousBoardWidth = previousBoardWidth;
       this.previousBoardHeight = previousBoardHeight;
       this.previousKeepForcing = previousKeepForcing;
@@ -4646,6 +4649,7 @@ class PositionConfirmedRollbackTest {
       Menu previousMenu = LizzieFrame.menu;
       BottomToolbar previousToolbar = LizzieFrame.toolbar;
       boolean previousEngineEmpty = EngineManager.isEmpty;
+      int previousEngineNo = EngineManager.currentEngineNo;
       int previousBoardWidth = Board.boardWidth;
       int previousBoardHeight = Board.boardHeight;
       boolean previousKeepForcing = LizzieFrame.isKeepForcing;
@@ -4688,6 +4692,7 @@ class PositionConfirmedRollbackTest {
       setField(engine, "endGetCommandList", true);
       Lizzie.engineManager = new EngineManager(List.of(engine));
       EngineManager.isEmpty = false;
+      EngineManager.currentEngineNo = 0;
       Lizzie.setPrimaryEngine(engine);
       Lizzie.leelaz2 = null;
 
@@ -4725,6 +4730,7 @@ class PositionConfirmedRollbackTest {
           previousMenu,
           previousToolbar,
           previousEngineEmpty,
+          previousEngineNo,
           previousBoardWidth,
           previousBoardHeight,
           previousKeepForcing,
@@ -4794,6 +4800,7 @@ class PositionConfirmedRollbackTest {
       EngineManager.resetEngineGameTransactionStateForTest();
       Lizzie.engineManager = previousManager;
       EngineManager.isEmpty = previousEngineEmpty;
+      EngineManager.currentEngineNo = previousEngineNo;
       Lizzie.setPrimaryEngine(previousPrimary);
       Lizzie.leelaz2 = previousSecondary;
       Lizzie.config = previousConfig;

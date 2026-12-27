@@ -2,6 +2,7 @@ package featurecat.lizzie.gui;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -1994,6 +1995,28 @@ class OnlineDialogYikeSessionStateTest {
     }
   }
 
+  /** The old room merges its record, and the other two replace the one on the board. */
+  @ParameterizedTest
+  @ValueSource(ints = {YikeUrlInfo.TYPE_OLD_LIVE_ROOM, YikeUrlInfo.TYPE_NEW_LIVE_ROOM,
+      YikeUrlInfo.TYPE_UNITE_ROOM})
+  void serverAnalysisReachesTheMoveList(int type) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = dialogForYikeUrl("");
+      setField(dialog, "type", type);
+      publishYikeRecord(dialog, "(;SZ[5];B[aa]LZ[Server 55 80];W[bb]LZ[Server 65 90])");
+      fixture.awaitMovelistRefresh();
+
+      var first = Lizzie.board.getHistory().getStart().next().orElseThrow();
+      assertEquals(80, first.getData().getPlayouts());
+      for (var info : List.of(first.nodeInfo, first.nodeInfoMain)) {
+        assertTrue(info.analyzed);
+        assertEquals(90, info.playouts);
+        assertEquals(Lizzie.board.lastWinrateDiff(first.next().orElseThrow()), info.diffWinrate);
+        assertNotEquals(0, info.diffWinrate);
+      }
+    }
+  }
+
   private void receiveScoredRecord(OnlineDialog dialog, String feed, String sgf) throws Exception {
     if (feed.equals("unite")) receiveUniteRecord(dialog, new JSONObject().put("sgf", sgf));
     else receiveMergedRecord(dialog, feed.equals("socket"), sgf);
@@ -2075,6 +2098,7 @@ class OnlineDialogYikeSessionStateTest {
       String initial = "(;SZ[5]RU[Japanese];B[aa];W[bb])";
       var game = new JSONObject().put("sgf", initial);
       receiveUniteRecord(dialog, game);
+      fixture.awaitMovelistRefresh();
       var existing = Lizzie.board.getHistory();
       var fork = existing.getStart().next().orElseThrow();
       fork.getData().setAuthoredComment("my review");
@@ -2091,6 +2115,7 @@ class OnlineDialogYikeSessionStateTest {
 
       receiveUniteRecord(dialog, game.put("sgf", initial.replace("Japanese", rules))
           .put("handicap", handicap));
+      fixture.awaitMovelistRefresh();
       var published = Lizzie.board.getHistory();
       assertTrue(SGFParser.loadFromStringforedit(SGFParser.saveToString(false)));
       for (var tree : List.of(published, Lizzie.board.getHistory())) {
@@ -2286,6 +2311,7 @@ class OnlineDialogYikeSessionStateTest {
       Lizzie.board.reopen(5, 5);
       String sgf = "(;SZ[5]RU[%s];B[aa]C[review]TR[cc];W[bb]%s)";
       receiveMergedRecord(dialog, socketIo, sgf.formatted("Japanese", ""));
+      fixture.awaitMovelistRefresh();
       var tree = Lizzie.board.getHistory();
       var originalRules = tree.captureSessionRules();
       var first = tree.getStart().next().orElseThrow();
