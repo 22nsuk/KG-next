@@ -65,6 +65,18 @@ class RandomMoveCandidatesTest {
         List.of("best", "enough", "few"), names(Leelaz.randomMoveCandidates(MOVES, 5, false, 90)));
   }
 
+  /** Only an engine that finds a pass best passes. */
+  @Test
+  void aPassIsDrawnOnlyIfItIsTheBestMove() {
+    List<MoveData> passLater =
+        List.of(move("best", 55, 100), move("pass", 55, 90), move("other", 54, 80));
+    assertEquals(
+        List.of("best", "other"), names(Leelaz.randomMoveCandidates(passLater, 5, true, 5)));
+    List<MoveData> passFirst = List.of(move("pass", 55, 100), move("other", 54, 90));
+    assertEquals(
+        List.of("pass", "other"), names(Leelaz.randomMoveCandidates(passFirst, 5, true, 5)));
+  }
+
   /** Each kind of game uses its own limit, whatever the setting of the other one is. */
   @Test
   void eachKindOfGameUsesItsOwnLimit() throws Exception {

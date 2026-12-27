@@ -5688,8 +5688,12 @@ public class LizzieFrame extends JFrame {
   }
 
   private boolean isPlayingWithoutCoach() {
-    return EngineGamePresentation.current().startingOrPlaying()
-        || isPlayingAgainstLeelaz || isAnaPlayingAgainstLeelaz;
+    return isEnginePlaying() || isAnaPlayingAgainstLeelaz;
+  }
+
+  /** Whether an engine plays the moves that it chooses, unlike in a game by analysis. */
+  private boolean isEnginePlaying() {
+    return EngineGamePresentation.current().startingOrPlaying() || isPlayingAgainstLeelaz;
   }
 
   private boolean isCoachOnBoard() {
@@ -19100,9 +19104,7 @@ public class LizzieFrame extends JFrame {
       SwingUtilities.invokeLater(() -> ensureAnalysisResumedAfterLoad(positionAlreadyConfirmed));
       return false;
     }
-    if (EngineGamePresentation.current().startingOrPlaying()
-        || isPlayingAgainstLeelaz
-        || isAnaPlayingAgainstLeelaz) {
+    if (isPlayingWithoutCoach()) {
       return false;
     }
     if (userAnalysisPaused) {
@@ -19121,8 +19123,13 @@ public class LizzieFrame extends JFrame {
     return ensureAnalysisResumedAfterLoad();
   }
 
-  private boolean resumeForegroundAnalysisForCurrentPosition() {
-    return resumeForegroundAnalysisForCurrentPosition(false);
+  /**
+   * For whoever may come during a game. A game that goes on from a record keeps its root, so the
+   * quick analysis of that record can end while the engine chooses a move. The board that a resume
+   * sends would take this move from the engine.
+   */
+  private void resumeForegroundAnalysisUnlessEnginePlays(boolean positionAlreadyConfirmed) {
+    if (!isEnginePlaying()) resumeForegroundAnalysisForCurrentPosition(positionAlreadyConfirmed);
   }
 
   private boolean resumeForegroundAnalysisForConfirmedPosition() {
@@ -19184,8 +19191,7 @@ public class LizzieFrame extends JFrame {
                 if (automaticQuickAnalysisRoot != root || currentHistoryRoot() != root) return;
                 refresh();
                 if (opportunity.restore().permitsForegroundAnalysis()) {
-                  resumeForegroundAnalysisForCurrentPosition(
-                      opportunity.positionAlreadyConfirmed());
+                  resumeForegroundAnalysisUnlessEnginePlays(opportunity.positionAlreadyConfirmed());
                 }
               }
 
@@ -19194,7 +19200,7 @@ public class LizzieFrame extends JFrame {
                 if (automaticQuickAnalysisRoot != root || currentHistoryRoot() != root) return;
                 refreshCompletedAnalysisProgress();
                 if (settlement.restore().permitsForegroundAnalysis()) {
-                  resumeForegroundAnalysisForCurrentPosition(settlement.positionAlreadyConfirmed());
+                  resumeForegroundAnalysisUnlessEnginePlays(settlement.positionAlreadyConfirmed());
                 }
               }
             },
@@ -19320,7 +19326,7 @@ public class LizzieFrame extends JFrame {
       return;
     }
     pendingForegroundResumeAfterCleanup = false;
-    resumeForegroundAnalysisForCurrentPosition();
+    resumeForegroundAnalysisUnlessEnginePlays(false);
   }
 
   void startNewKifuAnalysisContextAfterSuccessfulLoad() {
@@ -19581,9 +19587,7 @@ public class LizzieFrame extends JFrame {
         && !analysisEngine.isRunning()) {
       analysisEngine = null;
     }
-    if (EngineGamePresentation.current().startingOrPlaying()
-        || isPlayingAgainstLeelaz
-        || isAnaPlayingAgainstLeelaz) {
+    if (isPlayingWithoutCoach()) {
       return;
     }
     resumeForegroundAnalysisForCurrentPosition(
