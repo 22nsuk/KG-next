@@ -22732,6 +22732,11 @@ public class Leelaz {
     AwaitedEngineMove.askAgainIfUnanswered();
   }
 
+  /** The engine has answered the last request of the game with an error. */
+  public static boolean wasAwaitedMoveRefused() {
+    return AwaitedEngineMove.wasRefused();
+  }
+
   public boolean genmove(String color, boolean inputCommand) {
     if (Lizzie.frame != null && Lizzie.frame.isHumanGameStartPending()) return false;
     String command =
@@ -25072,15 +25077,14 @@ public class Leelaz {
     }
 
     /**
-     * What another engine has confirmed says nothing about the one in front, which is asked. It may
-     * lack the record, as when the user has refused the rules. Takes no lock, as the end of a
-     * restore can come on any thread.
+     * What another engine has confirmed says nothing about the one in front, which is asked, and
+     * neither does a restore that has sent nothing. It may lack the record, as when the user has
+     * refused the rules or no engine takes the stones.
      */
     private boolean leavesTheFrontWithoutTheRecord() {
-      Board board = Lizzie.board;
-      return authority.engine != Lizzie.leelaz
-          && board != null
-          && board.isEngineAlignmentPendingForHistory(board.getHistory());
+      boolean broughtItToTheFront =
+          authority.engine == Lizzie.leelaz && !authority.lineage.isFailed();
+      return !broughtItToTheFront && AwaitedEngineMove.isTheRecordMissing();
     }
 
     private void failLineages() {
@@ -27434,6 +27438,11 @@ public class Leelaz {
       if (missedMoveRestores == 0) asksAfterMissedMoveRestore = false;
     }
     if (asks) AwaitedEngineMove.askAgainIfUnanswered();
+  }
+
+  /** The same when nobody has sent this engine anything. It has what it had before. */
+  void endMissedMoveRestoreOfTheOther() {
+    endMissedMoveRestore(!AwaitedEngineMove.isTheRecordMissing());
   }
 
   /** Has the move of the game asked for at the end of the running restore, if there is one. */

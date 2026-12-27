@@ -118,7 +118,7 @@ public final class HandicapRequest implements Runnable, Leelaz.CommandSendFailur
       return;
     }
     if (reply.startsWith("=")) AwaitedEngineMove.sendTheBoardAgain(engine);
-    else AwaitedEngineMove.askAgainIfUnanswered();
+    else AwaitedEngineMove.askAgainUnlessTheRecordIsMissing();
     if (game.waits()) endWithoutStones(Leelaz.gtpResponsePayload(reply));
   }
 
@@ -198,7 +198,7 @@ public final class HandicapRequest implements Runnable, Leelaz.CommandSendFailur
                     EngineManager.turnOffSecondaryWithoutBoard(secondary, incarnation);
                   }
                 } finally {
-                  primary.endMissedMoveRestore(true);
+                  primary.endMissedMoveRestoreOfTheOther();
                 }
                 then.run();
               });

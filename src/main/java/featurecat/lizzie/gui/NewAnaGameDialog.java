@@ -783,6 +783,10 @@ public class NewAnaGameDialog extends JDialog {
     return requestedSwitch;
   }
 
+  boolean goesOnFromTheBoard() {
+    return checkContinuePlay.isSelected();
+  }
+
   /** Puts the game on the board. The chosen engine is the primary one by now. */
   void startGame() {
     try {
