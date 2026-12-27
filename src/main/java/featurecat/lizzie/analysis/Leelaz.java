@@ -3282,7 +3282,7 @@ public class Leelaz {
         || "rectangular_boardsize".equals(commandName)) {
       return false;
     }
-    synchronized (engineArbitrationLock()) {
+    return withArbitrationForRestoreCheck(() -> {
       // The claim is for the board, which waits for the last command of the start.
       if (Boolean.TRUE.equals(ordinaryEngineGameBootstrapCommands.get())
           && readerStreamBinding != null
@@ -3304,7 +3304,7 @@ public class Leelaz {
       return claim != null
           && claim != lifecycleCompletionCommandContext.get()
           && !isExactSnapshotRestoreAdmissionContextActive();
-    }
+    });
   }
 
   private boolean hasLifecycleCompletionOwnedByOtherLocked(Object owner) {
@@ -4514,6 +4514,24 @@ public class Leelaz {
       synchronized (upper.engineArbitrationLock()) {
         return action.get();
       }
+    }
+  }
+
+  /**
+   * Takes the arbitration lock of this engine for an action that may check the restore which this
+   * thread sends. The check also takes the lock of the engine that leads the restore, so both are
+   * taken here first, in endpoint order.
+   */
+  private <T> T withArbitrationForRestoreCheck(Supplier<T> action) {
+    ExactSnapshotRestoreAdmission admission = exactSnapshotRestoreAdmissionContext.get();
+    if (admission != null
+        && admission.authority != null
+        && admission.authority != this
+        && admission.includes(this)) {
+      return withOrderedEngineArbitrationLocks(admission.authority, this, action);
+    }
+    synchronized (engineArbitrationLock()) {
+      return action.get();
     }
   }
 
@@ -10795,7 +10813,7 @@ public class Leelaz {
     Leelaz capturedMirror = mirroredEngine;
     java.util.function.LongSupplier admission = () -> {
       if (capturedMirror == null) {
-        synchronized (engineArbitrationLock()) {
+        return withArbitrationForRestoreCheck(() -> {
           synchronized (commandQueue()) {
             return admitStatefulOrdinaryCommandsLocked(
                     capturedCommands,
@@ -10812,7 +10830,7 @@ public class Leelaz {
                     pdaUpdate,
                     gamePdaUpdate);
           }
-        }
+        });
       } else {
         return withOrderedEngineArbitrationAndQueueLocks(
                 this,
@@ -13696,7 +13714,7 @@ public class Leelaz {
       EngineManager.EngineGameOwnerTransaction startupTransactionAtAdmission,
       OrdinaryEnqueueEffects effects,
       Double admittedPda) {
-    synchronized (engineArbitrationLock()) {
+    return withArbitrationForRestoreCheck(() -> {
       synchronized (commandQueue()) {
         if (!canAdmitOrdinaryCommandLocked(
             command,
@@ -13719,9 +13737,9 @@ public class Leelaz {
             bootstrapReceipt,
             effects);
         recordAdmittedPda(admittedPda, effects);
+        return true;
       }
-    }
-    return true;
+    });
   }
 
   private boolean withOrdinaryPdaAdmission(
