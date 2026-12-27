@@ -2943,14 +2943,29 @@ class EngineManagerLifecycleReservationTest {
       if (acceptsRules) game.awaitAsked("A", asked + 1);
       else awaitCondition(() -> game.known("B").equals(record), game::toString, 15);
       assertEquals(acceptsRules ? record : "{}", game.known("A"));
-      Thread.sleep(500L);
-      assertEquals(asked + (acceptsRules ? 1 : 0), game.timesAsked("A"), game::toString);
       assertEquals(record, PairGame.shown());
       assertEquals(!acceptsRules, Lizzie.board.isEngineAlignmentPending());
-      if (!acceptsRules) return;
-      // The secondary is asked as well, and its restore may wait for that reply.
-      for (String engine : List.of("A", "B")) game.replies(engine, "R4");
-      awaitCondition(() -> PairGame.shown().contains("R4=W"), game::toString, 15);
+      if (acceptsRules) {
+        // The secondary is asked as well, and its restore may wait for that reply.
+        for (String engine : List.of("A", "B")) game.replies(engine, "R4");
+        awaitCondition(() -> PairGame.shown().contains("R4=W"), game::toString, 15);
+      }
+
+      // Both engines read nothing else once they are asked for one more move.
+      int expected = asked + (acceptsRules ? 1 : 0);
+      // This reply comes after the one that ends the restore, however late that is.
+      CountDownLatch restored = new CountDownLatch(1);
+      game.created.get("B").sendCommandWithResponseForTest("version", restored::countDown);
+      awaitCondition(
+          () -> restored.getCount() == 0 || game.timesAsked("A") > expected, game::toString, 15);
+      // The end of the restore has the primary asked on this thread.
+      SwingUtilities.invokeAndWait(() -> {});
+      game.created.get("A").sendCommand("known_command");
+      awaitCondition(
+          () -> !game.told("A", "known_command").isEmpty() || game.timesAsked("A") > expected,
+          game::toString,
+          15);
+      assertEquals(expected, game.timesAsked("A"), game::toString);
     }
   }
 
