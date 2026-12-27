@@ -62,7 +62,7 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
         && move.engine == engine
         && move.color.equalsIgnoreCase(color)
         && engine.isCurrentLiveEngineIncarnation(move.answering)
-        && move.isWanted()
+        && move.isForTheSameBoard()
         && move.wasChosenForThisScoring();
   }
 
@@ -86,7 +86,7 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
    * To be called when the engine in front has confirmed the board after a restore. Asks it once, if
    * the position still waits for a move and no engine is going to reply: the request was refused,
    * its engine is no longer there, or its reply was of no use. A refusal leaves the request for the
-   * end of the next restore, and asks for none itself.
+   * end of the next restore, and asks for none itself. A game by analysis is analyzed again.
    */
   static void primaryConfirmedTheBoard() {
     confirmedTheBoard(Lizzie.leelaz);
@@ -120,11 +120,15 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
   }
 
   static void askAgainIfUnanswered() {
-    if (current == null) return;
+    if (current == null && !isAnalysisGameRunning()) return;
     SwingUtilities.invokeLater(
         () -> {
           AwaitedEngineMove move = current;
           Leelaz front = Lizzie.leelaz;
+          if (front != null && isAnalysisGameRunning()) {
+            front.goOnWithAnalysisGame();
+            return;
+          }
           if (move == null || front == null || !front.isLoaded() || !move.isWanted()) return;
           if (move.engine == front && front.isCurrentLiveEngineIncarnation(move.answering)) return;
           // A failed switch restores the pair once more, and a restore of a process that is gone
@@ -159,6 +163,12 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
     return mayAsk(engine);
   }
 
+  /** Whether the game would wait for ever if the engine in front does not get the board. */
+  static boolean isMissing() {
+    AwaitedEngineMove move = current;
+    return move != null && move.isWanted();
+  }
+
   static boolean wasRefused() {
     AwaitedEngineMove move = current;
     return move != null && move.refused;
@@ -191,7 +201,7 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
    * asked for under the komi and rules of that time.
    */
   private boolean accepts() {
-    return engine == Lizzie.leelaz && isWanted() && wasChosenForThisScoring();
+    return engine == Lizzie.leelaz && isForTheSameBoard() && wasChosenForThisScoring();
   }
 
   /** The reply is of no use: the engine has played a move that the board does not have. */
@@ -281,20 +291,30 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
       }
       // Before the user can move again, which makes the next request.
       notAnswered();
+      // A user who comes back to this position does not have the engine choose again.
+      current = null;
       if (move.toLowerCase().startsWith("pass")) board.passOfTheEngine();
       else if (Board.asCoordinates(move).isPresent()) board.place(move);
       return true;
     }
   }
 
+  /**
+   * Whether the game waits for a move here. That the board was sent again, or that the user has
+   * looked at another move, only makes an earlier reply useless.
+   */
   private boolean isWanted() {
     if (this != current || board != Lizzie.board || !isGameRunning()) return false;
     // The user may have taken over this side in a new game from the same position.
     if (Lizzie.frame.playerIsBlack == color.equalsIgnoreCase("b")) return false;
     synchronized (board) {
-      return revision == board.getContextRevision()
-          && node == board.getHistory().getCurrentHistoryNode();
+      return node == board.getHistory().getCurrentHistoryNode();
     }
+  }
+
+  /** Whether the engine that was asked then still has the board that is shown now. */
+  private boolean isForTheSameBoard() {
+    return revision == board.getContextRevision() && isWanted();
   }
 
   private boolean wasChosenForThisScoring() {
@@ -302,6 +322,10 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
       return komi == board.getHistory().getGameInfo().getKomi()
           && rules.equals(board.getHistory().captureSessionRules().parsedRules());
     }
+  }
+
+  private static boolean isAnalysisGameRunning() {
+    return Lizzie.frame != null && Lizzie.frame.isGameByAnalysis();
   }
 
   private static boolean isGameRunning() {

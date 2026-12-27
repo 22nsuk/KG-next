@@ -2667,6 +2667,8 @@ class PositionConfirmedRollbackTest {
         BoardHistoryList history = harness.board.getHistory();
         BoardHistoryList.SessionRulesTarget target = history.publishExternalRules("unknown-rules");
         setField(harness.frame, "pendingKifuEngineSyncRoot", harness.p0);
+        // As whoever submits an import does.
+        harness.board.requireEngineAlignment();
         Method submit =
             LizzieFrame.class.getDeclaredMethod(
                 "submitKifuEngineSync",
