@@ -148,6 +148,35 @@ class AnalysisEngineCudaInt8Test {
             .int8());
   }
 
+  /** The engine goes on in FP16, so only this line says that INT8 is not in use. */
+  @Test
+  void failedCalibrationOfARunningEngineIsShownAsOff() throws Exception {
+    AnalysisEngine engine = int8Engine(new StubProcess());
+    Process launched = (Process) getField(engine, "process");
+    String time = "2026-12-27 12:00:00+0900: ";
+
+    // Control: a calibration that worked leaves INT8 on.
+    observe(engine, launched, time + "Cuda backend: using INT8 for transformer blocks, calibrated");
+    assertTrue(CudaInt8Support.disableMarkers().isEmpty());
+
+    observe(
+        engine,
+        launched,
+        time + "WARNING: Cuda backend: INT8 calibration failed: bad allocation");
+    observe(engine, launched, time + "Cuda backend: not using INT8, since calibration failed");
+
+    List<CudaInt8Support.DisableMarker> markers = CudaInt8Support.disableMarkers();
+    assertEquals(1, markers.size());
+    assertEquals(CudaInt8Support.FailureReason.CALIBRATION_FAILED, markers.get(0).reason());
+    assertEquals(
+        CudaKernelOptions.Int8Decision.OFF_FAILED,
+        KataGoRuntimeHelper.cachedCudaInt8Decision(
+            enginePath,
+            command(),
+            CudaKernelOptions.Choice.current(),
+            KataGoRuntimeHelper.LaunchPurpose.ANALYSIS));
+  }
+
   @Test
   void anotherProcessOrARemoteEngineIsNotAnInt8Launch() throws Exception {
     AnalysisEngine engine = int8Engine(new StubProcess());

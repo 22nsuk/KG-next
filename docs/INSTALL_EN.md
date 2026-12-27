@@ -62,13 +62,15 @@ These portable-only packages do not replace the stable packages above:
 
 | Experimental package | Intended hardware |
 | --- | --- |
-| `KG-next-<date>.<N>-windows-x64-experimental-openvino-portable.zip` | Intel CPU, integrated GPU, or supported Intel NPU |
+| `KG-next-<date>.<N>-windows-x64-experimental-openvino-portable.zip` | Intel GPU (integrated or discrete) or a supported Intel NPU |
 | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx103x-portable.zip` | AMD RDNA2 |
 | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx110x-portable.zip` | AMD RDNA3 desktop GPU |
 | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx1151-portable.zip` | AMD RDNA3.5 |
 | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx120x-portable.zip` | AMD RDNA4 |
 
 The app labels these backends experimental. Use the stable OpenCL package if the matching experimental backend is not compatible with your hardware.
+
+The OpenVINO package starts on the Intel GPU. To use the NPU, install `OpenVINO (Intel NPU)` under the experimental backends in `KataGo Auto Setup`.
 
 There is no DirectML package. If OpenCL does not work on your GPU, choose DirectML under the experimental backends in `KataGo Auto Setup`; the app downloads the same engine.
 
