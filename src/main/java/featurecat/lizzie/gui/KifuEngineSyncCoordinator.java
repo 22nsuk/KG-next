@@ -3,6 +3,7 @@ package featurecat.lizzie.gui;
 import featurecat.lizzie.analysis.EngineManager;
 import featurecat.lizzie.analysis.ExactSnapshotEngineRestore;
 import featurecat.lizzie.analysis.Leelaz;
+import featurecat.lizzie.rules.Board;
 import java.util.Objects;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -24,6 +25,11 @@ final class KifuEngineSyncCoordinator {
 
     AttemptResult synchronize();
 
+    /** What the last attempt has sent, as the user may go to another position in between. */
+    default Board.FrozenPrimaryPosition sentPosition() {
+      return null;
+    }
+
     default void onRetry(RuntimeException failure, int retryCount) {}
 
     void onSynchronized();
@@ -44,6 +50,19 @@ final class KifuEngineSyncCoordinator {
   private static final long MAX_RETRY_DELAY_MILLIS = 5_000L;
   /** An engine that refuses the same position that often in a row is not asked again. */
   private static final int MAX_REFUSALS = 5;
+
+  private record Refusals(Board.FrozenPrimaryPosition position, int inARow) {
+    private static final Refusals NONE = new Refusals(null, 0);
+
+    private Refusals andOf(Board.FrozenPrimaryPosition refused) {
+      boolean isTheSame = refused != null && refused.isSameAs(position);
+      return new Refusals(refused, isTheSame ? inARow + 1 : 1);
+    }
+
+    private boolean areTooMany() {
+      return inARow >= MAX_REFUSALS;
+    }
+  }
 
   private final ScheduledExecutorService executor;
   private final AtomicLong generation = new AtomicLong();
@@ -67,7 +86,7 @@ final class KifuEngineSyncCoordinator {
     Objects.requireNonNull(request, "request");
     long requestGeneration = generation.incrementAndGet();
     currentRequest = request;
-    executor.execute(() -> run(requestGeneration, request, 0, 0));
+    executor.execute(() -> run(requestGeneration, request, 0, Refusals.NONE));
   }
 
   synchronized void onLocalPrimaryRestart(
@@ -88,25 +107,27 @@ final class KifuEngineSyncCoordinator {
     currentRequest = null;
   }
 
-  void close() {
+  synchronized void close() {
     cancel();
     executor.shutdownNow();
   }
 
-  private void run(long requestGeneration, Request request, int retryCount, int refusals) {
+  private void run(long requestGeneration, Request request, int retryCount, Refusals before) {
     if (!isCurrent(requestGeneration, request)) {
       return;
     }
     AttemptResult result;
     RuntimeException terminalFailure = null;
-    int refusalsInARow = 0;
+    Refusals refusals = Refusals.NONE;
     try {
       try (var phase = new featurecat.lizzie.logging.SgfPhase("engine-sync-attempt")) {
         result = request.synchronize();
       }
     } catch (RuntimeException failure) {
-      if (ExactSnapshotEngineRestore.isRefusalOfTheEngine(failure)) refusalsInARow = refusals + 1;
-      if (refusalsInARow == MAX_REFUSALS
+      if (ExactSnapshotEngineRestore.isRefusalOfTheEngine(failure)) {
+        refusals = before.andOf(request.sentPosition());
+      }
+      if (refusals.areTooMany()
           || ExactSnapshotEngineRestore.isPermanentPositionRestoreFailure(failure)) {
         terminalFailure = failure;
         result = AttemptResult.PERMANENT_FAILURE;
@@ -127,17 +148,28 @@ final class KifuEngineSyncCoordinator {
     }
     if (result == AttemptResult.PERMANENT_FAILURE) {
       RuntimeException reportedFailure = terminalFailure;
+      Board.FrozenPrimaryPosition refused = refusals.areTooMany() ? refusals.position() : null;
       SwingUtilities.invokeLater(
           () -> {
-            if (isCurrent(requestGeneration, request)) request.onFailed(reportedFailure);
+            if (!isCurrent(requestGeneration, request)) return;
+            // The user has gone to another position meanwhile, which the engine may take.
+            if (refused != null && !refused.isShown()) {
+              retry(requestGeneration, request, 0, Refusals.NONE);
+            } else {
+              request.onFailed(reportedFailure);
+            }
           });
       return;
     }
-    long retryDelay = retryDelayMillis(retryCount);
-    int refusalsSoFar = refusalsInARow;
+    retry(requestGeneration, request, retryCount, refusals);
+  }
+
+  private synchronized void retry(
+      long requestGeneration, Request request, int retryCount, Refusals refusals) {
+    if (executor.isShutdown()) return;
     executor.schedule(
-        () -> run(requestGeneration, request, retryCount + 1, refusalsSoFar),
-        retryDelay,
+        () -> run(requestGeneration, request, retryCount + 1, refusals),
+        retryDelayMillis(retryCount),
         TimeUnit.MILLISECONDS);
   }
 

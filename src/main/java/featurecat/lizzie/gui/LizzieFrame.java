@@ -6126,6 +6126,7 @@ public class LizzieFrame extends JFrame {
               private final Object mirrorIncarnation =
                   mirror == null ? null : mirror.engineIncarnationToken();
               private Board.FrozenPrimaryPosition synchronizedPosition;
+              private Board.FrozenPrimaryPosition sentPosition;
               private final long rulesCapabilityDeadlineNanos =
                   System.nanoTime()
                       + TimeUnit.MILLISECONDS.toNanos(KIFU_RULES_CAPABILITY_WAIT_MILLIS);
@@ -6231,11 +6232,17 @@ public class LizzieFrame extends JFrame {
                   return KifuEngineSyncCoordinator.AttemptResult.RETRY;
                 }
                 Board.FrozenPrimaryPosition position = frozen.get();
+                sentPosition = position;
                 if (position.execute(this::isCurrent) && position.matchesCurrentBoardAndPrimary()) {
                   synchronizedPosition = position;
                   return KifuEngineSyncCoordinator.AttemptResult.COMPLETE;
                 }
                 return KifuEngineSyncCoordinator.AttemptResult.RETRY;
+              }
+
+              @Override
+              public Board.FrozenPrimaryPosition sentPosition() {
+                return sentPosition;
               }
 
               @Override
@@ -6381,6 +6388,7 @@ public class LizzieFrame extends JFrame {
 
   /** Every game against the engine begins here. The moves that were made before are not its own. */
   void beginGame(boolean byAnalysis) {
+    Leelaz.forgetMoveOfEarlierGame();
     gameHasMoves = false;
     if (byAnalysis) isAnaPlayingAgainstLeelaz = true;
     else isPlayingAgainstLeelaz = true;
@@ -7029,6 +7037,7 @@ public class LizzieFrame extends JFrame {
               private final Object mirrorIncarnation =
                   mirror == null ? null : mirror.engineIncarnationToken();
               private Board.FrozenPrimaryPosition synchronizedPosition;
+              private Board.FrozenPrimaryPosition sentPosition;
 
               @Override
               public boolean isCurrent() {
@@ -7072,11 +7081,17 @@ public class LizzieFrame extends JFrame {
                   return KifuEngineSyncCoordinator.AttemptResult.RETRY;
                 }
                 Board.FrozenPrimaryPosition position = frozen.get();
+                sentPosition = position;
                 if (position.execute(this::isCurrent) && position.matchesCurrentBoardAndPrimary()) {
                   synchronizedPosition = position;
                   return KifuEngineSyncCoordinator.AttemptResult.COMPLETE;
                 }
                 return KifuEngineSyncCoordinator.AttemptResult.RETRY;
+              }
+
+              @Override
+              public Board.FrozenPrimaryPosition sentPosition() {
+                return sentPosition;
               }
 
               @Override

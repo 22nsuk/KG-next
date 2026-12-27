@@ -1303,10 +1303,16 @@ class EngineManagerLifecycleReservationTest {
       if (!refused) game.replies("A", "D4");
       awaitCondition(() -> !game.told("A", "play W pass").isEmpty(), () -> "not told, " + game, 15);
       game.awaitEverywhere("{C17=B}");
+      int asked = game.timesAsked("A");
       takeBack(1);
+      // It is the turn of the engine again, which has yet to choose a move here.
+      game.awaitAsked("A", asked + 1);
       game.awaitEverywhere("{C17=B}");
+      assertEquals("C17", Files.readString(GameGtpFixture.moves(game.directory, "A")));
       takeBack(1);
+      if (!refused) game.replies("A", "D4");
       game.awaitEverywhere("{}");
+      assertNotAskedAgain(game, "A", asked + 1);
     }
   }
 
@@ -3699,8 +3705,8 @@ class EngineManagerLifecycleReservationTest {
   }
 
   /**
-   * The engine has the record from before the user has chosen rules under which it cannot be sent. A
-   * process that is started again has no board at all, so it is not asked for a move there.
+   * The engine has the record from before the user has chosen rules under which it cannot be sent.
+   * A process that is started again has no board at all, so it is not asked for a move there.
    */
   @ParameterizedTest
   @CsvSource({
@@ -3744,6 +3750,7 @@ class EngineManagerLifecycleReservationTest {
             game::toString,
             15);
         awaitCondition(Lizzie.leelaz::isStarted, game::toString, 15);
+        awaitCondition(Lizzie.leelaz::isLifecycleFree, game::toString, 15);
       }
       assertEquals(!isTheSame, Lizzie.board.isEngineAlignmentPending(), game::toString);
       userPlaysNext(2, 5);
@@ -3787,7 +3794,7 @@ class EngineManagerLifecycleReservationTest {
                 x, y, Lizzie.board.getData().blackToPlay ? Stone.BLACK : Stone.WHITE));
   }
 
-  /** The engine has failed to take the board of a step, and takes none until it is started again. */
+  /** The engine has failed to take the board of a step. It takes none until it is started again. */
   @ParameterizedTest
   @CsvSource({"genmove, true", "analysis, true", "genmove, false", "analysis, false"})
   void aGameDoesNotBeginWithAnEngineThatIsOutOfUse(
@@ -3804,6 +3811,7 @@ class EngineManagerLifecycleReservationTest {
       SwingUtilities.invokeAndWait(() -> {});
       assertEquals(isOutOfUse, frame.restoreFailures > 0);
       assertEquals(isOutOfUse, !Lizzie.leelaz.isLoaded());
+      awaitQuiet(game, "A");
       int told = game.told("A", "").size();
       assertEquals(!isOutOfUse, goesOnWithTheGame(game, kind, true), "the game waits for ever");
       if (isOutOfUse) {
@@ -3847,10 +3855,57 @@ class EngineManagerLifecycleReservationTest {
         return;
       }
       awaitCondition(() -> !isAGamePlayed(), () -> "the game waits for ever, " + game, 15);
+      SwingUtilities.invokeAndWait(() -> {});
       assertEquals(1, frame.positionFailures, "the user is not told");
       Thread.sleep(3000L);
       assertEquals(loads + 5, game.told("A", "loadsgf").size(), "it is still asked");
       assertEquals(0, game.timesAsked("A"));
+    } finally {
+      LizzieFrame.toolbar = previousToolbar;
+    }
+  }
+
+  /** The refusals are counted for the position that was sent. The user may go to another one. */
+  @ParameterizedTest
+  @CsvSource({
+    "genmove, before the last refusal", "analysis, before the last refusal",
+    "genmove, during the last refusal", "analysis, during the last refusal"
+  })
+  void aGameGoesOnFromAnotherPositionThatTheEngineTakes(
+      String kind, String moved, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    BottomToolbar previousToolbar = LizzieFrame.toolbar;
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      if (kind.equals("analysis")) Files.createFile(GameGtpFixture.analysis(game.directory, "A"));
+      PairGameFrame frame = refusesTheRulesOfARecord(game);
+      int loads = game.told("A", "loadsgf").size();
+      refuseTheBoard(game, "A");
+      frame.acceptsRules = true;
+      // The engine is asked for a move once the user has made one, not after a step.
+      boolean isTheUserNextThere = kind.equals("genmove");
+      assertTrue(goesOnWithTheGame(game, kind, isTheUserNextThere));
+      awaitUnlessAsked(game, () -> game.told("A", "loadsgf").size() == loads + 4);
+      boolean isDuring = moved.startsWith("during");
+      SwingUtilities.invokeAndWait(
+          () -> {
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+            while (isDuring
+                && game.told("A", "loadsgf").size() < loads + 5
+                && System.nanoTime() < until) {
+              Thread.onSpinWait();
+            }
+            Lizzie.board.previousMove(true);
+          });
+      awaitUnlessAsked(game, () -> game.told("A", "loadsgf").size() >= loads + 5);
+      Thread.sleep(200L);
+      Files.delete(GameGtpFixture.commands(game.directory, "A"));
+      SwingUtilities.invokeAndWait(() -> {});
+      assertTrue(isAGamePlayed(), "the game has ended");
+      if (isTheUserNextThere) {
+        awaitCondition(() -> !Lizzie.board.isEngineAlignmentPending(), game::toString, 15);
+        userPlaysNext(2, 2);
+      }
+      theEngineGoesOn(game, kind, null);
+      assertEquals(0, frame.positionFailures);
     } finally {
       LizzieFrame.toolbar = previousToolbar;
     }
@@ -3879,7 +3934,15 @@ class EngineManagerLifecycleReservationTest {
             else if (goesOn) Lizzie.leelaz.togglePonder();
           });
       assertEquals(goesOn, Lizzie.leelaz.isPondering());
-      choosesThePreset(RulePreset.JAPANESE);
+      // While the command for the analysis goes out, the user is told that the engine is in use.
+      AtomicBoolean isTaken = new AtomicBoolean();
+      for (int i = 0; i < 50 && !isTaken.get(); i++) {
+        SwingUtilities.invokeAndWait(
+            () ->
+                isTaken.set(
+                    ManualRulesSelection.apply(Lizzie.leelaz, RulePreset.JAPANESE) != null));
+      }
+      assertTrue(isTaken.get(), game::toString);
       awaitCondition(() -> !game.told("A", "kata-set-rules").isEmpty(), game::toString, 15);
       awaitTheBoardEverywhere(game, false);
       if (goesOn) {
@@ -4001,6 +4064,260 @@ class EngineManagerLifecycleReservationTest {
       game.awaitAsked("A", 2);
       theEnginesAnswer(game, "none", 2);
     }
+  }
+
+  /** It gets its unused move back while the user is away, so the way back has it asked again. */
+  @ParameterizedTest
+  @CsvSource({
+    "a step, false, none", "a step, true, none", "a step, true, B", "a number, true, none",
+    "the tree, true, none", "a variation, true, none", "to and fro, false, none",
+    "to and fro, true, none", "to and fro, true, B", "to and fro at once, true, none"
+  })
+  void anEngineIsAskedOnceWhenTheUserComesBackAfterItsReply(
+      String way, boolean clock, String beside, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", beside.equals("none") ? null : beside)) {
+      theEngineThinks(game, clock, beside);
+      String asked = PairGame.shown();
+      BoardHistoryNode node = Lizzie.board.getHistory().getCurrentHistoryNode();
+      theReplyComesWhileTheUserIsAway(game, beside);
+      switch (way) {
+        case "a step" -> SwingUtilities.invokeAndWait(() -> Lizzie.board.nextMove(true));
+        case "a number" -> SwingUtilities.invokeAndWait(() -> Lizzie.board.goToMoveNumber(3));
+        case "the tree" ->
+            SwingUtilities.invokeAndWait(
+                () -> {
+                  Lizzie.board.goToMoveNumber(0);
+                  Lizzie.board.moveToAnyPosition(node);
+                });
+        case "a variation" -> SwingUtilities.invokeAndWait(() -> Lizzie.board.nextVariation(0));
+        case "to and fro" -> {
+          for (int i = 0; i < 5; i++) {
+            SwingUtilities.invokeAndWait(() -> Lizzie.board.nextMove(true));
+            if (i < 4) SwingUtilities.invokeAndWait(() -> Lizzie.board.previousMove(true));
+          }
+        }
+        case "to and fro at once" ->
+            SwingUtilities.invokeAndWait(
+                () -> {
+                  for (int i = 0; i < 5; i++) {
+                    Lizzie.board.nextMove(true);
+                    if (i < 4) Lizzie.board.previousMove(true);
+                  }
+                });
+        default -> throw new IllegalArgumentException(way);
+      }
+      assertEquals(asked, PairGame.shown());
+      game.awaitAsked("A", 2);
+      // The first of the steps to and fro has asked already, for a board that was left again.
+      if (way.equals("to and fro")) {
+        theEnginesReply(game, beside, "R4", 2);
+        game.awaitAsked("A", 3);
+      }
+      assertEquals(asked, game.known("A"));
+      int times = game.timesAsked("A");
+      theEnginesReply(game, beside, "Q10", times);
+      awaitCondition(() -> PairGame.shown().contains("Q10=W"), game::toString, 15);
+      game.awaitEverywhere(PairGame.shown());
+      assertNotAskedAgain(game, "A", times);
+
+      // The move is there now, so the engine does not choose again.
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.previousMove(true));
+      assertEquals(asked, PairGame.shown());
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.previousMove(true));
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.nextMove(true));
+      assertEquals(asked, PairGame.shown());
+      assertNotAskedAgain(game, "A", times);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {"moves elsewhere", "pauses", "stops", "takes the turn", "opens another record"})
+  void anEngineIsNotAskedForAMoveThatNobodyWaitsForWhenTheUserComesBack(
+      String user, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      theEngineThinks(game, true, "none");
+      BoardHistoryNode node = Lizzie.board.getHistory().getCurrentHistoryNode();
+      if (user.equals("takes the turn")) {
+        SwingUtilities.invokeAndWait(() -> Lizzie.board.changeNextTurnForTheUser());
+      }
+      theReplyComesWhileTheUserIsAway(game, "none");
+      int asked = 1;
+      switch (user) {
+        case "moves elsewhere" -> {
+          game.userPlays(2, 5);
+          game.awaitAsked("A", 2);
+          theEnginesAnswer(game, "none", 2);
+          asked = 2;
+        }
+        case "pauses" -> game.presses("pauseGame");
+        case "stops" ->
+            SwingUtilities.invokeAndWait(() -> Lizzie.frame.stopAiPlayingAndPolicy());
+        case "opens another record" -> {
+          theUser(game, "opens a record");
+          awaitTheBoardEverywhere(game, false);
+          SwingUtilities.invokeAndWait(() -> Lizzie.board.previousMove(true));
+        }
+        default -> {}
+      }
+      SwingUtilities.invokeAndWait(
+          () -> {
+            if (user.equals("opens another record")) Lizzie.board.nextMove(true);
+            else Lizzie.board.moveToAnyPosition(node);
+          });
+      game.awaitEverywhere(PairGame.shown());
+      assertNotAskedAgain(game, "A", asked);
+      if (!user.equals("pauses")) return;
+      game.presses("pauseGame");
+      game.awaitAsked("A", 2);
+      theEnginesAnswer(game, "none", 2);
+    }
+  }
+
+  /** The engine still has its unused move then, or has lost the board altogether. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void anEngineIsNotAskedForAUserWhoComesBackBeforeItHasTheBoard(
+      boolean comes, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      theEngineThinks(game, true, "none");
+      String asked = PairGame.shown();
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.previousMove(true));
+      Path hold = GameGtpFixture.hold(game.directory, "A");
+      int cleared = game.told("A", "clear_board").size();
+      if (comes) Files.writeString(hold, "clear_board");
+      else refuseTheBoard(game, "A");
+      game.replies("A", "R4");
+      awaitCondition(
+          () -> game.told("A", "clear_board").size() > cleared, game::toString, 15);
+      for (int i = 0; i < 3; i++) {
+        SwingUtilities.invokeAndWait(() -> Lizzie.board.nextMove(true));
+        if (i < 2) SwingUtilities.invokeAndWait(() -> Lizzie.board.previousMove(true));
+      }
+      Thread.sleep(500L);
+      assertEquals(1, game.timesAsked("A"), () -> "asked without the board, " + game);
+      if (!comes) return;
+      Files.delete(hold);
+      game.awaitAsked("A", 2);
+      assertEquals(asked, game.known("A"));
+      theEnginesAnswer(game, "none", 2);
+    }
+  }
+
+  /** The move is there, made by the user after the game has ended while the engine was thinking. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aGameDoesNotAskForTheMoveThatAnEarlierOneHasLeft(
+      boolean repliesBefore, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      theEngineThinks(game, true, "none");
+      BoardHistoryNode node = Lizzie.board.getHistory().getCurrentHistoryNode();
+      SwingUtilities.invokeAndWait(() -> Lizzie.frame.stopAiPlayingAndPolicy());
+      if (repliesBefore) {
+        game.replies("A", "R4");
+        game.awaitEverywhere(PairGame.shown());
+      }
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.place(15, 15, Stone.WHITE));
+      goesOnWithTheGame(game, "genmove", false);
+      if (!repliesBefore) game.replies("A", "R4");
+      game.awaitEverywhere(PairGame.shown());
+      takeBack(2);
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.nextMove(true));
+      assertSame(node, Lizzie.board.getHistory().getCurrentHistoryNode());
+      game.awaitEverywhere(PairGame.shown());
+      assertNotAskedAgain(game, "A", 1);
+      assertEquals(1, node.numberOfChildren());
+
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.nextMove(true));
+      game.userPlays(2, 5);
+      game.awaitAsked("A", 2);
+      theEnginesAnswer(game, "none", 2);
+    }
+  }
+
+  /** It still thinks about the same position, and a second request would have it play twice. */
+  @Test
+  void anEngineThinksOnWhenTheGameEndsAndGoesOnFromTheSamePosition(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      theEngineThinks(game, true, "none");
+      SwingUtilities.invokeAndWait(() -> Lizzie.frame.stopAiPlayingAndPolicy());
+      goesOnWithTheGame(game, "genmove", true);
+      SwingUtilities.invokeAndWait(() -> {});
+      theEnginesAnswer(game, "none", 1);
+    }
+  }
+
+  /** The engine is asked again for the same move, which costs its share of the clock once. */
+  @ParameterizedTest
+  @CsvSource({
+    "steps, time_settings 0 30 5, W 30 4, W 30 3",
+    "steps, kata-time_settings fischer 60 5, W 65.00 0, W 70.00 0",
+    "moves again, time_settings 0 30 5, W 30 4, W 30 3",
+    "moves again, kata-time_settings fischer 60 5, W 65.00 0, W 70.00 0"
+  })
+  void anEngineGetsTheSameTimeWhenTheUserComesBack(
+      String way, String clock, String first, String second,
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      featurecat.lizzie.rules.EngineCountDown countDown =
+          new featurecat.lizzie.rules.EngineCountDown();
+      assertTrue(countDown.setEngineCountDown(clock, Lizzie.leelaz));
+      countDown.initialize(false);
+      game.pair.manager.playingAgainstHumanEngineCountDown = countDown;
+      game.userPlays(2, 2);
+      List<String> times = new ArrayList<>(List.of("time_left " + first));
+      for (int asked = 1; asked < 4; asked++) {
+        game.awaitAsked("A", asked);
+        for (int tick = 0; tick < 300; tick++) countDown.countDownCentiseconds();
+        takeBack(1);
+        game.replies("A", "R4");
+        game.awaitEverywhere("{}");
+        if (way.equals("steps")) SwingUtilities.invokeAndWait(() -> Lizzie.board.nextMove(true));
+        else game.userPlays(2, 2);
+        times.add("time_left " + first);
+      }
+      game.awaitAsked("A", 4);
+      assertEquals(times, game.told("A", "time_left"));
+      game.replies("A", "Q16");
+      game.awaitEverywhere("{C17=B, Q16=W}");
+      game.userPlays(3, 3);
+      game.awaitAsked("A", 5);
+      times.add("time_left " + second);
+      assertEquals(times, game.told("A", "time_left"));
+      game.replies("A", "R4");
+      game.awaitEverywhere("{C17=B, D16=B, Q16=W, R4=W}");
+    }
+  }
+
+  /** The engine is asked for the move after C17. */
+  private static void theEngineThinks(PairGame game, boolean clock, String beside)
+      throws Exception {
+    readyForARecord(game);
+    Lizzie.config.genmoveGameNoTime = !clock;
+    theUser(game, "opens a record");
+    awaitTheBoardEverywhere(game, !beside.equals("none"));
+    goesOnWithTheGame(game, "genmove", false);
+    game.userPlays(2, 2);
+    game.awaitAsked("A", 1);
+  }
+
+  private static void theReplyComesWhileTheUserIsAway(PairGame game, String beside)
+      throws Exception {
+    SwingUtilities.invokeAndWait(() -> Lizzie.board.previousMove(true));
+    theEnginesReply(game, beside, "R4", 1);
+    game.awaitEverywhere(PairGame.shown());
+    assertNotAskedAgain(game, "A", 1);
+  }
+
+  private static void theEnginesReply(PairGame game, String beside, String move, int times)
+      throws Exception {
+    if (!beside.equals("none")) {
+      game.awaitAsked(beside, times);
+      game.replies(beside, move);
+    }
+    game.replies("A", move);
   }
 
   /** To choose them has taken back the question, which comes again when the game goes on. */

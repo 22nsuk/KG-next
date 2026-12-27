@@ -22877,6 +22877,11 @@ public class Leelaz {
     AwaitedEngineMove.askAgainIfUnanswered();
   }
 
+  /** A game begins, which does not wait for the move that an earlier one has left elsewhere. */
+  public static void forgetMoveOfEarlierGame() {
+    AwaitedEngineMove.forgetUnlessShown();
+  }
+
   /** Whether the game stands still until the engine in front has chosen a move. */
   public static boolean isGameWaitingForEngine() {
     return Lizzie.frame.isGameByAnalysis()
