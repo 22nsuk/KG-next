@@ -3039,6 +3039,14 @@ public class Board {
     return false;
   }
 
+  /**
+   * For an action of the user after which the game goes on. An engine that lacks the record, such as
+   * one whose rules the user has refused, would choose a move for another board.
+   */
+  public void askForTheAwaitedMove() {
+    if (!isEngineAlignmentPending()) Leelaz.askForAwaitedMove();
+  }
+
   private void sendReadBoardPlaceIfAllowed(
       int x, int y, Stone color, boolean forSync, boolean shouldLogLocalMovePlace) {
     ReadBoard readBoard = Lizzie.frame != null ? Lizzie.frame.readBoard : null;

@@ -9297,7 +9297,7 @@ public class Menu extends JMenuBar {
       }
       if (Lizzie.frame.isPlayingAgainstLeelaz) {
         Lizzie.leelaz.isGamePaused = !Lizzie.leelaz.isGamePaused;
-        if (!Lizzie.leelaz.isGamePaused) Leelaz.askForAwaitedMove();
+        if (!Lizzie.leelaz.isGamePaused) Lizzie.board.askForTheAwaitedMove();
       }
       if (Lizzie.leelaz.isGamePaused)
         doubleMenuPauseGame.setText(resourceBundle.getString("Menu.continueGameBtn"));

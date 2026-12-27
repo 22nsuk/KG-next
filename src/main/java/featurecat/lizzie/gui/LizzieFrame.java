@@ -19805,6 +19805,8 @@ public class LizzieFrame extends JFrame {
     } finally {
       if (reservation != null) {
         reservation.close();
+        // The engine may have got the board of a game in the meantime, as nothing was started.
+        if (!isContributing && Lizzie.board != null) Lizzie.board.askForTheAwaitedMove();
       }
     }
   }
