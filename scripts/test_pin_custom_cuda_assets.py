@@ -20,7 +20,7 @@ import test_stage_katago_source_release
 
 
 COMMIT = "a" * 40
-# A fork release can report a newer KataGo than the catalog-wide version (kg-next-a51f2e034a27: 1.19.0).
+# A fork release can report a newer KataGo than the catalog-wide version (kg-next-c30ddaf3d426: 1.19.0).
 VERSION_LINE = "KataGo v1.19.0"
 
 

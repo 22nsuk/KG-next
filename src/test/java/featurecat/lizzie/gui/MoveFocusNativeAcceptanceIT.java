@@ -27,7 +27,7 @@ import org.junit.jupiter.api.Test;
 
 /** Explicit, isolated native-window acceptance; ordinary unit runs never download an engine. */
 public class MoveFocusNativeAcceptanceIT {
-  private static final String SOURCE = "a51f2e034a2735d7310fd7aafe38f15b0c29fa8d";
+  private static final String SOURCE = "c30ddaf3d426056ebe10f26708a615c96ed75ba4";
 
   @Test
   void realPinnedEngineUpdatesFocusAndSgfInTheProductionWindow() throws Exception {

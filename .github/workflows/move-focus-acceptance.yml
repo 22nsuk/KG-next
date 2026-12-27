@@ -16,7 +16,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 25
     env:
-      KATAGO_PARAMETER_COMMIT: a51f2e034a2735d7310fd7aafe38f15b0c29fa8d
+      KATAGO_PARAMETER_COMMIT: c30ddaf3d426056ebe10f26708a615c96ed75ba4
       KATAGO_PARAMETER_REPOSITORY: https://github.com/22nsuk/KataGo
     steps:
       - uses: actions/checkout@v5

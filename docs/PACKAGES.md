@@ -136,7 +136,7 @@ ROCm 实验包内部路径较长：请先把 zip 移到 `C:\KG` 这类短目录�
 
 当前整合包默认使用：
 
-- KataGo 版本输出：Windows NVIDIA 的 2 个为 `v1.19.0`，其余为 `v1.18.2`。全部 15 个平台/后端都是项目自编译产物，不是官方发布二进制：其中 13 个使用官方已合并提交 `47aadc08518b3e121f22539796c911002f699584`，Windows NVIDIA 的 2 个（CUDA 12.8、CUDA 13.2）使用 `22nsuk/KataGo` 的提交 `a51f2e034a2735d7310fd7aafe38f15b0c29fa8d`；Linux NVIDIA 为兼容系统运行时继续使用 CUDA `12.1`
+- KataGo 版本输出：Windows NVIDIA 的 2 个为 `v1.19.0`，其余为 `v1.18.2`。全部 15 个平台/后端都是项目自编译产物，不是官方发布二进制：其中 13 个使用官方已合并提交 `47aadc08518b3e121f22539796c911002f699584`，Windows NVIDIA 的 2 个（CUDA 12.8、CUDA 13.2）使用 `22nsuk/KataGo` 的提交 `c30ddaf3d426056ebe10f26708a615c96ed75ba4`；Linux NVIDIA 为兼容系统运行时继续使用 CUDA `12.1`
 - 引擎下载、完整包和按需修复使用同一批固定 SHA-256 的产物。构建失败不得回退旧引擎；来源、编译器、依赖及真实硬件验收范围见归档内 `source-release.json` 和 [自编译说明](KATAGO_SOURCE_BUILD.md)
 - 默认权重：官方旗舰 B11 Transformer `kata1-tf3-b11c768-s12652M-d6659M.bin.gz`，界面显示为“Transformer B11 · 2026-12-03”
 - 默认权重大小：`262,042,114` 字节（约 250 MiB），SHA-256：`cd572caa3b23b68dc3c13ca516642855e600e8c43679b30c3a791db6e31be6a5`

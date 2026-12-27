@@ -10,8 +10,8 @@ import unittest
 from validate_kg_metadata import CATALOG, DOCUMENTS, PROOF, documented_values, validate
 
 ROOT = Path(__file__).resolve().parents[1]
-FORK_COMMIT = 'a51f2e034a2735d7310fd7aafe38f15b0c29fa8d'
-# kg-next-a51f2e034a27 is upstream v1.19.0 plus fork changes; the other 13 engines stay on v1.18.2.
+FORK_COMMIT = 'c30ddaf3d426056ebe10f26708a615c96ed75ba4'
+# kg-next-c30ddaf3d426 is upstream v1.19.0 plus fork changes; the other 13 engines stay on v1.18.2.
 FORK_VERSION = '1.19.0'
 # Documents that say which commit each engine is built from (the README links the catalog instead).
 SOURCE_DOCUMENTS = tuple(name for name in DOCUMENTS if name != 'README.md')

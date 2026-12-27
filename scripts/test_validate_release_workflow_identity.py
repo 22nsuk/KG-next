@@ -334,7 +334,7 @@ class ReleaseWorkflowIdentityWiringTest(unittest.TestCase):
         )
 
     def test_windows_static_version_audit_expects_each_binary_s_own_catalog_asset(self) -> None:
-        # The fork CUDA engines report their own release's version (1.19.0 for kg-next-a51f2e034a27)
+        # The fork CUDA engines report their own release's version (1.19.0 for kg-next-c30ddaf3d426)
         # while TensorRT stays on the catalog-wide one, so one shared expected version would fail.
         workflow = self.workflow("build-windows-release.yml")
         static_start = workflow.index("driver_gated_static_engines=(")
