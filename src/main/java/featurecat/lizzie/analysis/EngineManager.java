@@ -12863,8 +12863,10 @@ public class EngineManager {
         target,
         onSuccess,
         (failedEngine, detail) -> {
-          if (failedEngine == null && isRestartedAndConfirmed(lifecycleRestore, target)) {
-            // The user turned the other one off, or does not want to wait for it.
+          boolean goesOnAlone =
+              failedEngine == null || (failedEngine != target && failedEngine.hasEndedWithin(0L));
+          if (goesOnAlone && isRestartedAndConfirmed(lifecycleRestore, target)) {
+            // The other one has ended, was turned off, or the user does not want to wait for it.
             onSuccess.run();
             return;
           }
@@ -13594,8 +13596,7 @@ public class EngineManager {
                 false,
                 resumePonder,
                 retainedLifecycleOwner);
-    lifecycleSynchronization.canLeaveMirrorOut =
-        explicitRestart && lifecycleSynchronization.mirrorEngine != null;
+    lifecycleSynchronization.goesOnWithoutEndedMirror = explicitRestart;
     PreparedLifecycleRestore lifecycleRestore = lifecycleSynchronization.pendingRoute;
     return new PreparedEngineSwitch(
         targetEngine,
@@ -15387,9 +15388,6 @@ public class EngineManager {
     private List<Leelaz> switchCatalog;
     private InitialEngineStartupSynchronization initialStartupSynchronization;
 
-    /** The other engine did not take the board, so this leaves it out. Null if it gets it too. */
-    private final FailedMirror failedMirror;
-
     private PreparedLifecycleRestore(
         Leelaz previousEngine,
         Leelaz targetEngine,
@@ -15399,8 +15397,7 @@ public class EngineManager {
         Optional<ExactSnapshotEngineRestore.PreparedRestore> exactRestore,
         ArrayList<Movelist> rootMoves,
         Double rootKomi,
-        boolean resumePonder,
-        FailedMirror failedMirror) {
+        boolean resumePonder) {
       this.previousEngine = previousEngine;
       this.targetEngine = targetEngine;
       this.mirrorEngine = mirrorEngine;
@@ -15410,7 +15407,6 @@ public class EngineManager {
       this.rootMoves = Movelist.copyList(rootMoves);
       this.rootKomi = rootKomi;
       this.resumePonder = resumePonder;
-      this.failedMirror = failedMirror;
     }
 
     private static PreparedLifecycleRestore capture(
@@ -15429,7 +15425,6 @@ public class EngineManager {
           komi,
           rootMoves,
           resumePonder,
-          null,
           null);
     }
 
@@ -15441,8 +15436,7 @@ public class EngineManager {
         BoardHistoryNode historyTarget,
         Double komi,
         ArrayList<Movelist> rootMoves,
-        boolean resumePonder,
-        FailedMirror failedMirror) {
+        boolean resumePonder) {
       if (owner == null) {
         throw new IllegalArgumentException("owner");
       }
@@ -15454,8 +15448,7 @@ public class EngineManager {
           komi,
           rootMoves,
           resumePonder,
-          owner,
-          failedMirror);
+          owner);
     }
 
     private static PreparedLifecycleRestore capture(
@@ -15466,17 +15459,14 @@ public class EngineManager {
         Double komi,
         ArrayList<Movelist> rootMoves,
         boolean resumePonder,
-        Object retainedLifecycleOwner,
-        FailedMirror failedMirror) {
+        Object retainedLifecycleOwner) {
       if (targetEngine == null) {
         throw new IllegalArgumentException("targetEngine");
       }
       Object owner = retainedLifecycleOwner == null ? new Object() : retainedLifecycleOwner;
       Leelaz.ExactSnapshotRestoreAdmission admission =
           targetEngine.captureExactSnapshotRestoreAdmission(
-              Leelaz.ExactSnapshotRestoreOwner.LIFECYCLE,
-              owner,
-              failedMirror == null ? mirrorEngine : null);
+              Leelaz.ExactSnapshotRestoreOwner.LIFECYCLE, owner, mirrorEngine);
       Optional<ExactSnapshotEngineRestore.PreparedRestore> exactRestore = Optional.empty();
       if (historyTarget != null) {
         exactRestore = ExactSnapshotEngineRestore.prepare(admission, historyTarget);
@@ -15490,8 +15480,7 @@ public class EngineManager {
           exactRestore,
           rootMoves,
           komi,
-          resumePonder,
-          failedMirror);
+          resumePonder);
     }
 
     private Object owner() {
@@ -15502,22 +15491,21 @@ public class EngineManager {
       if (!rootReplayExecuted.compareAndSet(false, true)) {
         throw new IllegalStateException("Lifecycle root replay has already been executed");
       }
-      Leelaz mirror = failedMirror == null ? mirrorEngine : null;
       targetEngine.requireExactSnapshotRestoreAdmission(admission);
-      if (mirror != null) {
-        mirror.requireExactSnapshotRestoreAdmission(admission);
+      if (mirrorEngine != null) {
+        mirrorEngine.requireExactSnapshotRestoreAdmission(admission);
       }
       Runnable replay =
           () ->
               board.resendMoveToEngineFromRoot(
-                  targetEngine, mirror, loadEngine, isEngineGame, rootMoves, rootKomi);
+                  targetEngine, mirrorEngine, loadEngine, isEngineGame, rootMoves, rootKomi);
       targetEngine.withExactSnapshotRestoreAdmission(
           admission,
           () -> {
-            if (mirror == null) {
+            if (mirrorEngine == null) {
               replay.run();
             } else {
-              mirror.withExactSnapshotRestoreAdmission(admission, replay);
+              mirrorEngine.withExactSnapshotRestoreAdmission(admission, replay);
             }
           });
     }
@@ -15542,11 +15530,6 @@ public class EngineManager {
               return;
             }
             targetConfirmed = true;
-            if (failedMirror != null && failedMirror.isRunning(mirrorEngine)) {
-              // It would confirm whatever board it has.
-              onFailure.accept(mirrorEngine, failedMirror.detail);
-              return;
-            }
             confirmBoardSynchronizationOnce(
                 mirrorEngine,
                 onSuccess,
@@ -15577,17 +15560,18 @@ public class EngineManager {
     }
 
     private boolean hasAnotherProcess() {
+      Leelaz mirror = latest().mirrorEngine;
       return (awaitedTarget != null
               && targetEngine.captureEngineIncarnationFence() != awaitedTarget)
-          || (awaitedMirror != null
-              && mirrorEngine.captureEngineIncarnationFence() != awaitedMirror);
+          || (mirror != null
+              && awaitedMirror != null
+              && mirror.captureEngineIncarnationFence() != awaitedMirror);
     }
 
     private Leelaz engineInAutomaticRestart() {
       if (targetEngine.isBeingRestartedAutomatically()) return targetEngine;
-      return mirrorEngine != null && mirrorEngine.isBeingRestartedAutomatically()
-          ? mirrorEngine
-          : null;
+      Leelaz mirror = latest().mirrorEngine;
+      return mirror != null && mirror.isBeingRestartedAutomatically() ? mirror : null;
     }
 
     private static void confirmBoardSynchronizationOnce(
@@ -15669,22 +15653,6 @@ public class EngineManager {
           targetEngine.setResponseUpToDate();
         }).run();
       }
-    }
-  }
-
-  /** The process that did not take the board of a restart, and why. */
-  private static final class FailedMirror {
-    private final Object process;
-    private final String detail;
-
-    private FailedMirror(Object process, RuntimeException failure) {
-      this.process = process;
-      detail = Leelaz.safeFailureDetail(failure, "the board did not reach the engine");
-    }
-
-    /** One that has ended, or has been replaced since, answers for itself. */
-    private boolean isRunning(Leelaz engine) {
-      return engine.isCurrentLiveEngineIncarnation(process);
     }
   }
 
@@ -15910,10 +15878,17 @@ public class EngineManager {
   static final class InitialEngineStartupSynchronization implements AutoCloseable {
     private final Leelaz previousEngine;
     private final Leelaz targetEngine;
-    private final Leelaz mirrorEngine;
+    private volatile Leelaz mirrorEngine;
+
+    /** A restart of the user, which goes without the other engine if that one is off. */
+    private boolean goesOnWithoutEndedMirror;
+
+    /** The user was asked in this round, and is not asked again. */
+    private boolean wereRulesDeclined;
+
     private final Board board;
-    private final Leelaz rulesPrimaryEngine;
-    private final Leelaz rulesMirrorEngine;
+    private Leelaz rulesPrimaryEngine;
+    private Leelaz rulesMirrorEngine;
     private long rulesPrimaryGeneration;
     private final boolean resumePonder;
     private final Object lifecycleOwner;
@@ -15938,15 +15913,6 @@ public class EngineManager {
 
     /** A round, or a restore that an earlier start still owes, may have moved it from that frame. */
     private boolean mirrorMayDiffer;
-
-    /**
-     * The user restarts the target, which needs only itself: if the board does not reach the other
-     * engine, the target gets it alone, and that one fails when both have to confirm it.
-     */
-    private boolean canLeaveMirrorOut;
-
-    /** Set when the board did not reach the mirror, to which the rounds send nothing after that. */
-    private FailedMirror failedMirror;
 
     private boolean engineGameInitialization;
     private EngineGameOwnerTransaction engineGameTransaction;
@@ -15980,6 +15946,13 @@ public class EngineManager {
       this.previousEngine = previousEngine;
       this.targetEngine = targetEngine;
       this.mirrorEngine = mirrorEngine == targetEngine ? null : mirrorEngine;
+      chooseRulesEngines();
+      this.board = board;
+      this.resumePonder = resumePonder;
+      this.lifecycleOwner = retainedLifecycleOwner == null ? new Object() : retainedLifecycleOwner;
+    }
+
+    private void chooseRulesEngines() {
       boolean secondaryLifecycle =
           this.mirrorEngine != null
               && this.mirrorEngine == Lizzie.leelaz
@@ -15988,9 +15961,6 @@ public class EngineManager {
       this.rulesMirrorEngine = secondaryLifecycle ? this.targetEngine : this.mirrorEngine;
       this.rulesPrimaryGeneration =
           Lizzie.capturePrimaryEngineGeneration(this.rulesPrimaryEngine);
-      this.board = board;
-      this.resumePonder = resumePonder;
-      this.lifecycleOwner = retainedLifecycleOwner == null ? new Object() : retainedLifecycleOwner;
     }
 
     static InitialEngineStartupSynchronization capture(
@@ -16140,19 +16110,21 @@ public class EngineManager {
         if (beforeRestore != null) {
           beforeRestore.run();
         }
-        boolean boardSent;
-        Object mirrorProcess =
-            canLeaveMirrorOut ? mirrorEngine.captureEngineIncarnationFence() : null;
-        try {
-          boardSent = engineGameInitialization || synchronizeCapturedSessionRules();
-          if (boardSent) {
-            executePendingRoute(engineGameInitialization);
+        boolean boardSent = false;
+        wereRulesDeclined = false;
+        if (!leaveOutEndedMirror(0L)) {
+          try {
+            boardSent = engineGameInitialization || synchronizeCapturedSessionRules();
+            if (boardSent) {
+              executePendingRoute(engineGameInitialization);
+            }
+          } catch (RuntimeException failure) {
+            // A failed write can be the first sign that its process ends.
+            if (wereRulesDeclined || !leaveOutEndedMirror(200L)) {
+              throw failure;
+            }
+            boardSent = false;
           }
-        } catch (RuntimeException failure) {
-          if (!leavesMirrorOutAfter(failure, mirrorProcess)) {
-            throw failure;
-          }
-          boardSent = false;
         }
         if (beforeReservationRelease != null) {
           beforeReservationRelease.run();
@@ -16178,23 +16150,19 @@ public class EngineManager {
     }
 
     /**
-     * Everything that a round sends goes through here if it fails, whichever command it was. Unless
-     * the target itself has failed, the next round tells whether it can take the board alone.
+     * An engine that ends meanwhile is as good as one that was off before the restart: from here on
+     * there is only the target. True if the board has to be captured anew for that.
      */
-    private boolean leavesMirrorOutAfter(RuntimeException failure, Object mirrorProcess) {
-      if (!canLeaveMirrorOut
-          || failedMirror != null
-          || pendingRoute.admission.hasAuthorityFailed()) {
+    private boolean leaveOutEndedMirror(long millisToEnd) {
+      Leelaz mirror = mirrorEngine;
+      if (!goesOnWithoutEndedMirror || mirror == null || !mirror.hasEndedWithin(millisToEnd)) {
         return false;
       }
-      failedMirror = new FailedMirror(mirrorProcess, failure);
-      failure.printStackTrace();
+      mirrorEngine = null;
+      chooseRulesEngines();
+      mirror.endInitialEngineSyncAdmission(admission);
+      mirror.detachInitialEngineSyncAdmission(admission);
       return true;
-    }
-
-    /** The other engine, if these rounds still send it anything. */
-    private Leelaz mirrorInRound() {
-      return failedMirror == null ? mirrorEngine : null;
     }
 
     private synchronized void bindEngineGameTransaction(EngineGameOwnerTransaction transaction) {
@@ -16233,7 +16201,6 @@ public class EngineManager {
     }
 
     private boolean synchronizeCapturedSessionRules() {
-      Leelaz mirror = mirrorInRound();
       if (rulesPrimaryGeneration < 0L) {
         rulesPrimaryGeneration = Lizzie.capturePrimaryEngineGeneration(rulesPrimaryEngine);
       }
@@ -16246,7 +16213,7 @@ public class EngineManager {
       }
       if (target.kind() == BoardHistoryList.SessionRulesKind.VALID
           && (!awaitCapturedRulesCapability(targetEngine)
-              || (mirror != null && !awaitCapturedRulesCapability(mirror)))) {
+              || (mirrorEngine != null && !awaitCapturedRulesCapability(mirrorEngine)))) {
         return false;
       }
       PreparedLifecycleRestore route = pendingRoute;
@@ -16256,35 +16223,21 @@ public class EngineManager {
         if (!capturedRulesFrameIsCurrent()) {
           return false;
         }
-        if (Lizzie.frame != null
-            && Lizzie.frame.requestLifecycleRulesOverride(
-                target,
-                rulesPrimaryEngine,
-                rulesPrimaryGeneration,
-                rulesMirrorEngine,
-                targetResult)) {
+        if (acceptsCurrentRules(target, targetResult)) {
           return true;
         }
         return retireStaleRulesRoundOrThrow(
             "Engine lifecycle rules synchronization failed: " + targetResult.failure());
       }
-      if (mirror != null) {
+      if (mirrorEngine != null) {
         SessionRulesSynchronizer.Result mirrorResult =
-            SessionRulesSynchronizer.synchronize(target, mirror, route.admission);
+            SessionRulesSynchronizer.synchronize(target, mirrorEngine, route.admission);
         if (!mirrorResult.satisfied()) {
           if (!capturedRulesFrameIsCurrent()) {
             return false;
           }
-          // One that has ended is not worth a question.
-          boolean asks = !canLeaveMirrorOut || !mirror.hasEnded();
-          if (asks
-              && Lizzie.frame != null
-              && Lizzie.frame.requestLifecycleRulesOverride(
-                  target,
-                  rulesPrimaryEngine,
-                  rulesPrimaryGeneration,
-                  rulesMirrorEngine,
-                  mirrorResult)) {
+          boolean hasEnded = goesOnWithoutEndedMirror && mirrorEngine.hasEndedWithin(200L);
+          if (!hasEnded && acceptsCurrentRules(target, mirrorResult)) {
             return true;
           }
           return retireStaleRulesRoundOrThrow(
@@ -16292,6 +16245,16 @@ public class EngineManager {
         }
       }
       return true;
+    }
+
+    private boolean acceptsCurrentRules(
+        BoardHistoryList.SessionRulesTarget target, SessionRulesSynchronizer.Result result) {
+      if (Lizzie.frame == null) return false;
+      boolean accepts =
+          Lizzie.frame.requestLifecycleRulesOverride(
+              target, rulesPrimaryEngine, rulesPrimaryGeneration, rulesMirrorEngine, result);
+      wereRulesDeclined = !accepts;
+      return accepts;
     }
 
     private boolean awaitCapturedRulesCapability(Leelaz engine) {
@@ -16346,7 +16309,7 @@ public class EngineManager {
 
     private void reconcileCapturedBoardSize() {
       reconcileCapturedBoardSize(targetEngine);
-      if (mirrorInRound() != null) {
+      if (mirrorEngine != null) {
         reconcileCapturedBoardSize(mirrorEngine);
       }
     }
@@ -16385,8 +16348,7 @@ public class EngineManager {
           historyTarget,
           currentGameKomi,
           Movelist.copyList(board.getMoveList()),
-          resumePonder,
-          failedMirror);
+          resumePonder);
     }
 
     private void beginSynchronizationBarriers() {
