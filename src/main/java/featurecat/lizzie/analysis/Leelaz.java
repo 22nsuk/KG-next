@@ -3304,7 +3304,7 @@ public class Leelaz {
         || "rectangular_boardsize".equals(commandName)) {
       return false;
     }
-    synchronized (engineArbitrationLock()) {
+    return withArbitrationForRestoreCheck(() -> {
       // The claim is for the board, which waits for the last command of the start.
       if (Boolean.TRUE.equals(ordinaryEngineGameBootstrapCommands.get())
           && readerStreamBinding != null
@@ -3326,7 +3326,7 @@ public class Leelaz {
       return claim != null
           && claim != lifecycleCompletionCommandContext.get()
           && !isExactSnapshotRestoreAdmissionContextActive();
-    }
+    });
   }
 
   private boolean hasLifecycleCompletionOwnedByOtherLocked(Object owner) {
@@ -4536,6 +4536,24 @@ public class Leelaz {
       synchronized (upper.engineArbitrationLock()) {
         return action.get();
       }
+    }
+  }
+
+  /**
+   * Takes the arbitration lock of this engine for an action that may check the restore which this
+   * thread sends. The check also takes the lock of the engine that leads the restore, so both are
+   * taken here first, in endpoint order.
+   */
+  private <T> T withArbitrationForRestoreCheck(Supplier<T> action) {
+    ExactSnapshotRestoreAdmission admission = exactSnapshotRestoreAdmissionContext.get();
+    if (admission != null
+        && admission.authority != null
+        && admission.authority != this
+        && admission.includes(this)) {
+      return withOrderedEngineArbitrationLocks(admission.authority, this, action);
+    }
+    synchronized (engineArbitrationLock()) {
+      return action.get();
     }
   }
 
@@ -9497,13 +9515,17 @@ public class Leelaz {
                     acceptedMoves, Lizzie.config.anaGameRandomWinrateDiff, true);
           else playMove = acceptedMoves.get(0);
 
-          int coords[] = Board.convertNameToCoordinates(playMove.coordinate);
-          Lizzie.board.place(coords[0], coords[1]);
-          if ((Lizzie.board.getData().blackToPlay
-                  && LizzieFrame.toolbar.chkAutoPlayBlack.isSelected())
-              || (!Lizzie.board.getData().blackToPlay
-                  && LizzieFrame.toolbar.chkAutoPlayWhite.isSelected())) {
+          if ("pass".equalsIgnoreCase(playMove.coordinate) && isItsTurnInAGameByAnalysis()) {
+            Lizzie.board.pass();
+          } else {
+            int coords[] = Board.convertNameToCoordinates(playMove.coordinate);
             Lizzie.board.place(coords[0], coords[1]);
+            if ((Lizzie.board.getData().blackToPlay
+                    && LizzieFrame.toolbar.chkAutoPlayBlack.isSelected())
+                || (!Lizzie.board.getData().blackToPlay
+                    && LizzieFrame.toolbar.chkAutoPlayWhite.isSelected())) {
+              Lizzie.board.place(coords[0], coords[1]);
+            }
           }
           if (Lizzie.frame.bothSync) {
             if (!Lizzie.config.readBoardPonder) nameCmd();
@@ -9514,6 +9536,17 @@ public class Leelaz {
         }
       }
     }
+  }
+
+  /**
+   * Whether the engine may pass. It never does so for the user, or a pass would answer a pass for
+   * ever. A board that is recognised on the screen has no way to be told of a pass.
+   */
+  private static boolean isItsTurnInAGameByAnalysis() {
+    return Lizzie.frame.isAnaPlayingAgainstLeelaz
+        && !Lizzie.frame.syncBoard
+        && !Lizzie.frame.bothSync
+        && Lizzie.frame.playerIsBlack != Lizzie.board.getHistory().isBlacksTurn();
   }
 
   private boolean notifyAnaResign(boolean isResgined, List<MoveData> acceptedMoves) {
@@ -10817,7 +10850,7 @@ public class Leelaz {
     Leelaz capturedMirror = mirroredEngine;
     java.util.function.LongSupplier admission = () -> {
       if (capturedMirror == null) {
-        synchronized (engineArbitrationLock()) {
+        return withArbitrationForRestoreCheck(() -> {
           synchronized (commandQueue()) {
             return admitStatefulOrdinaryCommandsLocked(
                     capturedCommands,
@@ -10834,7 +10867,7 @@ public class Leelaz {
                     pdaUpdate,
                     gamePdaUpdate);
           }
-        }
+        });
       } else {
         return withOrderedEngineArbitrationAndQueueLocks(
                 this,
@@ -13718,7 +13751,7 @@ public class Leelaz {
       EngineManager.EngineGameOwnerTransaction startupTransactionAtAdmission,
       OrdinaryEnqueueEffects effects,
       Double admittedPda) {
-    synchronized (engineArbitrationLock()) {
+    return withArbitrationForRestoreCheck(() -> {
       synchronized (commandQueue()) {
         if (!canAdmitOrdinaryCommandLocked(
             command,
@@ -13741,9 +13774,9 @@ public class Leelaz {
             bootstrapReceipt,
             effects);
         recordAdmittedPda(admittedPda, effects);
+        return true;
       }
-    }
-    return true;
+    });
   }
 
   private boolean withOrdinaryPdaAdmission(
@@ -22186,7 +22219,8 @@ public class Leelaz {
    * @param move coordinate of the coordinate
    */
   public void playMove(Stone color, String move) {
-    playMove(color, move, false, false);
+    // Whose turn is next decides in a game by analysis whether the engine goes on.
+    playMove(color, move, false, color.isWhite());
   }
 
   public void playMove(Stone color, String move, boolean addPlayer, boolean blackToPlay) {
@@ -26986,7 +27020,8 @@ public class Leelaz {
 
   /**
    * The best move and each other move within {@code diffWinrate} of it. With {@code limitVisits}
-   * the others also need {@code minVisitsPercent} of the most visits any move has.
+   * the others also need {@code minVisitsPercent} of the most visits any move has. A pass is only
+   * drawn as the best move.
    */
   static List<MoveData> randomMoveCandidates(
       List<MoveData> bestMoves, double diffWinrate, boolean limitVisits, double minVisitsPercent) {
@@ -27006,6 +27041,7 @@ public class Leelaz {
     candidates.add(bestMoves.get(0));
     for (MoveData move : bestMoves.subList(1, bestMoves.size())) {
       if (move.winrate >= minWinrate
+          && !"pass".equalsIgnoreCase(move.coordinate)
           && BigDecimal.valueOf(move.playouts).compareTo(minPlayouts) >= 0) {
         candidates.add(move);
       }
