@@ -17,6 +17,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
+import java.util.List;
 import java.util.Timer;
 import java.util.TimerTask;
 import java.util.concurrent.CountDownLatch;
@@ -115,9 +116,20 @@ class LeelazBoardSynchronizationConfirmationTest {
       }
       assertFalse(timeout.isAlive());
       assertNull(workerFailure.get());
-      assertEquals(1, failures.get());
       assertFalse((failMirror ? mirror : engine).isLoaded);
-      if (failMirror) assertTrue(engine.isLoaded, "confirmed authority remains usable");
+      if (failMirror) {
+        // The authority is asked once more, on its own, and that reply decides.
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (commandIds(output).size() < 2 && System.nanoTime() < deadline) Thread.sleep(1L);
+        assertEquals(2, commandIds(output).size());
+        assertEquals(0, successes.get());
+        engine.processCommandResponseLineForTest("=" + commandIds(output).get(1) + " KataGo");
+        assertEquals(1, successes.get());
+        assertEquals(0, failures.get());
+        assertTrue(engine.isLoaded);
+        return;
+      }
+      assertEquals(1, failures.get());
       engine.processCommandResponseLineForTest("=" + commandId(output) + " late");
       assertEquals(0, successes.get());
       assertEquals(1, failures.get());
@@ -175,6 +187,57 @@ class LeelazBoardSynchronizationConfirmationTest {
       assertTrue(pendingResponses(engine).isEmpty());
     }
   }
+
+  /** It keeps its time while it runs, whatever is known of it otherwise. */
+  @Test
+  void anEngineOutOfUseThatStillRunsMayReply() throws Exception {
+    try (TestEnvironment ignored = new TestEnvironment()) {
+      ReadinessControlledLeelaz engine = new ReadinessControlledLeelaz();
+      Lizzie.leelaz = engine;
+      ByteArrayOutputStream output = new ByteArrayOutputStream();
+      setOutput(engine, output);
+      AtomicInteger successes = new AtomicInteger();
+      AtomicInteger failures = new AtomicInteger();
+      engine.confirmBoardSynchronization(
+          successes::incrementAndGet, detail -> failures.incrementAndGet());
+      assertFalse(engine.isLoaded);
+      Thread.sleep(300L);
+      assertEquals(0, failures.get());
+      engine.processCommandResponseLineForTest("=" + commandId(output) + " KataGo");
+      assertEquals(1, successes.get());
+      assertEquals(0, failures.get());
+    }
+  }
+
+  /** Whoever has the engine then brings the board, but the time to confirm it still ends. */
+  @Test
+  void theWaitForAnEndedEngineThatSomebodyHasIsLimited() throws Exception {
+    try (TestEnvironment ignored = new TestEnvironment()) {
+      ReadinessControlledLeelaz engine = new ReadinessControlledLeelaz();
+      engine.limit = 1_500L;
+      Lizzie.leelaz = engine;
+      setOutput(engine, new ByteArrayOutputStream());
+      CountDownLatch failed = new CountDownLatch(1);
+      AtomicReference<String> detail = new AtomicReference<>();
+      engine.confirmBoardSynchronization(
+          () -> {},
+          message -> {
+            detail.set(message);
+            failed.countDown();
+          });
+      Field owner = Leelaz.class.getDeclaredField("exclusiveGtpLifecycleOwner");
+      owner.setAccessible(true);
+      owner.set(engine, new Object());
+      Field transition = Leelaz.class.getDeclaredField("exclusiveGtpLifecycleTransition");
+      transition.setAccessible(true);
+      transition.setBoolean(engine, true);
+      engine.requestCurrentReaderShutdownForTest();
+      assertFalse(failed.await(500L, TimeUnit.MILLISECONDS));
+      assertTrue(failed.await(10L, TimeUnit.SECONDS));
+      assertTrue(detail.get().contains("timeout"), detail.get());
+    }
+  }
+
   @Test
   void sendFailureRetiresPendingBoardSynchronizationResponseAndIgnoresLateReply()
       throws Exception {
@@ -237,8 +300,15 @@ class LeelazBoardSynchronizationConfirmationTest {
     field.set(engine, new BufferedOutputStream(output));
   }
   private static String commandId(ByteArrayOutputStream output) {
-    String command = output.toString(StandardCharsets.UTF_8).trim();
-    return command.substring(0, command.indexOf(' '));
+    return commandIds(output).get(0);
+  }
+
+  private static List<String> commandIds(ByteArrayOutputStream output) {
+    return output
+        .toString(StandardCharsets.UTF_8)
+        .lines()
+        .map(command -> command.substring(0, command.indexOf(' ')))
+        .toList();
   }
 
 
@@ -286,6 +356,7 @@ class LeelazBoardSynchronizationConfirmationTest {
 
   private static final class ReadinessControlledLeelaz extends Leelaz {
     private Runnable beforeReadiness;
+    private long limit = 30_000L;
 
     private ReadinessControlledLeelaz() throws IOException {
       super("");
@@ -293,7 +364,7 @@ class LeelazBoardSynchronizationConfirmationTest {
 
     @Override
     protected long readBoardGmaRestoreResponseTimeoutMillis() {
-      return 30_000L;
+      return limit;
     }
 
     @Override
