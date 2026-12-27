@@ -77,6 +77,7 @@ import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Queue;
+import java.util.stream.Stream;
 import javax.swing.SwingUtilities;
 import org.json.JSONObject;
 import org.junit.jupiter.api.AfterEach;
@@ -821,6 +822,12 @@ class EngineGameModuleContractTest {
     }
   }
 
+  private static void awaitUntil(java.util.function.BooleanSupplier condition) throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (!condition.getAsBoolean() && System.nanoTime() < deadline) Thread.sleep(5L);
+    assertTrue(condition.getAsBoolean());
+  }
+
   @Test
   void savedBatchKeepsParameterOwnershipUntilBothReadbacksFinish() throws Exception {
     EngineGameTransaction transaction = playWithRealSave(true, 1, false, false);
@@ -844,10 +851,16 @@ class EngineGameModuleContractTest {
               Lizzie.config.txtKataEnginePDA = "0.25";
               menu.setPdaAndWrn(0.25, 0.3);
               menu.refreshBreadthAdmission();
-              menu.txtGfPDA.addPropertyChangeListener(
-                  "enabled", event -> {
-                    if (Boolean.TRUE.equals(event.getNewValue())) editorsReleased.complete(null);
-                  });
+              // A refresh that began before the parameters were given back can end after that. It
+              // releases one editor only, and the refresh that is queued next releases the other.
+              java.beans.PropertyChangeListener whenBothAreReleased =
+                  event -> {
+                    if (menu.txtWRN.isEnabled() && menu.txtGfPDA.isEnabled()) {
+                      editorsReleased.complete(null);
+                    }
+                  };
+              menu.txtWRN.addPropertyChangeListener("enabled", whenBothAreReleased);
+              menu.txtGfPDA.addPropertyChangeListener("enabled", whenBothAreReleased);
             } catch (ReflectiveOperationException failure) {
               throw new AssertionError(failure);
             }
@@ -908,8 +921,8 @@ class EngineGameModuleContractTest {
             assertTrue(LizzieFrame.menu.txtGfPDA.isEnabled());
           });
       assertTrue(black.sendRawConsoleCommand("kata-set-param analysisWideRootNoise 0.9"));
-      parameters.blackTransport.awaitResponses();
-      assertEquals(0.9, parameters.blackValues.get("analysisWideRootNoise"));
+      // It is taken while the engine gets the board, and then waits its turn.
+      awaitUntil(() -> parameters.blackValues.get("analysisWideRootNoise") == 0.9);
     }
   }
 
@@ -933,14 +946,19 @@ class EngineGameModuleContractTest {
       assertTrue(Lizzie.engineGame.current().saveFailed());
       assertFalse(Lizzie.engineGame.successorPending());
       assertSame(transaction, Lizzie.engineGame.transaction());
-      int restoredCommands = parameters.commandCount();
+      long restoredValues = parameters.valuesSet();
+      // The engine in front may have missed moves in the meantime, so it gets the board once.
+      awaitUntil(() -> !Lizzie.board.isEngineAlignmentPending());
+      assertEquals(1, parameters.boardsSinceRestored(Lizzie.leelaz));
+      assertEquals(0, parameters.boardsSinceRestored(Lizzie.leelaz == black ? white : black));
       Files.delete(manager.outputDirectory);
       Files.createDirectory(manager.outputDirectory);
       assertTrue(retrySave());
       assertFalse(manager.hasPendingEngineGameSave());
       assertEquals(0, manager.successorStarts);
       assertInstanceOf(EngineGameSnapshot.Idle.class, Lizzie.engineGame.current());
-      assertEquals(restoredCommands, parameters.commandCount(), "saving again must not restore twice");
+      assertEquals(restoredValues, parameters.valuesSet(), "saving again must not restore twice");
+      assertEquals(1, parameters.boardsSinceRestored(Lizzie.leelaz));
       assertEquals(1, savedFiles(".sgf").size());
       assertCompletedSgf(savedFiles(".sgf").get(0));
     }
@@ -2895,6 +2913,23 @@ class EngineGameModuleContractTest {
       assertEquals(0.7, white.wrn);
       assertEquals(-0.75, white.pda);
       assertTrue(black.isLoaded() && white.isLoaded());
+    }
+
+    private long valuesSet() {
+      return Stream.concat(blackTransport.commands().stream(), whiteTransport.commands().stream())
+          .filter(command -> command.contains("kata-set-param"))
+          .count();
+    }
+
+    private long boardsSinceRestored(Leelaz engine) {
+      List<String> commands = (engine == black ? blackTransport : whiteTransport).commands();
+      int restored = 0;
+      for (int i = 0; i < commands.size(); i++) {
+        if (commands.get(i).startsWith("kata-set-params")) restored = i;
+      }
+      return commands.subList(restored, commands.size()).stream()
+          .filter(command -> command.equals("clear_board"))
+          .count();
     }
 
     private int commandCount() {

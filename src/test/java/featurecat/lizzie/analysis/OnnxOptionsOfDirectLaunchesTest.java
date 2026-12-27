@@ -1,0 +1,224 @@
+package featurecat.lizzie.analysis;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import featurecat.lizzie.Config;
+import featurecat.lizzie.ConfigTestHelper;
+import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.analysis.gtpconfig.GtpConfigurationProbe;
+import featurecat.lizzie.logging.LoggingChildProcess;
+import featurecat.lizzie.util.KataGoRuntimeHelper;
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+
+/**
+ * The two launches that do not take every change of a bundled launch still give an ONNX engine its
+ * provider. The engine is a script that records the arguments its process received.
+ */
+class OnnxOptionsOfDirectLaunchesTest {
+  private static final boolean WINDOWS = File.separatorChar == '\\';
+
+  /** A launch of KG-next that starts the process itself. */
+  enum Launch {
+    CATALOG_BENCHMARK("benchmark") {
+      @Override
+      void run(String command) throws Exception {
+        BenchmarkExecution.Snapshot result =
+            new Leelaz(command).startBenchmark(0, true).completion().get(20, TimeUnit.SECONDS);
+        assertEquals(BenchmarkExecution.State.SUCCEEDED, result.state(), result.toString());
+      }
+
+      @Override
+      Path directory() {
+        return Lizzie.config.getRuntimeWorkDirectory().toPath();
+      }
+    },
+    CONFIGURATION_PROBE("gtp") {
+      @Override
+      void run(String command) {
+        // The script records its arguments and ends without an answer.
+        assertThrows(IOException.class, () -> new GtpConfigurationProbe().inspect(command));
+      }
+
+      @Override
+      Path directory() {
+        return Path.of("");
+      }
+    };
+
+    final String subcommand;
+
+    Launch(String subcommand) {
+      this.subcommand = subcommand;
+    }
+
+    abstract void run(String command) throws Exception;
+
+    /** Where the engine of a command with only relative paths runs. */
+    abstract Path directory();
+  }
+
+  @TempDir Path root;
+  private Config previousConfig;
+  private Path config;
+
+  @BeforeEach
+  void openConfig() throws Exception {
+    previousConfig = Lizzie.config;
+    Lizzie.config = ConfigTestHelper.createForTests(Files.createDirectories(root.resolve("run")));
+    config = Files.writeString(root.resolve("gtp.cfg"), "# onnxProvider = cuda\nmaxVisits = 500\n");
+  }
+
+  @AfterEach
+  void restoreConfig() {
+    Lizzie.config = previousConfig;
+  }
+
+  @ParameterizedTest
+  @EnumSource(Launch.class)
+  void anOnnxEngineGetsItsProvider(Launch launch) throws Exception {
+    for (String backend : List.of("openvino", "openvino-npu", "directml")) {
+      String provider = backend.equals("directml") ? "directml" : "openvino";
+      String received = received(launch, backend, "-config " + quoted(config));
+      assertTrue(received.contains("onnxProvider=" + provider), received);
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(Launch.class)
+  void theProviderOfTheUserStays(Launch launch) throws Exception {
+    String override = "-config " + quoted(config) + " -override-config onnxProvider=cpu";
+    assertUnchanged(launch, "openvino", override);
+
+    Files.writeString(config, "onnxProvider = cpu\n");
+    assertUnchanged(launch, "openvino", "-config " + quoted(config));
+  }
+
+  @ParameterizedTest
+  @EnumSource(Launch.class)
+  void everyOtherEngineKeepsItsCommand(Launch launch) throws Exception {
+    for (String backend : new String[] {null, "opencl", "rocm-gfx120x"}) {
+      assertUnchanged(launch, backend, "-config " + quoted(config));
+    }
+  }
+
+  /** A CUDA engine starts on Windows only with its runtime files, so no process here. */
+  @Test
+  void aCudaEngineKeepsItsCommand() throws Exception {
+    Path engine = engine("nvidia");
+    List<String> command = List.of(engine.toString(), "benchmark", "-config", config.toString());
+    assertSame(
+        command, KataGoRuntimeHelper.withMissingOnnxOptions(command, engine, null, () -> false));
+  }
+
+  @ParameterizedTest
+  @EnumSource(Launch.class)
+  void aRelativeConfigIsReadWhereTheEngineOpensIt(Launch launch) throws Exception {
+    Path engine = engine("directml");
+    String name = "onnx-direct-launch-" + System.nanoTime() + ".cfg";
+    Path opened = launch.directory().resolve(name).toAbsolutePath();
+    try {
+      Files.writeString(opened, "maxVisits = 9\n");
+      assertTrue(received(launch, engine, "-config " + name).contains("onnxProvider=directml"));
+    } finally {
+      Files.deleteIfExists(opened);
+    }
+  }
+
+  /** The marker of a file that the system skips on the PATH says nothing about the engine. */
+  @ParameterizedTest
+  @EnumSource(Launch.class)
+  @EnabledOnOs({OS.LINUX, OS.MAC})
+  void aBareNameIgnoresAnEngineThatCannotRun(Launch launch) throws Exception {
+    runBareName(launch, false);
+  }
+
+  @ParameterizedTest
+  @EnumSource(Launch.class)
+  @EnabledOnOs({OS.LINUX, OS.MAC})
+  void aBareNameOfAnOnnxEngineGetsItsProvider(Launch launch) throws Exception {
+    runBareName(launch, true);
+  }
+
+  /** The PATH holds a DirectML engine, and after it a plain one unless the first can run. */
+  private void runBareName(Launch launch, boolean onnxEngineRuns) throws Exception {
+    Path onnx = engine("directml");
+    assertTrue(onnx.toFile().setExecutable(onnxEngineRuns));
+    Path started = onnxEngineRuns ? onnx : engine(null);
+    LoggingChildProcess.Result result =
+        LoggingChildProcess.runWithTimeout(
+            root,
+            60_000,
+            root,
+            env -> env.put("PATH", onnx.getParent() + ":" + started.getParent() + ":/usr/bin:/bin"),
+            BareNameProbe.class,
+            launch.name(),
+            config.toString());
+    assertEquals(0, result.exitCode(), result.output());
+    String expected = launch.subcommand + " -config " + config;
+    if (onnxEngineRuns) {
+      expected += " -override-config onnxProvider=directml";
+    }
+    assertEquals(expected, Files.readString(started.resolveSibling("arguments.txt")).trim());
+  }
+
+  /** Runs in its own process, because the PATH of this one cannot change. */
+  public static final class BareNameProbe {
+    public static void main(String[] args) throws Exception {
+      Lizzie.config = ConfigTestHelper.createForTests(Path.of(args[0]).resolve("run"));
+      Launch launch = Launch.valueOf(args[1]);
+      launch.run("katago " + launch.subcommand + " -config \"" + args[2] + "\"");
+      System.exit(0);
+    }
+  }
+
+  private void assertUnchanged(Launch launch, String backend, String arguments) throws Exception {
+    assertEquals(
+        (launch.subcommand + " " + arguments).replace("\"", ""),
+        received(launch, backend, arguments),
+        String.valueOf(backend));
+  }
+
+  private String received(Launch launch, String backend, String arguments) throws Exception {
+    return received(launch, engine(backend), arguments);
+  }
+
+  private static String received(Launch launch, Path engine, String arguments) throws Exception {
+    launch.run(quoted(engine) + " " + launch.subcommand + " " + arguments);
+    return Files.readString(engine.resolveSibling("arguments.txt")).trim().replace("\"", "");
+  }
+
+  private Path engine(String backend) throws Exception {
+    Path folder = Files.createDirectories(root.resolve("engines/katago/" + backend));
+    if (backend != null) {
+      Files.writeString(folder.resolve("lizzieyzy-next-engine-backend.txt"), backend + "\n");
+    }
+    Path engine =
+        Files.writeString(
+            folder.resolve(WINDOWS ? "katago.bat" : "katago"),
+            WINDOWS
+                ? "@echo %*>\"%~dp0arguments.txt\"\r\n"
+                : "#!/bin/sh\necho \"$*\" > \"$(dirname \"$0\")/arguments.txt\"\n");
+    assertTrue(engine.toFile().setExecutable(true));
+    return engine;
+  }
+
+  private static String quoted(Path path) {
+    return "\"" + path + "\"";
+  }
+}

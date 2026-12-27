@@ -31,15 +31,24 @@ WINDOWS_JAVA_REQUIRED_TESTS = (
      "windowsDpapiRoundTripsAcrossRealNativeCalls"),
 )
 
-# CI runs each of these groups as two jobs, one --part per job. The first part is a list (packages
-# for java, DESKTOP_RACE_METHODS for desktop) and "rest" is whatever that list leaves out, so a new
-# test class runs in exactly one part without being registered here.
-GROUP_PARTS = {"java": ("engine", "rest"), "desktop": ("races", "rest")}
+# CI runs each part of these groups as a job of its own. "rest" is whatever the lists of the other
+# parts leave out (packages and one class for java, DESKTOP_RACE_METHODS for desktop), so a new test
+# class runs in exactly one part without being registered here.
+GROUP_PARTS = {"java": ("engine", "lifecycle-1", "lifecycle-2", "rest"), "desktop": ("races", "rest")}
 JAVA_ENGINE_PACKAGES = ("featurecat.lizzie.analysis", "featurecat.lizzie.util")
+# One of the engine classes takes longer than all the others together, so two jobs share its methods.
+# The first runs those whose names end in one of these letters, about half of the time, and the
+# second whatever the first leaves out.
+JAVA_LIFECYCLE_CLASS = "featurecat.lizzie.analysis.EngineManagerLifecycleReservationTest"
+JAVA_LIFECYCLE_PARTS = ("lifecycle-1", "lifecycle-2")
+JAVA_LIFECYCLE_FIRST_ENDINGS = "abcde"
+# Naming any exclude drops Surefire's own default, which leaves nested classes out.
+SUREFIRE_DEFAULT_EXCLUDE = "**/*$*"
 # The class names Surefire and Failsafe run when a build names no includes.
 SUREFIRE_CLASS_NAMES = ("Test*", "*Test", "*Tests", "*TestCase")
 FAILSAFE_CLASS_NAMES = ("IT*", "*IT", "*ITCase")
 JUNIT_TEST_ANNOTATION = re.compile(r"^\s*@(?:Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate)\b", re.M)
+JAVA_METHOD_NAME = re.compile(r"^\s*[\w<>?,\[\] ]+ (\w+)\(", re.M)
 
 
 @dataclass(frozen=True)
@@ -60,22 +69,35 @@ def matches_class_name(classname: str, patterns: Sequence[str]) -> bool:
     return any(fnmatchcase(classname.rsplit(".", 1)[-1], pattern) for pattern in patterns)
 
 
-def java_part(classname: str) -> str:
-    """Name the one part of the java group that runs a test class. Failsafe runs only in "rest"."""
+def java_parts(classname: str) -> tuple[str, ...]:
+    """Name the part of the java group that runs a test class, or the two that share it."""
     if matches_class_name(classname, FAILSAFE_CLASS_NAMES):
-        return "rest"
+        return ("rest",)  # Failsafe runs nowhere else.
+    if classname == JAVA_LIFECYCLE_CLASS:
+        return JAVA_LIFECYCLE_PARTS
     engine = classname.startswith(tuple(f"{package}." for package in JAVA_ENGINE_PACKAGES))
-    return "engine" if engine else "rest"
+    return ("engine",) if engine else ("rest",)
+
+
+def java_lifecycle_part(method: str) -> str:
+    """Name the part that runs a method of JAVA_LIFECYCLE_CLASS."""
+    return JAVA_LIFECYCLE_PARTS[0 if method.endswith(tuple(JAVA_LIFECYCLE_FIRST_ENDINGS)) else 1]
 
 
 def java_part_arguments(part: str) -> tuple[str, ...]:
     trees = [package.replace(".", "/") for package in JAVA_ENGINE_PACKAGES]
     if part == "engine":
+        lifecycle = JAVA_LIFECYCLE_CLASS.replace(".", "/") + ".java"
         includes = [f"{tree}/**/{name}.java" for tree in trees for name in SUREFIRE_CLASS_NAMES]
-        return (f"-Dsurefire.includes={','.join(includes)}", "-DskipITs=true")
+        excludes = [SUREFIRE_DEFAULT_EXCLUDE, lifecycle]
+        return (f"-Dsurefire.includes={','.join(includes)}", f"-Dsurefire.excludes={','.join(excludes)}",
+                "-DskipITs=true")
+    if part in JAVA_LIFECYCLE_PARTS:
+        first = JAVA_LIFECYCLE_CLASS + "#" + "+".join(f"*{letter}" for letter in JAVA_LIFECYCLE_FIRST_ENDINGS)
+        methods = first if part == JAVA_LIFECYCLE_PARTS[0] else f"{JAVA_LIFECYCLE_CLASS},!{first}"
+        return (f"-Dtest={methods}", "-DskipITs=true")
     if part == "rest":
-        # Naming any exclude drops Surefire's own default, which leaves nested classes out.
-        excludes = ["**/*$*", *(f"{tree}/**" for tree in trees)]
+        excludes = [SUREFIRE_DEFAULT_EXCLUDE, *(f"{tree}/**" for tree in trees)]
         return (f"-Dsurefire.excludes={','.join(excludes)}", "-DskipITs=false")
     return ("-DskipITs=false",)
 
@@ -91,22 +113,37 @@ def java_test_classes(test_root: Path) -> set[str]:
     }
 
 
+def java_test_methods(source: str) -> set[str]:
+    """The names of the methods that hold a test in the source of a class."""
+    return {JAVA_METHOD_NAME.search(source, test.end())[1] for test in JUNIT_TEST_ANNOTATION.finditer(source)}
+
+
 def require_java_part_reports(part: str, target: Path, test_root: Path) -> None:
-    """Reject a part that left out one of its classes or ran one of the other part's."""
+    """Reject a part that left out a class or method of its own or ran one of another part's."""
     reported = {
-        path.name.removeprefix("TEST-").removesuffix(".xml").split("$", 1)[0]
+        path.name.removeprefix("TEST-").removesuffix(".xml").split("$", 1)[0]: path
         for directory in ("surefire-reports", "failsafe-reports")
         for path in (target / directory).glob("TEST-*.xml")
     }
-    missing = {name for name in java_test_classes(test_root) if java_part(name) == part} - reported
-    foreign = {name for name in reported if java_part(name) != part}
+    missing = {name for name in java_test_classes(test_root) if part in java_parts(name)} - reported.keys()
+    foreign = {name for name in reported if part not in java_parts(name)}
     details = []
     if missing:
         details.append("classes without a report: " + ", ".join(sorted(missing)))
     if foreign:
-        details.append("classes of the other part: " + ", ".join(sorted(foreign)))
+        details.append("classes of another part: " + ", ".join(sorted(foreign)))
+    if part in JAVA_LIFECYCLE_PARTS and JAVA_LIFECYCLE_CLASS in reported:
+        source = test_root / (JAVA_LIFECYCLE_CLASS.replace(".", "/") + ".java")
+        methods = {name for name in java_test_methods(source.read_text(encoding="utf-8"))
+                   if java_lifecycle_part(name) == part}
+        ran = {case.get("name", "").split("(", 1)[0]
+               for case in ET.parse(reported[JAVA_LIFECYCLE_CLASS]).iter("testcase")}
+        if methods - ran:
+            details.append("methods without a report: " + ", ".join(sorted(methods - ran)))
+        if ran - methods:
+            details.append("methods of another part: " + ", ".join(sorted(ran - methods)))
     if details:
-        raise RuntimeError(f"The {part} part of the java group ran other classes than its own: " + "; ".join(details))
+        raise RuntimeError(f"The {part} part of the java group ran other tests than its own: " + "; ".join(details))
 
 
 def surefire_test_selection(selections: Mapping[str, TestSelection]) -> str:
@@ -1290,7 +1327,7 @@ def run(args: argparse.Namespace) -> int:
                 if sys.platform == "win32":
                     required_tests += WINDOWS_JAVA_REQUIRED_TESTS
                 if args.part != "all":
-                    required_tests = tuple(case for case in required_tests if java_part(case[0]) == args.part)
+                    required_tests = tuple(case for case in required_tests if args.part in java_parts(case[0]))
                 report_root = None
             if report_root is None:
                 junit = collect_junit_summary(required_tests=required_tests)
@@ -1349,7 +1386,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--part",
         choices=("all", *dict.fromkeys(part for parts in GROUP_PARTS.values() for part in parts)),
         default="all",
-        help="run one CI job's half of the java (engine, rest) or desktop (races, rest) group",
+        help="run one CI job's part of the java (engine, lifecycle-1, lifecycle-2, rest) or desktop (races, rest) group",
     )
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--require-clean", action="store_true")

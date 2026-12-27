@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
@@ -43,9 +44,10 @@ public final class GameGtpFixture {
 
   private final Map<String, String> stones = new TreeMap<>();
   private final Deque<String> moves = new ArrayDeque<>();
+  private String writtenPosition;
   private boolean goesOn;
   private String breadth = "0.04";
-  private String aggressiveness = "0";
+  private String advantage = "0";
 
   private GameGtpFixture(Path directory, String name, String program) {
     this.directory = directory;
@@ -56,7 +58,22 @@ public final class GameGtpFixture {
 
   /** Arguments: the directory shared with the test, the name of the entry, the GTP name. */
   public static void main(String[] args) throws Exception {
-    new GameGtpFixture(Path.of(args[0]), args[1], args[2]).run();
+    try {
+      new GameGtpFixture(Path.of(args[0]), args[1], args[2]).run();
+    } catch (Exception failure) {
+      String place = "";
+      for (StackTraceElement frame : failure.getStackTrace()) {
+        if (!frame.getClassName().equals(GameGtpFixture.class.getName())) continue;
+        place = " at " + frame;
+        break;
+      }
+      try {
+        Files.writeString(failure(Path.of(args[0]), args[1]), failure + place);
+      } catch (IOException unwritten) {
+        failure.addSuppressed(unwritten);
+      }
+      throw failure;
+    }
   }
 
   static Path log(Path directory, String name) {
@@ -67,6 +84,16 @@ public final class GameGtpFixture {
     return directory.resolve(name + ".position");
   }
 
+  /** The moves that the engine knows, passes included, the last one first. */
+  static Path moves(Path directory, String name) {
+    return directory.resolve(name + ".moves");
+  }
+
+  /** Why the engine has ended, if no test asked it to. */
+  static Path failure(Path directory, String name) {
+    return directory.resolve(name + ".failure");
+  }
+
   static Path reply(Path directory, String name) {
     return directory.resolve(name + ".reply");
   }
@@ -74,6 +101,11 @@ public final class GameGtpFixture {
   /** While this file exists, the engine answers a request for a move with an error. */
   static Path refusal(Path directory, String name) {
     return directory.resolve(name + ".refusal");
+  }
+
+  /** While this file exists, the game is over for the engine after a pass: it refuses another. */
+  static Path refusedPass(Path directory, String name) {
+    return directory.resolve(name + ".refusedPass");
   }
 
   /** The stones that the engine chooses for a handicap game, or {@code exit} to end instead. */
@@ -87,6 +119,11 @@ public final class GameGtpFixture {
    */
   static Path hold(Path directory, String name) {
     return directory.resolve(name + ".hold");
+  }
+
+  /** With this file, an analysis goes on until the next command, and names the reply as best move. */
+  static Path analysis(Path directory, String name) {
+    return directory.resolve(name + ".analysis");
   }
 
   /** Has an engine that is held go on until the next {@code name}, and takes the file away. */
@@ -116,7 +153,8 @@ public final class GameGtpFixture {
           command + "\n",
           StandardOpenOption.CREATE,
           StandardOpenOption.APPEND);
-      if (Files.exists(commands(directory, name)) && !listedCommands().contains(words[0])) {
+      String known = read(commands(directory, name));
+      if (known != null && known.lines().noneMatch(words[0]::equals)) {
         out.print("?" + id + " unknown command\n\n");
         out.flush();
         continue;
@@ -145,18 +183,45 @@ public final class GameGtpFixture {
         out.flush();
         continue;
       }
+      if (words[0].endsWith("analyze") && Files.exists(analysis(directory, name))) {
+        out.print("=" + id + "\n");
+        out.flush();
+        while (!in.ready()) {
+          if (Files.exists(reply(directory, name))) {
+            String move = awaitMove();
+            String half = words[0].startsWith("kata") ? "0.5" : "5000";
+            out.print(
+                ("info move " + move + " visits 100 winrate " + half + " scoreMean 0 scoreStdev 1")
+                    + (" prior " + half + " lcb " + half + " order 0 pv " + move + "\n"));
+            out.flush();
+          }
+          Thread.sleep(5L);
+        }
+        out.print("\n");
+        out.flush();
+        continue;
+      }
       if (words[0].equals("name")) goesOn = false;
       while (!goesOn && isHeld(words[0])) {
-        goesOn = Files.deleteIfExists(goOn(directory, name));
+        goesOn = take(goOn(directory, name)) != null;
         Thread.sleep(5L);
+      }
+      if (command.startsWith("play ")
+          && words[2].equalsIgnoreCase("pass")
+          && "pass".equalsIgnoreCase(moves.peek())
+          && Files.exists(refusedPass(directory, name))) {
+        out.print("?" + id + " the game is over\n\n");
+        out.flush();
+        continue;
       }
       switch (words[0]) {
         case "clear_board", "boardsize" -> clear();
         case "play" -> play(words[2].toUpperCase(), words[1].toUpperCase());
         case "undo" -> stones.remove(moves.isEmpty() ? "" : moves.pop());
-        case "kata-set-param" -> {
-          if (words[1].equals("analysisWideRootNoise")) breadth = words[2];
-          if (words[1].equals("playoutDoublingAdvantage")) aggressiveness = words[2];
+        case "kata-set-param" -> set(words[1], words[2]);
+        case "kata-set-params" -> {
+          Matcher found = Pattern.compile("\"(\\w+)\":\"?([-.\\d]+)").matcher(command);
+          while (found.find()) set(found.group(1), found.group(2));
         }
         case "fixed_handicap", "place_free_handicap" -> {
           if (handicapStones().equals("exit")) System.exit(1);
@@ -169,15 +234,23 @@ public final class GameGtpFixture {
       String body =
           switch (words[0]) {
             case "name" -> " " + program;
-            case "version" -> " 1.15";
+            case "version" -> " 1.18.2";
             case "kata-get-param" ->
                 switch (words[1]) {
                   case "analysisWideRootNoise" -> " " + breadth;
-                  case "playoutDoublingAdvantage" -> " " + aggressiveness;
+                  case "playoutDoublingAdvantage" -> " " + advantage;
                   default -> "";
                 };
+            case "kata-get-param-state" -> {
+              String value = words[1].equals("analysisWideRootNoise") ? breadth : advantage;
+              yield " {\"value\":" + value + ",\"configuredValue\":\"" + value + "\"}";
+            }
             case "fixed_handicap", "place_free_handicap" -> " " + handicapStones();
-            case "list_commands" -> " " + String.join("\n", listedCommands());
+            case "list_commands" ->
+                " "
+                    + (known == null
+                        ? "protocol_version"
+                        : String.join("\n", known.lines().toList()));
             default -> "";
           };
       out.print("=" + id + body + "\n\n");
@@ -186,35 +259,54 @@ public final class GameGtpFixture {
     }
   }
 
-  private boolean isHeld(String command) throws IOException {
-    try {
-      String held = Files.readString(hold(directory, name));
-      return held.isEmpty() || List.of(held.split(" ")).contains(command);
-    } catch (NoSuchFileException released) {
-      return false;
+  private void set(String parameter, String value) {
+    if (parameter.equals("analysisWideRootNoise")) breadth = value;
+    if (parameter.equals("playoutDoublingAdvantage")) advantage = value;
+  }
+
+  /**
+   * What the test has written there, or null without such a file. Windows denies access to a file
+   * that is being deleted until that is done. A file that stays denied is an error.
+   */
+  private static String read(Path file) throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (true) {
+      try {
+        return Files.readString(file);
+      } catch (NoSuchFileException absent) {
+        return null;
+      } catch (AccessDeniedException denied) {
+        if (System.nanoTime() > deadline) throw denied;
+        Thread.sleep(5L);
+      }
     }
   }
 
-  private List<String> listedCommands() throws IOException {
-    Path listed = commands(directory, name);
-    return Files.exists(listed) ? Files.readAllLines(listed) : List.of("protocol_version");
+  /** Reads the file and takes it away. */
+  private static String take(Path file) throws Exception {
+    String text = read(file);
+    if (text != null) Files.delete(file);
+    return text;
   }
 
-  private String handicapStones() throws IOException {
-    Path chosen = handicap(directory, name);
-    return Files.exists(chosen) ? Files.readString(chosen) : HANDICAP;
+  private boolean isHeld(String command) throws Exception {
+    String held = read(hold(directory, name));
+    return held != null && (held.isEmpty() || List.of(held.split(" ")).contains(command));
+  }
+
+  private String handicapStones() throws Exception {
+    String chosen = read(handicap(directory, name));
+    return chosen != null ? chosen : HANDICAP;
   }
 
   private String awaitMove() throws Exception {
-    Path reply = reply(directory, name);
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-    while (!Files.exists(reply)) {
-      if (System.nanoTime() > deadline) System.exit(1);
+    String move;
+    while ((move = take(reply(directory, name))) == null) {
+      if (System.nanoTime() > deadline) throw new IllegalStateException("no reply from the test");
       Thread.sleep(5L);
     }
-    String move = Files.readString(reply).trim();
-    Files.delete(reply);
-    return move;
+    return move.trim();
   }
 
   /** Captures are left out, as no test needs them. */
@@ -239,7 +331,15 @@ public final class GameGtpFixture {
     }
   }
 
+  /**
+   * Writing empties the file first. A command that changes no stone leaves it alone, so that a test
+   * can read it as soon as the log names such a command.
+   */
   private void writePosition() throws IOException {
-    Files.writeString(position(directory, name), stones.toString());
+    Files.writeString(moves(directory, name), String.join(" ", moves).toUpperCase());
+    String position = stones.toString();
+    if (position.equals(writtenPosition)) return;
+    Files.writeString(position(directory, name), position);
+    writtenPosition = position;
   }
 }

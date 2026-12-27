@@ -20,8 +20,9 @@
 
 - 发布提交已经合并到 `main`。
 - 查看该提交的 main CI。如果有失败，先区分是代码问题，还是 runner 未分配、Maven Central 429 这类环境原因，再决定是否发布。
-  - 自动合并后若没有 main CI，只能在该提交仍为 main 顶端时按[同一提交的完整 CI 恢复步骤](CI_MERGE_POLICY.md)
-    运行 `ci.yml`。核对本仓库该次运行的分支、完整 SHA、整体成功以及 `ci-required` 成功。不能用 PR、其他提交或单独的手动任务代替；证据缺失时不要发布。
+  - main CI 通常不会重复 PR 已经测试过的内容：`java-linux` 等执行 job 显示为 `skipped`，但运行整体仍显示成功。
+    自动合并后则没有 main CI。这两种情况都不能作为发布依据，只能在该提交仍为 main 顶端时按[同一提交的完整 CI 步骤](CI_MERGE_POLICY.md)
+    手动运行 `ci.yml`，并确认执行 job 实际成功而不是 `skipped`。核对本仓库该次运行的分支、完整 SHA、整体成功以及 `ci-required` 成功。不能用 PR、其他提交或单独的手动任务代替；证据缺失时不要发布。
 - `native-clipboard-macos` 必须在该提交上成功。它不在 CI 里，由 `macos-check.yml`（macOS Check）每天在 `main` 上运行，
   所以在这里确认（见 [CI 合并策略](CI_MERGE_POLICY.md)）。用下面的命令查看该提交的结果；
   job 被跳过的运行整体也显示成功，所以要看 job 本身：
@@ -476,7 +477,7 @@ KG-next 的发布说明只用韩文，由维护者手写，不使用上游的发
 5. “검증과 출처”：
    - 发布的目标提交
    - 没有公开的旧编号，以及不公开的原因
-   - PR CI、main CI 和三个构建 run 的链接
+   - PR CI、发布提交的完整 main CI（执行 job 未跳过）和三个构建 run 的链接
    - 做了哪些检查、没做哪些检查（例如实机 GPU）
    - SHA-256 可以在 GitHub 资产的 digest 中查看
 6. 最后附上与上一个正式版比较的 compare 链接。
