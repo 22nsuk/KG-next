@@ -20400,11 +20400,11 @@ public class Leelaz {
     /** Without the board this process is not used, unless a restore has yet to bring it one. */
     private void mirrorRestoreEnded(ReaderStreamBinding restored, boolean confirmed) {
       if (!confirmed
-          && frozenMirror.readerStreamBinding == restored
           && !EngineManager.hasActiveEngineGameTransaction()
           && enginesInFront().contains(frozenMirror)
           && !board.isEngineAlignmentPending()) {
-        frozenMirror.isLoaded = false;
+        // A process that the user has started meanwhile has the board.
+        frozenMirror.markUnavailableIfCurrentIncarnation(restored);
       }
       AwaitedEngineMove.missedMoveRestoreEnded(frozenMirror, confirmed);
     }

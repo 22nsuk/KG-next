@@ -3809,6 +3809,24 @@ class EngineManagerLifecycleReservationTest {
   }
 
   private static final class PairGameBoard extends Board {
+    /** Once, when the engine that a failed restart leaves behind is found to lack the board. */
+    private volatile Runnable onGivingUpTheOtherEngine;
+
+    @Override
+    public boolean isEngineAlignmentPending() {
+      Runnable once = onGivingUpTheOtherEngine;
+      if (once != null && isGivingUpTheOtherEngine(Thread.currentThread())) {
+        onGivingUpTheOtherEngine = null;
+        once.run();
+      }
+      return super.isEngineAlignmentPending();
+    }
+
+    private static boolean isGivingUpTheOtherEngine(Thread thread) {
+      return java.util.Arrays.stream(thread.getStackTrace())
+          .anyMatch(frame -> frame.getMethodName().equals("mirrorRestoreEnded"));
+    }
+
     @Override
     public void setMovelistAll() {}
 
@@ -5353,6 +5371,48 @@ class EngineManagerLifecycleReservationTest {
           () -> game.known(other).equals(PairGame.shown()),
           () -> "another board, " + game + ", told " + game.told(name, ""),
           15);
+    }
+  }
+
+  /** The user restarts it just after its earlier process was found to lack the board. */
+  @ParameterizedTest
+  @ValueSource(strings = {"A", "B"})
+  void theOtherEngineOfAFailedRestartStaysInUseIfRestartedAsItIsGivenUp(
+      String name, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    CountDownLatch restarted = new CountDownLatch(1);
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      OrderedStartLeelaz other = game.created.get(name);
+      boolean primary = name.equals("A");
+      beginWithTwoStones(game);
+      refuseTheBoard(game, name);
+      AtomicReference<Thread> givingUp = new AtomicReference<>();
+      ((PairGameBoard) Lizzie.board).onGivingUpTheOtherEngine =
+          () -> {
+            givingUp.set(Thread.currentThread());
+            try {
+              restarted.await(30, TimeUnit.SECONDS);
+            } catch (InterruptedException interrupted) {
+              Thread.currentThread().interrupt();
+            }
+          };
+      failToRestart(game, primary ? "B" : "A");
+      awaitCondition(() -> givingUp.get() != null, () -> "not given up, " + game, 15);
+      Process earlier = processOf(other);
+      Files.delete(GameGtpFixture.commands(game.directory, name));
+      game.change(
+          () -> {
+            if (primary) game.pair.manager.reStartEngine();
+            else game.pair.manager.reStartEngine2();
+          });
+      awaitCondition(
+          () -> processOfOrNull(other) != earlier, () -> "no new process, " + game, 15);
+      awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.ACTIVE);
+      assertTrue(other.isLoaded(), () -> "not restarted, " + game);
+      restarted.countDown();
+      awaitCondition(() -> !PairGameBoard.isGivingUpTheOtherEngine(givingUp.get()));
+      assertTrue(other.isLoaded(), () -> "out of use after its restart, " + game);
+    } finally {
+      restarted.countDown();
     }
   }
 
