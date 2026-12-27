@@ -5477,6 +5477,33 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** Whoever had the restore refused has let go before anybody could see who that was. */
+  @ParameterizedTest
+  @ValueSource(strings = {"A", "B"})
+  void theOtherEngineOfAFailedRestartGetsTheBoardAfterARefusalThatIsOver(
+      String restarted, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      OrderedStartLeelaz other = game.created.get(restarted.equals("A") ? "B" : "A");
+      thinkOverSetupStones(game);
+      failToRestart(game, restarted);
+      CountDownLatch refused = new CountDownLatch(1);
+      other.onRestoreAlone = other::beginInitialBoardSynchronization;
+      other.onRefusal =
+          () -> {
+            other.endInitialBoardSynchronization();
+            refused.countDown();
+          };
+      game.replies(other.oriEnginename, "Q16");
+      awaitLatch(refused);
+      awaitNoMissedMoves(game, other);
+      assertTrue(other.isLoaded(), () -> "out of use, " + game);
+      awaitCondition(
+          () -> game.known(other).equals(PairGame.shown()),
+          () -> "another board, " + game + ", told " + game.told(other.oriEnginename, ""),
+          15);
+    }
+  }
+
   private static void thinkOverSetupStones(PairGame game) throws Exception {
     openARecordWithSetupStones(game);
     SwingUtilities.invokeAndWait(() -> Lizzie.frame.isPlayingAgainstLeelaz = true);
@@ -17547,6 +17574,39 @@ class EngineManagerLifecycleReservationTest {
     private Runnable onReservation;
     private volatile Runnable onUndo;
     private volatile Runnable onDetach;
+
+    /** Once, when the board begins a restore of this engine without the other one. */
+    private volatile Runnable onRestoreAlone;
+
+    /** Once, when that restore was refused, before anybody knows. */
+    private volatile Runnable onRefusal;
+
+    @Override
+    public boolean submitOrdinaryLiveBoardForwarding(
+        EngineManager.OrdinaryLiveBoardForwardingIntent intent) {
+      Runnable once = onRestoreAlone;
+      if (once != null
+          && StackWalker.getInstance()
+              .walk(
+                  frames ->
+                      frames.anyMatch(
+                          frame -> frame.getMethodName().equals("resendMoveToEngineAlone")))) {
+        onRestoreAlone = null;
+        once.run();
+      }
+      return super.submitOrdinaryLiveBoardForwarding(intent);
+    }
+
+    @Override
+    public boolean runAfterRestores(Runnable action) {
+      boolean waits = super.runAfterRestores(action);
+      Runnable once = onRefusal;
+      if (!waits && once != null) {
+        onRefusal = null;
+        once.run();
+      }
+      return waits;
+    }
 
     /** Counts down when the one that waited for all replies has gone on. */
     private volatile CountDownLatch repliesUsed;

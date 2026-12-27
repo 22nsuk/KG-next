@@ -20355,10 +20355,11 @@ public class Leelaz {
       if (board == null || mirrorInUse() == null) return;
       ReaderStreamBinding restored = frozenMirror.readerStreamBinding;
       frozenMirror.beginMissedMoveRestore();
-      completionClaim.runAfterEndpointRelease(() -> restoreMirror(restored));
+      completionClaim.runAfterEndpointRelease(() -> restoreMirror(restored, false));
     }
 
-    private void restoreMirror(ReaderStreamBinding restored) {
+    /** {@code wasRefused} tells of the attempt before, by somebody who had let go by its end. */
+    private void restoreMirror(ReaderStreamBinding restored, boolean wasRefused) {
       java.util.function.BooleanSupplier isNeeded =
           () ->
               frozenMirror.isCurrentLiveEngineIncarnation(restored)
@@ -20370,19 +20371,30 @@ public class Leelaz {
         // It refuses this restore, and may end without having brought the board itself.
         runOnceOver(
             () -> isNeeded.getAsBoolean() && frozenMirror.isHeldByAnyOwner(),
-            () -> restoreMirror(restored));
+            () -> restoreMirror(restored, false));
       } else if (frozenMirror.isBusyWithMove(restored, System.nanoTime())) {
         // The restore would give up a loadsgf that has to wait for a long move.
-        frozenMirror.afterItsReplies(isNeeded, () -> restoreMirror(restored));
+        frozenMirror.afterItsReplies(isNeeded, () -> restoreMirror(restored, wasRefused));
       } else {
+        AnalysisStateLineage before = latestBoardOfMirror();
         board.resendMoveToEachEngine(
             frozenMirror,
             null,
             confirmed -> {
-              if (!confirmed && frozenMirror.isHeldByAnyOwner()) restoreMirror(restored);
-              else mirrorRestoreEnded(restored, confirmed);
+              if (confirmed || !isNeeded.getAsBoolean()) mirrorRestoreEnded(restored, confirmed);
+              else if (frozenMirror.isHeldByAnyOwner()) restoreMirror(restored, false);
+              else {
+                AnalysisStateLineage latest = latestBoardOfMirror();
+                boolean hasFailed = latest != before && latest.isFailed();
+                if (hasFailed || wasRefused) mirrorRestoreEnded(restored, false);
+                else restoreMirror(restored, true);
+              }
             });
       }
+    }
+
+    private AnalysisStateLineage latestBoardOfMirror() {
+      return captureCurrentRestoreDependencies(frozenMirror, null)[0].lineage;
     }
 
     /** Without the board this process is not used, unless a restore has yet to bring it one. */
