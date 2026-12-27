@@ -186,10 +186,10 @@ class LeelazRestoreLockOrderTest {
   private static boolean awaitBlockedBy(Thread waiting, Thread holder) throws Exception {
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(LIMIT_SECONDS);
     while (System.nanoTime() < deadline && waiting.isAlive()) {
-      ThreadInfo info = ManagementFactory.getThreadMXBean().getThreadInfo(waiting.threadId());
+      ThreadInfo info = ManagementFactory.getThreadMXBean().getThreadInfo(waiting.getId());
       if (info != null
           && info.getThreadState() == Thread.State.BLOCKED
-          && info.getLockOwnerId() == holder.threadId()) {
+          && info.getLockOwnerId() == holder.getId()) {
         return true;
       }
       Thread.sleep(5L);
