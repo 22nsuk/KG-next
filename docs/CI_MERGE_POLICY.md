@@ -188,6 +188,7 @@ main CI가 실패한 11번은 같은 내용이 PR에서는 통과했다. main CI
   결과를 시험하고, 문서만 바꾼 PR은 실행 job 없이 성공하기 때문이다.
 - 예외: `MAIN_RUN_PATHS`(`pom.xml`, Maven wrapper, `.github/`, 네이티브 엔진 빌드 스크립트)가 바뀐 push는 기록이 있어도
   전체를 실행한다. PR이 저장한 캐시는 다른 PR이 읽지 못하므로, 캐시의 키가 바뀌는 병합은 main에서 저장해야 한다.
+  실패한 job은 캐시를 저장하지 않고 다음 push도 대신하지 않으므로, 이 실행에서 실패한 job은 다시 돌린다.
 - 기록이 없거나 git·API 조회가 실패하면 전체를 실행한다. 이유는 `repository-checks`의 "Select required CI
   execution" 단계에 적힌다. 건너뛴 push도 `repository-checks`와 `ci-required`는 실행한다.
 - 한계: 러너 이미지가 바뀌어도 네이티브 엔진 캐시의 키가 바뀐다. 다음 전체 main 실행까지 PR마다 그 엔진을 3~5분 빌드한다.
