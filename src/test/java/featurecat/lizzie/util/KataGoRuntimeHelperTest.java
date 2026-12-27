@@ -786,11 +786,8 @@ public class KataGoRuntimeHelperTest {
     "cuda12, false",
     "cuda13, false",
     "tensorrt, false",
-    "tensorrt-companion, false",
     "companion-sibling, false",
     "companion-self, false",
-    "fallback-cuda12, false",
-    "fallback-cuda50, false",
     "tensorrt-companion, true",
     "fallback-cuda12, true",
     "fallback-cuda50, true"
@@ -877,6 +874,46 @@ public class KataGoRuntimeHelperTest {
                         fixture, humanSlPreparation, () -> false, observations, processes);
                     assertEquals(humanSlPreparation ? 0 : 1, observations.get());
                     assertEquals(0, processes.get());
+                  }));
+    } finally {
+      restoreProperty(driverProperty, previousDriver);
+    }
+  }
+
+  /** AI Coach's companion, or the CUDA engine that stands in for it, is read when AI Coach starts. */
+  @ParameterizedTest
+  @ValueSource(strings = {"tensorrt-companion", "fallback-cuda12", "fallback-cuda50"})
+  void ordinaryTensorRtLaunchDoesNotReadAiCoachsExecutable(
+      String scenario, @TempDir Path runtimeWorkDirectory) throws Exception {
+    String driverProperty = "lizzie.opencl.nvidiaDriverVersion";
+    String previousDriver = System.getProperty(driverProperty);
+    try {
+      System.setProperty(driverProperty, "591.86");
+      withOsName(
+          WINDOWS_OS_NAME,
+          () ->
+              withConfig(
+                  runtimeWorkDirectory,
+                  () -> {
+                    RuntimeHashFixture fixture = runtimeHashFixture(runtimeWorkDirectory, scenario);
+                    int[] polls = new int[2];
+                    for (int run = 0; run < polls.length; run++) {
+                      int current = run;
+                      AtomicInteger observations = new AtomicInteger();
+                      runRuntimeHashValidation(
+                          fixture,
+                          false,
+                          () -> {
+                            polls[current]++;
+                            return false;
+                          },
+                          observations,
+                          new AtomicInteger());
+                      assertEquals(1, observations.get());
+                      // Hashing this larger file would poll once for each of its blocks.
+                      Files.write(fixture.artifact, new byte[2 * 1024 * 1024]);
+                    }
+                    assertEquals(polls[0], polls[1]);
                   }));
     } finally {
       restoreProperty(driverProperty, previousDriver);
