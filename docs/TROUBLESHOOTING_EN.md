@@ -127,7 +127,7 @@ When INT8 is used. KG-next adds `cudaUseInt8=true` only when every condition bel
 
 - Windows with NVIDIA driver 616.92 or newer. This is the lowest version INT8 can be turned on with, not one confirmed to be free of failures (see the stability notes below).
 - Every detected GPU is an RTX 40 series GPU (compute capability 8.9). Other GPUs have not been measured yet.
-- The updated bundled engine. Older bundled engines do not support INT8, and the status line then says that the engine use could not be confirmed.
+- A bundled engine with INT8. The measurements below are for the current one, KataGo fork `kg-next-c30ddaf3d426`. The one before it, `kg-next-a51f2e034a27`, which an app-only update keeps, has an earlier INT8 that is less accurate and does not run the b10 lightweight model. With older bundled engines the status line says that the engine use could not be confirmed.
 - A transformer model that the INT8 kernels fit, such as the default b11c768 and the b10 lightweight model (32 channels per attention head). Models that do not fit keep running without INT8.
 - CUDA graphs on, unless you use the graphs switch below.
 - FP16 on (the default). KataGo runs INT8 only together with FP16; with `cudaUseFP16=false` in a `.cfg` file or the engine command, the INT8 check runs the same way, finds no INT8 and keeps it off.
