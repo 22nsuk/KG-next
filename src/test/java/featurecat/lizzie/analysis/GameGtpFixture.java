@@ -129,6 +129,11 @@ public final class GameGtpFixture {
     return directory.resolve(name + ".analysis");
   }
 
+  /** While this file exists, the engine writes a line to its error stream before it is held. */
+  static Path diagnostic(Path directory, String name) {
+    return directory.resolve(name + ".diagnostic");
+  }
+
   /** Has an engine that is held go on until the next {@code name}, and takes the file away. */
   static Path goOn(Path directory, String name) {
     return directory.resolve(name + ".goOn");
@@ -205,6 +210,10 @@ public final class GameGtpFixture {
         continue;
       }
       if (words[0].equals("name")) goesOn = false;
+      if (Files.exists(diagnostic(directory, name)) && isHeld(words[0])) {
+        System.err.println("a diagnostic");
+        System.err.flush();
+      }
       while (!goesOn && isHeld(words[0])) {
         goesOn = take(goOn(directory, name)) != null;
         Thread.sleep(5L);

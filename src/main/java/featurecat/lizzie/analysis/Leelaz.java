@@ -5988,7 +5988,6 @@ public class Leelaz {
     boolean finishTerminalCleanup = false;
     synchronized (engineArbitrationLock()) {
       binding.linesInProgress--;
-      if (binding.linesInProgress == 0) binding.nameReplyInProgress = false;
       if (binding.linesInProgress == 0
           && binding.startupPostActionsInProgress == 0
           && binding.terminated
@@ -6211,7 +6210,10 @@ public class Leelaz {
     private int linesInProgress;
     private volatile int startupPostActionsInProgress;
 
-    /** From the reply to {@code name} until the action that follows it is in progress. */
+    /**
+     * From the reply to {@code name} until the action that follows it is in progress. It ends with
+     * the parsing of that line, whatever else of the output is in progress.
+     */
     private volatile boolean nameReplyInProgress;
 
     /** To be asked after {@code isCheckingName}. The order leaves no gap between the two. */
@@ -7274,6 +7276,7 @@ public class Leelaz {
       EngineManager.failEngineGameTransaction(moveResponseContext.transaction, responseFailure);
       throw responseFailure;
     } finally {
+      endNameReply(sourceEngineIncarnation);
       responseLease.close();
     }
   }
@@ -8892,6 +8895,19 @@ public class Leelaz {
   }
 
   private void parseLine(String line, Object sourceEngineIncarnation) {
+    try {
+      parseOutputLine(line, sourceEngineIncarnation);
+    } finally {
+      endNameReply(sourceEngineIncarnation);
+    }
+  }
+
+  /** The action that follows the name is in progress by now, or there is none. */
+  private static void endNameReply(Object incarnation) {
+    if (incarnation instanceof ReaderStreamBinding binding) binding.nameReplyInProgress = false;
+  }
+
+  private void parseOutputLine(String line, Object sourceEngineIncarnation) {
     EngineManager.EngineGameOwnerTransaction engineGameStartupTransactionAtParse =
         engineGameStartupTransactionForLine(line, sourceEngineIncarnation);
     if (engineGameStartupTransactionAtParse != null

@@ -6434,6 +6434,44 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** The name of the engine is not up to a line of its error stream that takes longer. */
+  @Test
+  void aSlowDiagnosticDoesNotHoldBackTheBoardOfAChosenEngine(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    List<String> listed = new ArrayList<>(GameGtpFixture.BASIC_COMMANDS);
+    listed.addAll(
+        List.of("kata-get-param", "kata-get-rules", "kata-set-param", "kata-set-rules", "stop"));
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      Files.write(GameGtpFixture.commands(game.directory, "C"), listed);
+      Lizzie.frame.isPlayingAgainstLeelaz = false;
+      game.pair.choose("C", true);
+      game.pair.choose("A", true);
+      Lizzie.board.getHistory().publishExternalRules("Chinese");
+      int before = game.told("C", "kata-set-rules").size();
+      Path hold = GameGtpFixture.hold(game.directory, "C");
+      Files.writeString(hold, "name");
+      Files.writeString(GameGtpFixture.diagnostic(game.directory, "C"), "");
+      CountDownLatch inProgress = new CountDownLatch(1);
+      CountDownLatch goOn = new CountDownLatch(1);
+      game.created.get("C").onceParsingADiagnostic =
+          () -> {
+            inProgress.countDown();
+            awaitUninterruptibly(goOn);
+          };
+      try {
+        game.pair.request("C", true);
+        assertTrue(inProgress.await(20, TimeUnit.SECONDS));
+        Files.delete(hold);
+
+        game.pair.awaitChosen("C", true);
+        assertEquals(before + 1, game.told("C", "kata-set-rules").size());
+        assertEquals(1L, goOn.getCount());
+      } finally {
+        goOn.countDown();
+      }
+    }
+  }
+
   /** "Analyze with the current rules". */
   private static void acceptRules(BoardHistoryList.SessionRulesTarget rules, Leelaz secondary) {
     Lizzie.board
@@ -20927,6 +20965,22 @@ class EngineManagerLifecycleReservationTest {
       Consumer<Runnable> once = aroundCommandsAfterName;
       aroundCommandsAfterName = null;
       super.dispatchStartupPostActionWorker(once == null ? worker : () -> once.accept(worker));
+    }
+
+    /** Once, while a line of the error stream is in progress. */
+    private volatile Runnable onceParsingADiagnostic;
+
+    @Override
+    boolean suppressesGlobalEnginePresentation(Object expected) {
+      Runnable once = onceParsingADiagnostic;
+      if (once != null
+          && StackWalker.getInstance()
+              .walk(calls -> calls.limit(4).map(StackWalker.StackFrame::getMethodName).toList())
+              .contains("parseLineForError")) {
+        onceParsingADiagnostic = null;
+        once.run();
+      }
+      return super.suppressesGlobalEnginePresentation(expected);
     }
 
     /** Once, when the event thread has seen this process alive, before it goes on. */
