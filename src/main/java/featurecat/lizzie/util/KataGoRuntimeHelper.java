@@ -61,6 +61,7 @@ import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
@@ -7913,7 +7914,8 @@ public final class KataGoRuntimeHelper {
    * where it is: the NVIDIA runtime beside the engine, and configs and weights the user keeps
    * there. The replaced files wait in {@code backupDir} until every new file is in place, so a
    * failure puts them back. The engine manifest leaves first and arrives last, so an
-   * interrupted replacement is not taken for a current engine.
+   * interrupted replacement is not taken for a current engine. A link the user put in place of a
+   * file is moved and put back as a link: a relative one leads nowhere from {@code backupDir}.
    */
   private static void replaceTensorRtEngineFiles(
       Path stagingDir, Path targetEngineDir, Path backupDir) throws IOException {
@@ -7926,7 +7928,7 @@ public final class KataGoRuntimeHelper {
     Files.createDirectories(targetEngineDir);
     List<String> replaced = new ArrayList<String>();
     for (String name : names) {
-      if (Files.exists(targetEngineDir.resolve(name))) {
+      if (Files.exists(targetEngineDir.resolve(name), LinkOption.NOFOLLOW_LINKS)) {
         replaced.add(name);
       }
     }
@@ -7990,7 +7992,7 @@ public final class KataGoRuntimeHelper {
   }
 
   private static void restoreTensorRtFile(Path backup, Path target, Exception installFailure) {
-    if (!Files.exists(backup)) {
+    if (!Files.exists(backup, LinkOption.NOFOLLOW_LINKS)) {
       return; // The failure came before this file was moved away.
     }
     try {
@@ -7998,7 +8000,7 @@ public final class KataGoRuntimeHelper {
       return;
     } catch (IOException restoreFailure) {
       installFailure.addSuppressed(restoreFailure);
-      if (!Files.exists(backup)) {
+      if (!Files.exists(backup, LinkOption.NOFOLLOW_LINKS)) {
         return;
       }
     }
@@ -8007,7 +8009,11 @@ public final class KataGoRuntimeHelper {
       if (override != null) {
         override.copy(backup, target);
       } else {
-        Files.copy(backup, target, StandardCopyOption.REPLACE_EXISTING);
+        Files.copy(
+            backup,
+            target,
+            StandardCopyOption.REPLACE_EXISTING,
+            LinkOption.NOFOLLOW_LINKS);
       }
     } catch (IOException fallbackFailure) {
       installFailure.addSuppressed(fallbackFailure);
@@ -8353,8 +8359,9 @@ public final class KataGoRuntimeHelper {
             "Executable SHA-256: " + expectedKatagoExecutableSha256(TENSORRT_KATAGO_ASSET_INFO));
   }
 
-  private static void deleteRecursively(Path path) throws IOException {
-    if (path == null || !Files.exists(path)) {
+  /** Deletes a file, a symbolic link (not its target) or a folder with everything in it. */
+  static void deleteRecursively(Path path) throws IOException {
+    if (path == null || !Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
       return;
     }
     try (Stream<Path> stream = Files.walk(path)) {

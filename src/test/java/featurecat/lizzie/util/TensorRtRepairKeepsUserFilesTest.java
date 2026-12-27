@@ -6,7 +6,9 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.abort;
 
 import com.sun.net.httpserver.HttpServer;
 import featurecat.lizzie.Lizzie;
@@ -20,7 +22,9 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.List;
@@ -35,6 +39,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -66,6 +71,7 @@ public class TensorRtRepairKeepsUserFilesTest {
   @AfterEach
   void restoreEnvironment() {
     server.stop(0);
+    KataGoRuntimeHelper.setTensorRtFileMoveForTests(null);
     previousProperties.forEach(
         (key, value) -> {
           if (value == null) System.clearProperty(key);
@@ -136,6 +142,79 @@ public class TensorRtRepairKeepsUserFilesTest {
         () -> assertFalse(offered.engineCurrent),
         () -> assertTrue(repaired.installed),
         () -> assertNoLeftovers(fixture));
+  }
+
+  /**
+   * A certificate file the user replaced by a link comes back as that link when the first new file
+   * cannot be put in place. The absolute link and the plain file are the controls.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "FULL_PACKAGE, relative, move",
+    "FULL_PACKAGE, relative, copy",
+    "FULL_PACKAGE, dangling, move",
+    "FULL_PACKAGE, dangling, copy",
+    "FULL_PACKAGE, absolute, move",
+    "FULL_PACKAGE, absolute, copy",
+    "FULL_PACKAGE, file, move",
+    "FULL_PACKAGE, file, copy",
+    "ONLINE_INSTALL_WITH_SHARED_RUNTIME, relative, move",
+    "ONLINE_INSTALL_WITH_SHARED_RUNTIME, relative, copy",
+    "ONLINE_INSTALL_WITH_SHARED_RUNTIME, dangling, move",
+    "ONLINE_INSTALL_WITH_SHARED_RUNTIME, dangling, copy",
+    "ONLINE_INSTALL_WITH_SHARED_RUNTIME, absolute, move",
+    "ONLINE_INSTALL_WITH_SHARED_RUNTIME, absolute, copy",
+    "ONLINE_INSTALL_WITH_SHARED_RUNTIME, file, move",
+    "ONLINE_INSTALL_WITH_SHARED_RUNTIME, file, copy"
+  })
+  void aFailedReplacementPutsTheUsersLinkBack(Layout layout, String kind, String restoredBy)
+      throws Exception {
+    TensorRtCompanionFixture fixture = TensorRtCompanionFixture.install(layout);
+    Files.writeString(fixture.tensorRtEngine, "an older tensorrt engine");
+    Path certificate = fixture.engineDir.resolve("cacert.pem");
+    Path company = Files.createDirectories(fixture.engineDir.resolve("certs"));
+    Files.writeString(company.resolve("company.pem"), "company");
+    Path linkTarget =
+        switch (kind) {
+          case "relative" -> Path.of("certs", "company.pem");
+          case "dangling" -> Path.of("certs", "gone.pem");
+          case "absolute" -> company.resolve("company.pem").toAbsolutePath();
+          default -> null;
+        };
+    if (linkTarget == null) {
+      Files.writeString(certificate, "company");
+    } else {
+      linkFile(certificate, linkTarget);
+    }
+    Map<String, String> before = contents(fixture.engineDir);
+    KataGoRuntimeHelper.setTensorRtFileMoveForTests(
+        (source, target) -> {
+          String from = source.getParent().getFileName().toString();
+          if (from.contains(".installing-")
+              || (restoredBy.equals("copy") && from.contains(".backup-"))) {
+            throw new IOException("injected " + source.getFileName());
+          }
+          Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
+        });
+
+    SetupSnapshot snapshot = fixture.snapshot().withEnginePath(fixture.tensorRtEngine);
+    IOException failure =
+        assertThrows(
+            IOException.class,
+            () ->
+                KataGoRuntimeHelper.repairTensorRtComponents(
+                    snapshot, null, new DownloadSession()));
+
+    assertTrue(failure.getMessage().startsWith("injected "), failure.toString());
+    assertTrue(Files.exists(certificate, LinkOption.NOFOLLOW_LINKS), "the certificate is back");
+    assertEquals(linkTarget != null, Files.isSymbolicLink(certificate));
+    if (linkTarget != null) {
+      assertEquals(linkTarget, Files.readSymbolicLink(certificate));
+    }
+    assertEquals(before, contents(fixture.engineDir));
+    if (restoredBy.equals("move")) {
+      assertNoLeftovers(fixture);
+    }
   }
 
   @ParameterizedTest
@@ -285,6 +364,14 @@ public class TensorRtRepairKeepsUserFilesTest {
   private static void assertNoLeftovers(TensorRtCompanionFixture fixture) throws IOException {
     try (var siblings = Files.list(fixture.engineDir.getParent())) {
       assertEquals(List.of(fixture.engineDir), siblings.toList());
+    }
+  }
+
+  private static void linkFile(Path link, Path target) {
+    try {
+      Files.createSymbolicLink(link, target);
+    } catch (IOException | UnsupportedOperationException noSymbolicLinks) {
+      abort("Symbolic links are not available: " + noSymbolicLinks);
     }
   }
 
