@@ -171,6 +171,47 @@ public class Board {
     advanceContextRevision();
   }
 
+  /**
+   * The engine in front was not told the move that ended an engine game, or drops the moves while
+   * it gets its own parameters back. Until it has confirmed the board, each step through the game
+   * sends all of it, instead of a play or an undo.
+   */
+  public synchronized void engineLacksTheBoard(BoardHistoryList ended, PonderResume resume) {
+    if (history != ended || (isEngineAlignmentPending() && !navigationOwnsAlignment())) return;
+    pendingAlignment = new PendingAlignment(history, true, null, resume);
+  }
+
+  /** Sends it once the game is wound up. Does nothing if a step has sent the board. */
+  public void sendEndedEngineGame(BoardHistoryList ended) {
+    HISTORY_RESTORE_EXECUTOR.execute(
+        () -> {
+          HistoryNavigationRestore restore = null;
+          try {
+            restore = prepareEndedEngineGame(ended);
+            if (restore != null && !restore.execute()) restore.applySuccessfulDisposition();
+          } catch (RuntimeException failure) {
+            // A step that came in between sends the board itself.
+            if (restore != null && restore.positionRestore.wasReplaced()) return;
+            SwingUtilities.invokeLater(() -> showHistoryRestoreFailure(failure));
+          }
+        });
+  }
+
+  private synchronized HistoryNavigationRestore prepareEndedEngineGame(BoardHistoryList ended) {
+    if (Lizzie.board != this || history != ended || !navigationOwnsAlignment()) return null;
+    if (EngineManager.runOnceEngineGameIsWoundUp(() -> sendEndedEngineGame(ended))) return null;
+    // A restore that is at work would fail if this one replaced its board.
+    if (Lizzie.leelaz != null
+        && Lizzie.leelaz.runAfterRestores(() -> sendEndedEngineGame(ended))) return null;
+    // Stones that a game without captures left without liberties cannot be sent.
+    if (history.getData().retainsUncapturedStones() || !shouldRestoreAfterNavigation(false)) {
+      return null;
+    }
+    // The end of the game has stopped the analysis. It only goes on for a user who has moved on.
+    boolean moved = history.getCurrentHistoryNode() != history.getMainEnd();
+    return prepareHistoryNavigationRestore(false, moved);
+  }
+
   public synchronized boolean isEngineAlignmentPending() {
     return isEngineAlignmentPendingForHistory(history);
   }
@@ -2491,6 +2532,16 @@ public class Board {
   }
 
   public void pass(Stone color, boolean newBranch, boolean dummy, boolean changeMove) {
+    pass(color, newBranch, dummy, changeMove, false);
+  }
+
+  /** The pass that the engine has just chosen in a game against the user, so it is not told. */
+  public void passOfTheEngine() {
+    pass(history.isBlacksTurn() ? Stone.BLACK : Stone.WHITE, false, false, false, true);
+  }
+
+  private void pass(
+      Stone color, boolean newBranch, boolean dummy, boolean changeMove, boolean engineHasIt) {
     if (this == Lizzie.board && Lizzie.frame != null && Lizzie.frame.isHumanGameStartPending()) return;
     synchronized (this) {
       if (setupMode) {
@@ -2520,7 +2571,7 @@ public class Board {
         history.next();
         if (Lizzie.config.playSound) Utils.playVoiceFile();
         boolean forwardPass = canForwardRecordedMove() && !Lizzie.leelaz.isInputCommand;
-        if (forwardPass && !engineGamePlaying())
+        if (forwardPass && !engineHasIt && !engineGamePlaying())
           feedEngineForMainlineMove(color, "pass");
 
         if (forwardPass && Lizzie.frame.isPlayingAgainstLeelaz
@@ -2542,7 +2593,7 @@ public class Board {
       } else history.addOrGoto(newState, newBranch);
       // update leelaz with pass
       boolean forwardPass = canForwardRecordedMove() && !Lizzie.leelaz.isInputCommand;
-      if (forwardPass && !engineGamePlaying())
+      if (forwardPass && !engineHasIt && !engineGamePlaying())
         feedEngineForMainlineMove(color, "pass");
 
       if (forwardPass && Lizzie.frame.isPlayingAgainstLeelaz
@@ -2566,6 +2617,15 @@ public class Board {
   /** overloaded method for pass(), chooses color in an alternating pattern */
   public void pass() {
     pass(history.isBlacksTurn() ? Stone.BLACK : Stone.WHITE);
+  }
+
+  /**
+   * The pass that the user asks for. The engines of an engine game are not told of it, and the game
+   * would wait for ever for a move that no longer fits the board, so it is not taken then. Nor is it
+   * while such a game starts, which fails if the board changes.
+   */
+  public void passOfTheUser() {
+    if (!Lizzie.engineGame.current().startingOrPlaying()) pass();
   }
 
   /**
@@ -3536,6 +3596,10 @@ public class Board {
     }
 
     private boolean execute() {
+      if (alignment != null && positionRestore.giveWay()) {
+        discard.run();
+        return true;
+      }
       boolean confirmed = false;
       try {
         owner.beforeHistoryNavigationRestoreExecution();
@@ -3999,6 +4063,7 @@ public class Board {
     }
     return !isCollectingReadBoardSync() && !isLoadingFile && isPrimaryEngineReady()
         && !isEngineFollowTrialActive()
+        && EngineManager.isEngineGameWoundUp()
         && (pendingAlignment.rejectedAnchor() == null
             || pendingAlignment.rejectedAnchor()
                 != history.getCurrentHistoryNode().findEngineSnapshotAnchor());
@@ -4208,24 +4273,27 @@ public class Board {
     runPositionRestore(
         () -> {
           if (!mutation.restoreEngine()) mutation.applySuccessfulRestoreDisposition();
-        });
+        },
+        mutation.engineRestore);
   }
 
   private void runHistoryNavigationRestore(HistoryNavigationRestore restore) {
     if (restore != null) {
       runPositionRestore(() -> {
         if (!restore.execute()) restore.applySuccessfulDisposition();
-      });
+      }, restore);
     }
   }
 
-  private void runPositionRestore(Runnable restore) {
+  private void runPositionRestore(Runnable restore, HistoryNavigationRestore engineRestore) {
     if (SwingUtilities.isEventDispatchThread() || Thread.holdsLock(this)) {
       HISTORY_RESTORE_EXECUTOR.execute(
           () -> {
             try {
               restore.run();
             } catch (RuntimeException failure) {
+              // The next step has sent its own board, and tells if that fails.
+              if (engineRestore != null && engineRestore.positionRestore.wasReplaced()) return;
               SwingUtilities.invokeLater(() -> showHistoryRestoreFailure(failure));
             }
           });
@@ -6012,7 +6080,6 @@ public class Board {
       }
       modifyStart();
       BoardData currentData = history.getData();
-      boolean isPass = isKnownPass(currentData);
       boolean needSync = history.getCurrentHistoryNode().requiresEngineSnapshot();
       if (history.getCurrentHistoryNode().next().isPresent())
         updateIsBest(history.getCurrentHistoryNode().next().get());
@@ -6020,7 +6087,6 @@ public class Board {
         modifyEnd();
         return HistoryNavigationMutation.NOT_MOVED;
       }
-      BoardHistoryNode previousCurrentNode = history.getCurrentHistoryNode();
       history.previous();
       advanceContextRevision();
       if (!needSync && !isHistoryAction(currentData)) {
@@ -6028,19 +6094,12 @@ public class Board {
       } else if (!needSync
           && currentData.lastMoveColor != Stone.EMPTY
           && shouldForwardHistoryNavigationToPrimaryEngine()) {
-        boolean nopass = false;
-        if (!Lizzie.leelaz.isKatago || Lizzie.leelaz.isSayuri) {
-          if (isPass && previousCurrentNode.previous().isPresent()) nopass = true;
-        }
-        if (!nopass) {
-          submitOrdinaryEngineForwarding(
-              Lizzie.leelaz,
-              () -> {
-                Lizzie.leelaz.undo(true, history.getData().blackToPlay);
-                return true;
-              });
-        }
-        else modifyEnd();
+        submitOrdinaryEngineForwarding(
+            Lizzie.leelaz,
+            () -> {
+              Lizzie.leelaz.undo(true, history.getData().blackToPlay);
+              return true;
+            });
       }
       HistoryNavigationMutation mutation = restoreAfterHistoryStep(needSync, false);
       finishLocalHistoryNavigation();
@@ -7868,6 +7927,11 @@ public class Board {
     } else {
       this.pass();
     }
+  }
+
+  /** In an engine game the engines alone decide whose turn it is, as in {@link #passOfTheUser}. */
+  public void changeNextTurnForTheUser() {
+    if (!Lizzie.engineGame.current().startingOrPlaying()) changeNextTurn();
   }
 
   public final int MINIMUM_LADDER_LENGTH_FOR_AUTO_CONTINUATION = 5;

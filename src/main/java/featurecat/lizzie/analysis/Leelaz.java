@@ -295,7 +295,7 @@ public class Leelaz {
       ordinaryLiveBoardForwardingContext = new ThreadLocal<>();
 
   /** Shares one response dependency across every position command in a compound restore. */
-  private final ThreadLocal<AnalysisStateLineage> positionRestoreLineageContext =
+  private final ThreadLocal<RestoreEndpointDependency> positionRestoreContext =
       new ThreadLocal<>();
 
   private final ThreadLocal<ReaderStreamBinding> positionRestoreBindingContext =
@@ -3238,6 +3238,13 @@ public class Leelaz {
    */
   LifecycleCompletionClaim tryBeginLifecycleCompletion(Object owner, Leelaz frozenMirror) {
     return LifecycleCompletionClaim.tryAcquire(this, owner, frozenMirror);
+  }
+
+  private boolean isGettingItsParametersBack() {
+    synchronized (engineArbitrationLock()) {
+      LifecycleCompletionClaim claim = lifecycleCompletionClaim;
+      return claim != null && claim.owner() instanceof EngineGameParameterSession;
+    }
   }
 
   private boolean hasLifecycleCompletionLocked() {
@@ -9880,7 +9887,15 @@ public class Leelaz {
       int participantIndex,
       AnalysisGameTerminal terminal) {
     if (!EngineManager.runIfCurrentEngineGamePostMoveToken(
-        turn, () -> markEngineGameAnalysisTerminal(terminal))) {
+        turn,
+        () -> {
+          markEngineGameAnalysisTerminal(terminal);
+          // Unlike after a genmove. It gets the board after the game, whose end withdraws the
+          // commands that still wait.
+          if (!turn.transaction.isGenmove()) {
+            turn.board.engineLacksTheBoard(turn.boardHistory, null);
+          }
+        })) {
       return;
     }
     Lizzie.engineGame.complete(
@@ -13855,14 +13870,16 @@ public class Leelaz {
       QueuedCommand command, ArrayDeque<QueuedCommand> targetQueue) {
     command.foregroundRestoreCommand = targetQueue == foregroundRestoreCommandQueue();
     ReaderStreamBinding binding = currentReaderStreamBinding();
+    RestoreEndpointDependency restore = positionRestoreContext.get();
     boolean positionMutation = analysisStateMutation(command.command) != AnalysisStateMutation.NONE;
     if (binding != null && (positionMutation || isUntrackedRulesWrite(command))) {
       EngineFollowController follow = Lizzie.engineFollowController;
       if (follow != null) follow.onPositionCommand(this);
+      if (restore != null) restore.hasSent = true;
     }
     if (binding != null
         && (positionMutation || startsNewAnalysisInfoPayload(command.command))) {
-      AnalysisStateLineage capturedRestoreLineage = positionRestoreLineageContext.get();
+      AnalysisStateLineage capturedRestoreLineage = restore == null ? null : restore.lineage;
       AnalysisStateLineage scopedLineage = capturedRestoreLineage;
       if (scopedLineage == null && command.restoreAdmission != null) {
         scopedLineage = command.restoreAdmission.lineageFor(this);
@@ -22131,13 +22148,6 @@ public class Leelaz {
   }
 
   public void playMove(Stone color, String move, boolean addPlayer, boolean blackToPlay) {
-    if ((!isKatago || isSayuri)
-        && "pass".equals(move)
-        && Lizzie.board.getHistory().getCurrentHistoryNode() != Lizzie.board.getHistory().getStart()
-        && Lizzie.board.getData().isPassNode()) {
-      this.setModifyEnd();
-      return;
-    }
     //		canGetGenmoveInfoGen = true;
     //	getGenmoveInfoPrevious = true;
     String colorString;
@@ -24435,17 +24445,17 @@ public class Leelaz {
   }
 
   private void withPositionRestoreContext(RestoreEndpointDependency dependency, Runnable commands) {
-    AnalysisStateLineage previousLineage = positionRestoreLineageContext.get();
+    RestoreEndpointDependency previousRestore = positionRestoreContext.get();
     ReaderStreamBinding previousBinding = positionRestoreBindingContext.get();
-    positionRestoreLineageContext.set(dependency.lineage);
+    positionRestoreContext.set(dependency);
     positionRestoreBindingContext.set(dependency.binding);
     try {
       commands.run();
     } finally {
-      if (previousLineage == null) {
-        positionRestoreLineageContext.remove();
+      if (previousRestore == null) {
+        positionRestoreContext.remove();
       } else {
-        positionRestoreLineageContext.set(previousLineage);
+        positionRestoreContext.set(previousRestore);
       }
       if (previousBinding == null) {
         positionRestoreBindingContext.remove();
@@ -24459,6 +24469,11 @@ public class Leelaz {
     private final Leelaz engine;
     private final ReaderStreamBinding binding;
     private final AnalysisStateLineage lineage;
+    /**
+     * Whether the restore that captured this has queued a command that changes the board. A change
+     * of the rules counts only if nothing else tracks its reply; see isUntrackedRulesWrite.
+     */
+    private volatile boolean hasSent;
 
     private RestoreEndpointDependency(
         Leelaz engine, ReaderStreamBinding binding, AnalysisStateLineage lineage) {
@@ -24576,7 +24591,8 @@ public class Leelaz {
               }
             });
       } catch (RuntimeException | Error failure) {
-        giveUp();
+        if (authority.hasSent || (mirror != null && mirror.hasSent)) giveUp();
+        else withdraw();
         throw failure;
       }
     }
@@ -24632,10 +24648,23 @@ public class Leelaz {
       return authority.isReplaced() || (mirror != null && mirror.isReplaced());
     }
 
+    /** Cancels this while an engine gets its own parameters back, after which it gets the board. */
+    public boolean giveWay() {
+      if (!authority.engine.isGettingItsParametersBack()
+          && (mirror == null || !mirror.engine.isGettingItsParametersBack())) return false;
+      cancel();
+      return true;
+    }
+
     /** Retires an owner capture that will not dispatch or complete. */
     public void cancel() {
       executed.set(true);
       confirmationStarted.set(true);
+      withdraw();
+    }
+
+    /** For one that has sent nothing. Whoever has taken the engines still brings them its board. */
+    private void withdraw() {
       if (sharedLifecycleOwner) finishConfirmation(null);
       else giveUp();
     }
@@ -25690,6 +25719,8 @@ public class Leelaz {
     private final ReaderStreamBinding binding;
     private final RestoreEndpointDependency dependency;
     private final AnalysisStateLineage lineage;
+    /** An engine gets its own parameters back whatever becomes of its board, which it gets after. */
+    private final boolean needsBoard;
     private final String command;
     private final Function<String, String> checkResponse;
     private final Runnable onSuccess;
@@ -25719,6 +25750,7 @@ public class Leelaz {
       this.binding = binding;
       this.dependency = dependency;
       this.lineage = dependency.lineage;
+      this.needsBoard = !engine.isGettingItsParametersBack();
       this.command = command;
       this.checkResponse = checkResponse;
       this.onSuccess = onSuccess;
@@ -25855,7 +25887,7 @@ public class Leelaz {
       }
       if ((command != null && !commandConfirmed.get())
           || (owner != null && !fenceConfirmed.get())
-          || !lineage.hasSuccessfulResponses()) {
+          || (needsBoard && !lineage.hasSuccessfulResponses())) {
         return;
       }
       if (!settled.compareAndSet(false, true)) {
@@ -25870,13 +25902,13 @@ public class Leelaz {
     }
 
     private String dependencyFailure() {
-      if (!dependency.isCurrent()) {
+      if (needsBoard ? !dependency.isCurrent() : !engine.isCurrentLiveEngineIncarnation(binding)) {
         return EngineGameCommandFailure.readerChanged();
       }
       if (owner != null && !EngineManager.isCurrentEngineGameTransaction(owner)) {
         return EngineGameCommandFailure.transactionLost();
       }
-      if (lineage.isFailed()) {
+      if (needsBoard && lineage.isFailed()) {
         return EngineGameCommandFailure.positionFailed();
       }
       return null;

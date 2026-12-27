@@ -6561,6 +6561,8 @@ class EngineManagerEngineGameStateMachineTest {
     assertTrue(white.resigned);
     assertEquals(2, board.getHistory().getMoveNumber());
     assertEquals(EngineManager.EngineGamePhase.CANCELLED, transaction.phase());
+    assertEquals("", white.commandText());
+    assertTrue(board.isEngineAlignmentPending(), "White was not told its pass");
   }
 
   @Test
@@ -6594,6 +6596,7 @@ class EngineManagerEngineGameStateMachineTest {
     assertEquals(EngineManager.EngineGamePhase.CANCELLED, transaction.phase());
     assertEquals("", black.commandText());
     assertEquals("", white.commandText());
+    assertTrue(board.isEngineAlignmentPending(), "Black was not told its move");
   }
 
   @Test
