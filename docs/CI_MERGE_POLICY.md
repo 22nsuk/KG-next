@@ -69,9 +69,11 @@ Acceptance integration(SGF UI·Linux CPU)은
 - 다른 job은 같은 이유로 빼지 않는다. 빼야 한다면 이 절처럼 이유·대가·보완을 적고
   CI·`ci_acceptance.py`·테스트·문서를 함께 고친다.
 
-### 자동 병합 직후 main CI가 없는 경우
+### 릴리스할 커밋에 전체 main CI가 없는 경우
 
-자동 병합 등으로 main에 들어간 커밋에 push CI가 없을 때는 같은 CI 워크플로를 수동으로 실행한다.
+자동 병합으로 들어간 커밋에는 push CI가 없고, 대부분의 병합에서는 push CI가
+[실행 job을 되풀이하지 않는다](#pr에서-시험한-내용-그대로면-main에서-되풀이하지-않기). 그런 커밋을
+릴리스하려면 같은 CI 워크플로를 수동으로 실행한다.
 PR head나 테스트 병합 SHA가 아니라 GitHub에 실제로 병합된 커밋의 40자리 SHA를 `SHA`에 넣는다.
 그 커밋이 아직 main 끝에 있을 때만 다음 명령으로 전체 CI를 시작할 수 있다.
 
@@ -83,7 +85,8 @@ gh workflow run ci.yml --repo 22nsuk/KG-next --ref main -f expected_sha="${SHA:?
 문서 변경도 모든 실행을 요구한다. main이 이미 이동했다면 이전 SHA를 새 결과로 대신하지 않는다.
 릴리스 후보를 다시 정하고 그 SHA의 검증을 마칠 때까지 릴리스하지 않는다.
 실행 요청은 성공 증거가 아니다. 같은 저장소의 `ci.yml` 실행 하나에서 main·대상 SHA·전체 성공과
-`ci-required`의 실제 성공을 확인한다. 개별 수동 검사나 PR 결과는 인정하지 않는다. macOS는 CI에 들지 않으므로
+`ci-required`의 실제 성공을 확인한다. 실행 job을 건너뛴 push CI도 전체 성공으로 보이므로 `java-linux` 같은
+실행 job이 `skipped`가 아니라 성공했는지 본다. 개별 수동 검사나 PR 결과는 인정하지 않는다. macOS는 CI에 들지 않으므로
 같은 SHA의 `native-clipboard-macos` 성공을 macOS Check 실행에서 따로 확인한다.
 
 ## 선택과 생략
@@ -168,10 +171,30 @@ Python 검사도 실행한다. 이 모듈은 portable scripts 그룹에서 repos
 
 측정 기록 예외는 실행 코드나 설정에 적용하지 않는다. `docs/`의 다른 JSON·CSV,
 코드·테스트·자원·엔진 카탈로그·빌드 도구·설정·알 수 없는 경로가 하나라도 바뀌면
-기존 전체 검사를 실행한다. main push와 merge queue의 `merge_group`도 항상 전체
-검사를 실행한다. merge queue 이벤트 지원은 queue를 활성화하는 설정이 아니다.
+기존 전체 검사를 실행한다. merge queue의 `merge_group`도 항상 전체 검사를 실행하고, main push는
+아래 절의 조건을 모두 확인했을 때만 생략한다. merge queue 이벤트 지원은 queue를 활성화하는 설정이 아니다.
 문서 PR에서는 native Windows·Java·desktop 실행을 생략하므로 플랫폼 검증을
 문서 PR마다 반복하지 않으며, 문서 소비 검사와 병합 후 main 전체 검사가 그 범위를 맡는다.
+
+### PR에서 시험한 내용 그대로면 main에서 되풀이하지 않기
+
+strict 규칙 때문에 병합한 내용은 PR에서 시험한 내용과 같다. 2026-12-23 이후 main 병합 85번이 모두 그랬고,
+main CI가 실패한 11번은 같은 내용이 PR에서는 통과했다. main CI는 다음 PR의 CI와 동시 job 한도 20개를 나눠
+써서, 겹치면 PR이 2~5분 더 걸렸다. 그래서 다음을 **모두** 확인한 main push는 실행 job을 건너뛴다.
+
+- push가 직전 main에 PR 하나를 병합한 커밋 하나다.
+- PR의 head가 직전 main을 모두 담고 있고, 병합한 트리가 head의 트리와 같다.
+- 그 head의 PR CI(`ci.yml`)가 성공했다. GitHub API로 확인한다.
+- PR이 문서만 바꾼 것이 아니다. 문서 PR은 실행 job을 돌리지 않았으므로 main이 맡는다.
+- `pom.xml`, Maven wrapper(`mvnw`, `.mvn/`), `.github/`가 바뀌지 않았다. PR은 main이 저장한 Maven 캐시를
+  읽기만 하므로, 캐시의 내용이나 이름이 바뀌는 병합은 main에서 돌려 저장한다.
+
+하나라도 아니거나 git·API 조회가 실패하면 전체를 실행한다. 이유는 `repository-checks`의 "Select required CI
+execution" 단계에 적힌다. 건너뛴 push도 `repository-checks`와 `ci-required`는 실행한다.
+
+- 대가: main에서 되풀이하던 만큼 불안정한 시험을 찾을 기회가 줄어든다. 불안정한 시험은 PR CI에서 찾는다.
+- 보완: 릴리스할 커밋은 [수동으로 전체를 실행한다](#릴리스할-커밋에-전체-main-ci가-없는-경우).
+- main push끼리는 서로 취소하지 않는다. 건너뛰는 push가 앞의 전체 실행을 취소하면 그 커밋의 결과와 캐시가 남지 않는다.
 
 `ci_acceptance.py`가 CI의 모든 실행 job의 결과를 한 곳에서
 판정한다. repository 검사가 성공하고 전체 실행 필요 출력(`acceptance_required`)이 정확히 `false`일 때만
@@ -264,8 +287,8 @@ main에 있는 동안, 게이트가 `auto`로 분류한 PR은 사람의 병합 �
   뒤처진 PR의 병합 요청은 GitHub이 거절한다. 게이트 코멘트에 거절 이유와 할 일(브랜치 갱신 명령 등)이 남는다.
   게이트가 브랜치를 직접 갱신하지는 않는다.
 - 대가: 병합은 워크플로 토큰(`GITHUB_TOKEN`)이 한다. GitHub은 이 토큰이 만든 push로 새
-  워크플로를 시작하지 않으므로, 자동 병합된 커밋에서는 main push CI가 돌지 않는다. 그 범위는 다음에
-  사람이 병합한 커밋의 main CI가 맡는다. macOS Check는 예약 실행이라 영향받지 않는다. 릴리스 전 확인은
+  워크플로를 시작하지 않으므로, 자동 병합된 커밋에서는 main push CI가 돌지 않는다. 그 내용은 strict
+  규칙에 따라 PR CI가 통과시킨 것과 같다. macOS Check는 예약 실행이라 영향받지 않는다. 릴리스 전 확인은
   [릴리스 체크리스트](RELEASE_CHECKLIST.md)대로 릴리스 커밋에서 한다.
 - 멈추기: PR 하나는 `gate:hold` 라벨을 붙인다. 전체는 `mode`를 `observe`로 되돌리고
   `pr-risk-gate-merge.yml`을 지운 PR을 병합한다(스킬의 `install.py --enforce off`).
@@ -337,7 +360,8 @@ GitHub Actions 실행이나 서버 규칙 활성화의 증거가 아니다.
 ## 운영 변경 판단
 
 - 플랫폼별 실제 네이티브 동작과 Java 17 호환성은 중복으로 간주하지 않는다.
-- PR 전체 diff를 검사하고 main push·merge queue는 전체 검증을 유지한다.
+- PR 전체 diff를 검사하고 merge queue는 전체 검증을 유지한다. main push는 같은 내용이 PR에서 통과한 것을
+  확인했을 때만 생략한다.
 - 사례 수 자체를 고정하기보다 이름별 실행·성공과 선택 목록의 중복·부분집합 관계를 검사한다.
   전체 JUnit 보고서의 실패·오류는 Maven 종료 코드와 별도로 거부한다. Headless에서 허용된
   선택적 GUI skip과 명시한 필수 사례의 skip은 구별한다.

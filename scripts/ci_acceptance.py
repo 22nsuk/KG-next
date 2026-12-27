@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Select CI execution on the PR diff and reject missing execution evidence."""
+"""Select CI execution on the PR diff or the merge, and reject missing execution evidence."""
 
 from __future__ import annotations
 
@@ -73,9 +73,63 @@ def require_main_recovery(event: Mapping[str, Any], repository: Path) -> None:
         raise ValueError("Manual CI checkout differs from expected_sha")
 
 
+def passed_in_pull_request(head: str) -> bool:
+    """Ask GitHub whether a pull-request run of ci.yml succeeded for this head."""
+    runs = json.loads(subprocess.run(
+        ["gh", "api", f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/workflows/ci.yml/runs"
+         f"?event=pull_request&status=success&head_sha={head}&per_page=100"],
+        check=True, capture_output=True, text=True, encoding="utf-8", timeout=60,
+    ).stdout)["workflow_runs"]
+    return any(run["head_sha"] == head and run["event"] == "pull_request"
+               and run["conclusion"] == "success" for run in runs)
+
+
+def needs_main_run(path: str) -> bool:
+    """PRs only read the Maven caches of main, so a change to what they hold or are named runs there."""
+    return path in {"pom.xml", "mvnw", "mvnw.cmd"} or path.startswith((".mvn/", ".github/"))
+
+
+def untested_push(event: Mapping[str, Any], repository: Path) -> str:
+    """Say why a push to main needs every job, or nothing when its pull request ran them on this tree."""
+    def git(*args: str) -> str:
+        return subprocess.run(["git", *args], cwd=repository, check=True, capture_output=True,
+                              text=True, encoding="utf-8", errors="surrogateescape", timeout=60).stdout
+
+    try:
+        head = git("rev-parse", "--verify", "HEAD").strip()
+        if (os.environ.get("GITHUB_REF") != "refs/heads/main" or os.environ.get("GITHUB_SHA") != head
+                or event["after"] != head):
+            return "the checkout is not the commit pushed to main"
+        parents = git("show", "-s", "--format=%P", head).split()
+        if len(parents) != 2 or parents[0] != event["before"]:
+            return "the push is not one merge into the previous main"
+        base, tested = parents
+        # CI tests the merge of a head into main, which is the head's own tree if the head has main.
+        if git("merge-base", base, tested).strip() != base:
+            return "the pull request did not have the latest main"
+        if git("rev-parse", f"{head}^{{tree}}") != git("rev-parse", f"{tested}^{{tree}}"):
+            return "the merge differs from the head of the pull request"
+        paths = [path for path in git("diff", "--no-ext-diff", "--no-textconv", "--name-only",
+                                      "--no-renames", "-z", base, head, "--").split("\0") if path]
+        if documentation_only(paths):
+            return "the pull request changed only documents and ran only their checks"
+        if any(needs_main_run(path) for path in paths):
+            return "the build or the workflows changed, and pull requests use the caches of main"
+        if not passed_in_pull_request(tested):
+            return "no successful CI run of the pull request was found"
+    except (KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError) as failure:
+        return f"the merge could not be compared with its pull request: {failure!r}"
+    return ""
+
+
 def acceptance_required(event_name: str, event: Mapping[str, Any], repository: Path) -> bool:
-    if event_name in {"push", "merge_group"}:
+    if event_name == "merge_group":
         return True
+    if event_name == "push":
+        reason = untested_push(event, repository)
+        print(f"Every job runs: {reason}" if reason else
+              "Not repeated: CI passed on this tree in the pull request. A release needs a manual full run.")
+        return bool(reason)
     if event_name == "workflow_dispatch":
         require_main_recovery(event, repository)
         return True

@@ -66,10 +66,9 @@ class SelectionTest(unittest.TestCase):
     def test_no_changed_files_need_only_repository_checks(self):
         self.assertTrue(ci.documentation_only([]))
 
-    def test_main_and_merge_queue_run_all_acceptance(self):
+    def test_merge_queue_runs_all_acceptance(self):
         with mock.patch.object(ci, "changed_paths", side_effect=AssertionError("must not diff")):
-            for event in ("push", "merge_group"):
-                self.assertTrue(ci.acceptance_required(event, {}, ROOT))
+            self.assertTrue(ci.acceptance_required("merge_group", {}, ROOT))
 
     def test_unsupported_event_or_unbound_dispatch_fails_instead_of_skipping(self):
         for event in ("repository_dispatch", "workflow_dispatch"):
@@ -233,6 +232,90 @@ class GitDiffTest(unittest.TestCase):
         result = plan(sha)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(output.read_text(), "acceptance_required=true\n")
+
+    def merge(self, *paths, onto=None):
+        """Merges a branch with these files into main and returns its head and the push event."""
+        self.git("switch", "-qc", "topic")
+        for path in paths:
+            self.write(path, "changed\n")
+        head = self.commit()
+        self.git("switch", "-q", "main")
+        if onto:
+            self.write(onto, "changed\n")
+            self.commit()
+        before = self.git("rev-parse", "HEAD")
+        self.git("merge", "-q", "--no-ff", "-m", "merge", "topic")
+        return head, {"before": before, "after": self.git("rev-parse", "HEAD")}
+
+    def runs_all(self, event, passed=None, **environment):
+        """Whether the push runs every job, when GitHub says that CI passed for the head ``passed``."""
+        environment = {"GITHUB_REF": "refs/heads/main",
+                       "GITHUB_SHA": self.git("rev-parse", "HEAD")} | environment
+        with mock.patch.dict(os.environ, environment), mock.patch("builtins.print"), \
+                mock.patch.object(ci, "passed_in_pull_request", side_effect=lambda head: head == passed):
+            return ci.acceptance_required("push", event, self.repo)
+
+    def test_a_merge_of_a_tested_pull_request_is_not_repeated(self):
+        head, event = self.merge("src/main/java/New.java", "docs/guide.md")
+        self.assertFalse(self.runs_all(event, head))
+        self.assertTrue(self.runs_all(event), "GitHub knows no successful run")
+        for wrong in ({}, event | {"after": head}, event | {"before": head}):
+            self.assertTrue(self.runs_all(wrong, head), wrong)
+        for environment in ({"GITHUB_REF": "refs/heads/topic"}, {"GITHUB_SHA": head}):
+            self.assertTrue(self.runs_all(event, head, **environment), environment)
+
+    def test_a_merge_that_differs_from_the_tested_tree_runs_all(self):
+        head, event = self.merge("src/main/java/New.java", onto="src/main/java/Other.java")
+        self.assertTrue(self.runs_all(event, head), "main had another commit")
+
+    def test_a_head_without_the_latest_main_runs_all_even_with_the_same_tree(self):
+        # CI may have tested it with an older main, so the tree it ran on is not known.
+        head, event = self.merge("src/main/java/New.java", "src/main/java/Same.java", onto="src/main/java/Same.java")
+        self.assertEqual(self.git("rev-parse", "HEAD^{tree}"), self.git("rev-parse", f"{head}^{{tree}}"))
+        self.assertTrue(self.runs_all(event, head))
+
+    def test_a_merge_changed_by_hand_runs_all(self):
+        head, event = self.merge("src/main/java/New.java")
+        self.write("src/main/java/New.java", "by hand\n")
+        self.git("add", "--all")
+        self.git("commit", "-q", "--amend", "-m", "merge")
+        self.assertTrue(self.runs_all(event | {"after": self.git("rev-parse", "HEAD")}, head))
+
+    def test_a_push_without_a_single_merge_runs_all(self):
+        head, event = self.merge("src/main/java/New.java")
+        self.assertTrue(self.runs_all(event | {"before": self.git("commit-tree", "-m", "x", "HEAD^{tree}")}, head))
+        self.write("src/main/java/Direct.java", "direct\n")
+        direct = self.commit()
+        self.assertTrue(self.runs_all({"before": event["after"], "after": direct}, direct))
+
+    def test_what_the_pull_request_did_not_run_or_save_runs_on_main(self):
+        for path in ("docs/guide.md", "pom.xml", "mvnw", ".mvn/wrapper/maven-wrapper.properties",
+                     ".github/workflows/ci.yml", ".github/actions/maven-setup/action.yml"):
+            with self.subTest(path=path):
+                self.git("switch", "-q", "main")
+                self.git("reset", "-q", "--hard", self.base)
+                self.git("branch", "-qD", "topic") if self.git("branch", "--list", "topic") else None
+                head, event = self.merge(path)
+                self.assertTrue(self.runs_all(event, head))
+
+    def test_a_failed_question_to_github_runs_all(self):
+        _, event = self.merge("src/main/java/New.java")
+        for failure in (OSError("no gh"), subprocess.CalledProcessError(1, "gh"),
+                        subprocess.TimeoutExpired("gh", 60), ValueError("not JSON"), KeyError("workflow_runs")):
+            with self.subTest(failure=failure), mock.patch("builtins.print"), \
+                    mock.patch.dict(os.environ, {"GITHUB_REF": "refs/heads/main", "GITHUB_SHA": event["after"]}), \
+                    mock.patch.object(ci, "passed_in_pull_request", side_effect=failure):
+                self.assertTrue(ci.acceptance_required("push", event, self.repo))
+
+    def test_only_a_successful_pull_request_run_of_the_head_counts(self):
+        run = {"head_sha": self.base, "event": "pull_request", "conclusion": "success"}
+        for runs, passed in (([run], True), ([], False), ([run | {"head_sha": "0" * 40}], False),
+                             ([run | {"event": "push"}], False), ([run | {"conclusion": "failure"}], False)):
+            answer = mock.Mock(stdout=json.dumps({"workflow_runs": runs}))
+            with self.subTest(runs=runs), mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "owner/project"}), \
+                    mock.patch.object(ci.subprocess, "run", return_value=answer) as gh:
+                self.assertEqual(ci.passed_in_pull_request(self.base), passed)
+                self.assertIn(f"head_sha={self.base}", gh.call_args.args[0][2])
 
     def test_documentation_commit_skips(self):
         self.write("docs/한국어 문서.md", "documentation\n")
@@ -550,6 +633,9 @@ printf '%s' "$answer"
         repository = jobs["repository-checks"]
         self.assertNotRegex(repository, r"(?m)^    (?:if|needs):")
         self.assertIn("python3 scripts/ci_acceptance.py plan", repository)
+        # The plan asks GitHub for the pull request's run.
+        self.assertIn("    permissions:\n      actions: read\n      contents: read\n", repository)
+        self.assertIn("          GH_TOKEN: ${{ github.token }}\n", repository)
         self.assertIn("--profile portable --group repository --require-clean", repository)
         for name in ci.EXECUTION_JOBS:
             with self.subTest(job=name):
@@ -567,7 +653,8 @@ printf '%s' "$answer"
         dispatch = triggers.split("      expected_sha:\n", 1)[1]
         self.assertIn("        required: true", dispatch)
         self.assertIn("        type: string", dispatch)
-        self.assertIn("github.event_name == 'workflow_dispatch' && github.run_id || github.ref", text)
+        # A main push that repeats nothing must not cancel an earlier one that runs everything.
+        self.assertIn("github.event_name != 'pull_request' && github.run_id || github.ref", text)
         self.assertNotIn("paths:", triggers)
         self.assertNotIn("paths-ignore:", triggers)
         self.assertNotIn("pull_request_target", triggers)
