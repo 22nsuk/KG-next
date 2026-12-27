@@ -90,22 +90,24 @@ gh workflow run ci.yml --repo 22nsuk/KG-next --ref main -f expected_sha="${SHA:?
 
 ### 시간이 긴 job은 나눠 실행
 
-`java-linux`와 `java-windows`는 matrix로 세 묶음, `desktop-smoke`는 두 묶음으로 실행한다. `rest`는 다른 묶음의
-목록에 없는 전부다. 새 시험 클래스는 따로 등록하지 않아도 정확히 한 묶음에서 실행된다.
+`java-linux`와 `java-windows`는 matrix로 네 묶음, `desktop-smoke`는 두 묶음으로 실행한다. `rest`는 다른 묶음의
+목록에 없는 전부다. 새 시험은 따로 등록하지 않아도 정확히 한 묶음에서 실행된다.
 
 | job | 목록 묶음 | `rest` |
 | --- | --- | --- |
-| `java-linux`, `java-windows` | `engine`: `run_local_ci.py`의 `JAVA_ENGINE_PACKAGES`(`analysis`, `util`) 아래의 클래스에서 `lifecycle`을 뺀 것<br>`lifecycle`: 그중 가장 오래 걸리는 `JAVA_LIFECYCLE_CLASS` 하나 | 나머지 클래스와 모든 `*IT` |
+| `java-linux`, `java-windows` | `engine`: `run_local_ci.py`의 `JAVA_ENGINE_PACKAGES`(`analysis`, `util`) 아래의 클래스에서 `JAVA_LIFECYCLE_CLASS`를 뺀 것<br>`lifecycle-1`, `lifecycle-2`: 그중 가장 오래 걸리는 `JAVA_LIFECYCLE_CLASS` 하나를 메서드 이름의 끝 글자로 나눈 것. 앞 묶음은 `a`~`e`로 끝나는 메서드, 뒤 묶음은 나머지 전부 | 나머지 클래스와 모든 `*IT` |
 | `desktop-smoke` | `races`: `DESKTOP_RACE_METHODS`의 클래스를 한 번 전부 실행한 뒤, 경쟁 사례를 두 번 더 실행 | `DESKTOP_TESTS`의 나머지 클래스 |
 
 - `ci-required`의 `needs`와 `EXECUTION_JOBS`의 이름은 그대로다. 모든 묶음이 성공해야 그 job이 `success`가 된다.
 - Java 묶음은 끝날 때 보고서를 소스와 대조한다. 자기 몫인데 보고서가 없는 클래스나 다른 묶음의 클래스가
-  있으면 실패한다. `test_run_local_ci.py`는 모든 묶음의 선택 규칙을 실제 시험 소스에 적용해 겹침과 누락이
-  없는지 보고, `test_ci_acceptance.py`는 `ci.yml`이 모든 묶음을 한 번씩 실행하는지 본다.
+  있으면 실패한다. `lifecycle-1`과 `lifecycle-2`는 메서드까지 같은 방법으로 대조한다.
+  `test_run_local_ci.py`는 모든 묶음의 선택 규칙을 실제 시험 소스에 적용해 겹침과 누락이 없는지 보고,
+  `test_ci_acceptance.py`는 `ci.yml`이 모든 묶음을 한 번씩 실행하는지 본다.
 - 산출물 이름 끝에는 묶음 이름이 붙는다(예: `windows-java-diagnostics-engine`).
 - 로컬에서 `--part` 없이 실행하면 지금처럼 전부 실행한다.
-- 묶음을 더 늘리기 전에 동시에 실행할 수 있는 job 수(계정 전체에서 20개)를 함께 계산한다. PR 한 건이 21개를
-  쓰므로, 병합 직후 main의 CI와 겹치면 job을 늘린 만큼 기다리는 시간도 늘어난다.
+- 묶음을 더 늘리기 전에 동시에 실행할 수 있는 job 수(계정 전체에서 20개)를 함께 계산한다. PR 한 건이 23개를
+  쓰므로(짧은 job이 먼저 끝나 한꺼번에 도는 것은 이보다 적다), 병합 직후 main의 CI와 겹치면 job을 늘린 만큼
+  기다리는 시간도 늘어난다.
 
 ### 기본 검사의 실행 횟수와 책임
 
