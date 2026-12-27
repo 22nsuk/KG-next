@@ -715,25 +715,20 @@ public final class EngineGameParameterSession {
     try {
       for (Original original : taken.keySet()) {
         if (claims.containsKey(original)) continue;
-        if (!original.engine().isCurrentLiveEngineIncarnation(original.incarnation())) {
-          String gone = original.label() + ": " + text("EngineGameParameters.processChanged");
-          failures.add(gone);
-          LOG.warn("Engine-game parameter restore failed: {}", gone);
-        } else {
-          // It takes no commands until it is started again.
-          failRestore(
-              original,
-              original.label() + ": " + text("EngineGameParameters.updateFailedDetail"),
-              failures);
-        }
+        // A process that has ended took them with it: the engine starts with its own parameters.
+        if (!original.engine().isCurrentLiveEngineIncarnation(original.incarnation())) continue;
+        // It takes no commands until it is started again.
+        failRestore(
+            original,
+            original.label() + ": " + text("EngineGameParameters.updateFailedDetail"),
+            failures);
       }
       // From here on these engines drop the moves they are sent, and may have dropped some already.
       // A game that begins after this check replaces the history.
       Board shown = Lizzie.board;
-      BoardHistoryList history = shown == null ? null : shown.getHistory();
       if (shown != null && keepsTheBoardFromAnEngine()) {
-        shown.engineLacksTheBoard(history, shown.capturePonderForHistoryReplacement());
-        sendBoard = () -> shown.sendBoardAfterParameterRestore(history);
+        shown.engineLacksTheBoard(shown.getHistory());
+        sendBoard = shown::sendBoardAfterParameterRestore;
       }
       for (Map.Entry<Original, Leelaz.LifecycleCompletionClaim> entry : claims.entrySet()) {
         entry.getValue().runAsCompletionFenceOwner(() -> restoreOriginal(entry.getKey(), failures));

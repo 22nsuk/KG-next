@@ -3017,11 +3017,12 @@ public class LizzieFrame extends JFrame {
     return isAnaPlayingAgainstLeelaz && !bothSync;
   }
 
-  /** Whether a game by analysis has begun that nobody has paused. */
+  /** Whether a game by analysis has begun that nobody has paused. A score stops it as well. */
   public boolean isAnalysisGameGoingOn() {
     return isGameByAnalysis()
         && !isUserGameStarting()
         && !Leelaz.isGamePaused
+        && !isInScoreMode
         && !userAnalysisPaused;
   }
 
@@ -14765,7 +14766,9 @@ public class LizzieFrame extends JFrame {
       return;
     }
     pendingForegroundResumeAfterCleanup = false;
-    if (Lizzie.board != null && Lizzie.board.hasPendingRestorePonder()) return;
+    if (Lizzie.board != null
+        && (Lizzie.board.analyzesOnceTheEngineHasTheBoard()
+            || Lizzie.board.hasPendingRestorePonder())) return;
     if (Lizzie.board != null && Lizzie.board.getHistory().hasPendingManualRulesIntent()) {
       // Its completion owns rules publication and position convergence. Do not supersede it.
       return;

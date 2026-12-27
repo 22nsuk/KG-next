@@ -402,8 +402,8 @@ public class Leelaz {
   private boolean underPonder = false;
 
   /**
-   * The end of an engine game has stopped the analysis, which is still switched on, and nobody has
-   * asked for it since.
+   * The end of an engine game has stopped the analysis, which is still switched on, and the user
+   * has neither asked for it nor moved since.
    */
   private volatile boolean stoppedByEndOfEngineGame;
   public boolean canGetSummaryInfo = false;
@@ -3037,14 +3037,16 @@ public class Leelaz {
   }
 
   /**
-   * Whether the analysis is to go on by itself when the engine has the board again. It is not if
-   * the end of an engine game has stopped it, nor for a move of the user in a game in which the
-   * engine does not think meanwhile.
+   * To be called when this engine has the board that it lacked, but not in a game by analysis: see
+   * {@link #goOnWithAnalysisGame()}. The end of an engine game may have stopped the analysis.
    */
-  public boolean isAnalysisToGoOn() {
-    return isPondering
-        && !stoppedByEndOfEngineGame
-        && (!Lizzie.frame.isAnaPlayingAgainstLeelaz || searchesNowInAnalysisGame());
+  public void goOnWithAnalysis() {
+    if (isPondering && !stoppedByEndOfEngineGame) ponderIfAnalysisControlAllows();
+  }
+
+  /** Another position is shown, which is analyzed again if the analysis is switched on. */
+  public void userHasMovedOn() {
+    stoppedByEndOfEngineGame = false;
   }
 
   /** Whether the stones of a new game may be asked for; see AwaitedEngineMove. */
@@ -3053,15 +3055,6 @@ public class Leelaz {
         && !isGettingItsParametersBack()
         && !lacksTheBoard()
         && AwaitedEngineMove.isAtTheBoard(this);
-  }
-
-  /** Whether this process still owes a move or the stones of a handicap game, wanted or not. */
-  private boolean isChoosingAMove() {
-    AwaitedEngineMove move = unansweredMove;
-    ManualGenmoveRequest manual = manualGenmoveRequestOwner;
-    return (move != null && move.isBeingAnswered())
-        || (manual != null && isCurrentLiveEngineIncarnation(manual.binding))
-        || owesHandicapStones();
   }
 
   /** Its position is not known until it has replied, also when the game is over by then. */
@@ -3373,16 +3366,19 @@ public class Leelaz {
    * Like {@link #tryBeginLifecycleCompletion}, for an engine that is to get its own parameters
    * back. If somebody else has this engine, returns null and runs {@code whenFree} once nobody has
    * it any more, before the engine does anything else. That may be under engine locks, and yet
-   * another owner may have come first. The same goes for an engine that chooses a move: it reads
-   * nothing until then, and would be taken out of use for not replying in time. That it is done is
-   * noticed a moment later.
+   * another owner may have come first. The same goes for an engine that chooses a move or the
+   * stones of a handicap game: it reads nothing until then, and would be taken out of use for not
+   * replying in time. That it is done, or that the user has gone on with another engine, is noticed
+   * a moment later.
    */
   LifecycleCompletionClaim beginParameterRestore(
       EngineGameParameterSession parameters, Runnable whenFree) {
     synchronized (engineArbitrationLock()) {
       // Within the lock, which the request for a move needs as well.
-      if (isChoosingAMove()) {
-        runOnceOver(this::isChoosingAMove, whenFree);
+      java.util.function.BooleanSupplier isChoosing =
+          () -> isChoosingForTheUser(currentReaderStreamBinding(), System.nanoTime());
+      if (isChoosing.getAsBoolean()) {
+        runOnceOver(isChoosing, whenFree);
         return null;
       }
       LifecycleCompletionClaim claim = tryBeginLifecycleCompletion(parameters, null);
@@ -6257,10 +6253,10 @@ public class Leelaz {
     private final SnapshotFileAccessKind snapshotFileAccessKind;
     private volatile Object analysisOutputRecoveryToken;
 
-    /** The last request for a move, until its reply has ended; see isThinkingAboutMove. */
+    /** The last request for a move or stones, until its reply has ended; see isThinkingAboutMove. */
     private volatile PendingResponseHandler moveRequest;
 
-    /** As above, but until the engine is brought to another board; see FollowPrimary. */
+    /** The last one for a move, until the engine is brought to another board; see FollowPrimary. */
     private volatile PendingResponseHandler ownMoveRequest;
 
     /** By System.nanoTime, null before the first move. */
@@ -10168,7 +10164,7 @@ public class Leelaz {
           // Unlike after a genmove. It gets the board after the game, whose end withdraws the
           // commands that still wait.
           if (!turn.transaction.isGenmove()) {
-            turn.board.engineLacksTheBoard(turn.boardHistory, null);
+            turn.board.engineLacksTheBoard(turn.boardHistory);
           }
         })) {
       return;
@@ -14247,15 +14243,16 @@ public class Leelaz {
     return limit - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - moved);
   }
 
-  /**
-   * The user waits for nothing that an engine does after another one has taken its place, and an
-   * engine game waits for the moves of its engines itself.
-   */
+  /** An engine game waits for the moves of its engines itself. */
   private boolean isBusyWithMove(ReaderStreamBinding binding, long since) {
+    return isChoosingForTheUser(binding, since) && !EngineManager.hasActiveEngineGameTransaction();
+  }
+
+  /** The user waits for nothing that an engine does after another one has taken its place. */
+  private boolean isChoosingForTheUser(ReaderStreamBinding binding, long since) {
     return enginesInFront().contains(this)
         && isCurrentLiveEngineIncarnation(binding)
-        && isThinkingAboutMove(binding, since)
-        && !EngineManager.hasActiveEngineGameTransaction();
+        && isThinkingAboutMove(binding, since);
   }
 
   private static List<Leelaz> enginesInFront() {
@@ -15631,9 +15628,11 @@ public class Leelaz {
         finishRejectedCommandBeforeOutputWrite(queuedCommand, pendingHandler);
         return null;
       }
-      if (!queuedCommand.isEngineGameCommand()
-          && GtpCommandText.parse(command).playsGeneratedMove()) {
+      GtpCommandText request = GtpCommandText.parse(command);
+      if (!queuedCommand.isEngineGameCommand() && request.asksForAChoice()) {
         outputBinding.moveRequest = pendingHandler;
+      }
+      if (!queuedCommand.isEngineGameCommand() && request.playsGeneratedMove()) {
         outputBinding.ownMoveRequest = pendingHandler;
       } else if (startsFreshAnalysisStateLineage(command)) {
         outputBinding.ownMoveRequest = null;
@@ -16510,20 +16509,26 @@ public class Leelaz {
     return true;
   }
 
-  /** Whether this process still has to reply with a move that it was asked for before that. */
+  /** Whether this process still has to reply with a move or stones that it was asked for by then. */
   private boolean isThinkingAboutMove(ReaderStreamBinding binding, long since) {
-    PendingResponseHandler request = binding.moveRequest;
-    if (request != null
-        && request.queuedCommand.createdAt - since < 0
-        && !request.queuedCommand.isCancelledBeforeOutputWrite()) return true;
+    // In the order in which a request goes through them, so that none is missed on its way.
     synchronized (commandQueue()) {
+      if (asksForAChoice(normalCommandBeingSent, since)) return true;
       for (QueuedCommand queued : commandQueue()) {
-        if (queued.createdAt - since < 0
-            && !queued.isEngineGameCommand()
-            && GtpCommandText.parse(queued.command).playsGeneratedMove()) return true;
+        if (asksForAChoice(queued, since)) return true;
       }
     }
-    return false;
+    PendingResponseHandler request = binding.moveRequest;
+    return request != null
+        && request.queuedCommand.createdAt - since <= 0
+        && !request.queuedCommand.isCancelledBeforeOutputWrite();
+  }
+
+  private static boolean asksForAChoice(QueuedCommand command, long since) {
+    return command != null
+        && command.createdAt - since <= 0
+        && !command.isEngineGameCommand()
+        && GtpCommandText.parse(command.command).asksForAChoice();
   }
 
   /**
@@ -22959,7 +22964,8 @@ public class Leelaz {
     boolean used = resigned || awaited.place(reply);
     if (!used) awaited.notUsed();
     synchronized (this) {
-      if (stopPonder && !resigned) isPondering = false;
+      // The user may have begun an analysis since, or a game by analysis.
+      if (stopPonder && used && !resigned) isPondering = false;
       // The user may have moved again in the meantime.
       if (unansweredMove == null) isThinking = false;
     }
