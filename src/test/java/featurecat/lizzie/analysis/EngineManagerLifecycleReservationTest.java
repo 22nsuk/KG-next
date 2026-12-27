@@ -5317,6 +5317,71 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** The restore of its earlier process ends late, and says nothing about the new one. */
+  @ParameterizedTest
+  @CsvSource({"A, the user", "B, the user", "A, itself", "B, itself"})
+  void theOtherEngineOfAFailedRestartStaysInUseAfterARestartOfItsOwn(
+      String name, String restartedBy, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      OrderedStartLeelaz other = game.created.get(name);
+      boolean primary = name.equals("A");
+      beginWithTwoStones(game);
+      for (OrderedStartLeelaz each : game.created.values()) each.restoreTimeoutMillis = 20_000L;
+      Path hold = Files.createFile(GameGtpFixture.hold(game.directory, name));
+      failToRestart(game, primary ? "B" : "A");
+      awaitCondition(() -> awaitsRestore(other), () -> "no restore waits, " + game, 15);
+      Process hanging = processOf(other);
+      game.change(
+          () -> {
+            if (restartedBy.equals("itself")) restartByItself(other);
+            else if (primary) game.pair.manager.reStartEngine();
+            else game.pair.manager.reStartEngine2();
+          });
+      awaitCondition(
+          () -> processOfOrNull(other) != hanging, () -> "no new process, " + game, 15);
+      Files.delete(hold);
+      if (restartedBy.equals("the user")) {
+        awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.ACTIVE);
+      }
+      awaitCondition(
+          () -> other.isLifecycleFree() && !other.awaitsMissedMoves(),
+          () -> "still restarting, " + game,
+          15);
+      assertTrue(other.isLoaded(), () -> "out of use after its restart, " + game);
+      awaitCondition(
+          () -> game.known(other).equals(PairGame.shown()),
+          () -> "another board, " + game + ", told " + game.told(name, ""),
+          15);
+    }
+  }
+
+  /** The game brings its own board to its engines, and has begun while this one was thinking. */
+  @Test
+  void theOtherEngineOfAFailedRestartIsLeftToTheEngineGameThatHasBegun(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    Field active = EngineManager.class.getDeclaredField("activeEngineGameTransaction");
+    active.setAccessible(true);
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      OrderedStartLeelaz other = game.created.get("B");
+      game.userPlays(2, 2);
+      game.awaitAsked("A", 1);
+      game.awaitAsked("B", 1);
+      failToRestart(game, "A");
+      assertTrue(other.awaitsMissedMoves(), game::toString);
+      int before = game.told("B", "clear_board").size();
+      active.set(null, allocate(EngineManager.EngineGameOwnerTransaction.class));
+      try {
+        game.replies("B", "Q16");
+        awaitCondition(() -> !other.awaitsMissedMoves(), () -> "still waits, " + game, 15);
+        assertEquals(before, game.told("B", "clear_board").size(), game::toString);
+        assertTrue(other.isLoaded(), game::toString);
+      } finally {
+        active.set(null, null);
+      }
+    }
+  }
+
   private static void openARecordWithSetupStones(PairGame game) throws Exception {
     SwingUtilities.invokeAndWait(() -> Lizzie.frame.isPlayingAgainstLeelaz = false);
     Lizzie.config.loadSgfLast = true;

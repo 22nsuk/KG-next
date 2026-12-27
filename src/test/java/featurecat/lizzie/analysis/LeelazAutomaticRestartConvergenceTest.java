@@ -804,6 +804,9 @@ class LeelazAutomaticRestartConvergenceTest {
       assertEquals(1, completionCount.get());
       assertFalse(engine.isLoaded());
       assertTrue(mirror.isLoaded(), "the mirror has not failed");
+      assertTrue(
+          waitForLoadSgfCount(mirror, 2, ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
+          "the mirror must get the board alone");
       setField(engine, "engineStateUnrestored", false);
       assertTrue(engineModeAdmissionOpen(engine));
       assertTrue(engineModeAdmissionOpen(mirror));
@@ -1173,6 +1176,9 @@ class LeelazAutomaticRestartConvergenceTest {
           "only the frozen route executes before the rejected reacquire");
       assertFalse(engine.isLoaded(), "the rejected reacquire must fail closed");
       assertTrue(mirror.isLoaded(), "the mirror has not failed");
+      assertTrue(
+          waitForLoadSgfCount(mirror, 2, ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
+          "the mirror must get the board alone");
       assertEquals(0, engine.readyCount.get(), "no ready after a rejected reacquire");
       assertEquals(0, engine.resumeCount.get(), "no ponder resume after a rejected reacquire");
       assertEquals(0, engine.analyzeCount.get(), "no analysis after a rejected reacquire");
@@ -1808,6 +1814,9 @@ class LeelazAutomaticRestartConvergenceTest {
       assertTrue(completed.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       assertFalse(engine.isLoaded());
       assertTrue(mirror.isLoaded(), "the mirror has not failed");
+      assertTrue(
+          waitForLoadSgfCount(mirror, 2, ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
+          "the mirror must get the board alone");
       assertTrue(
           admissionOpenInCompletion.get(),
           "a synchronous fence start failure must release the claim before completion");

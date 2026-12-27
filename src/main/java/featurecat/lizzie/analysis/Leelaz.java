@@ -20346,23 +20346,34 @@ public class Leelaz {
      */
     private void bringMirrorToTheBoard() {
       if (board == null || mirrorInUse() == null) return;
+      ReaderStreamBinding restored = frozenMirror.readerStreamBinding;
       frozenMirror.beginMissedMoveRestore();
       Runnable restore =
-          () -> board.resendMoveToEachEngine(frozenMirror, null, this::mirrorRestoreEnded);
+          () -> {
+            // An engine game brings its own board to its engines, and the next one after its end.
+            if (EngineManager.hasActiveEngineGameTransaction()) mirrorRestoreEnded(restored, false);
+            else {
+              board.resendMoveToEachEngine(
+                  frozenMirror, null, confirmed -> mirrorRestoreEnded(restored, confirmed));
+            }
+          };
       completionClaim.runAfterEndpointRelease(
           () -> {
             // The restore would give up a loadsgf that has to wait for a long move.
-            if (frozenMirror.isBusyWithMove(frozenMirror.readerStreamBinding, System.nanoTime())) {
-              frozenMirror.afterItsReplies(() -> true, restore);
+            if (frozenMirror.isBusyWithMove(restored, System.nanoTime())) {
+              frozenMirror.afterItsReplies(
+                  () -> !EngineManager.hasActiveEngineGameTransaction(), restore);
             } else {
               restore.run();
             }
           });
     }
 
-    /** Without the board it is not used, unless somebody else has yet to bring it one. */
-    private void mirrorRestoreEnded(boolean confirmed) {
+    /** Without the board this process is not used, unless somebody else has yet to bring it one. */
+    private void mirrorRestoreEnded(ReaderStreamBinding restored, boolean confirmed) {
       if (!confirmed
+          && frozenMirror.readerStreamBinding == restored
+          && !EngineManager.hasActiveEngineGameTransaction()
           && enginesInFront().contains(frozenMirror)
           && frozenMirror.isLifecycleFree()
           && frozenMirror.awaitedBoardConfirmations.get() == 0
@@ -20387,7 +20398,7 @@ public class Leelaz {
       }
       if (reached == AutomaticRestartState.CONVERGING
           || reached == AutomaticRestartState.FENCE_PENDING) {
-        // The mirror takes part in the restore by now; breaking it off would close the mirror too.
+        // The mirror takes part in the restore by now; breaking it off would make it need another.
         completionClaim.runAfterEndpointRelease(this::stopRemovedEngine);
         return;
       }
