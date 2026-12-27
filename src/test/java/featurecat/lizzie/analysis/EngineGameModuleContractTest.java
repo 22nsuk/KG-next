@@ -851,10 +851,16 @@ class EngineGameModuleContractTest {
               Lizzie.config.txtKataEnginePDA = "0.25";
               menu.setPdaAndWrn(0.25, 0.3);
               menu.refreshBreadthAdmission();
-              menu.txtGfPDA.addPropertyChangeListener(
-                  "enabled", event -> {
-                    if (Boolean.TRUE.equals(event.getNewValue())) editorsReleased.complete(null);
-                  });
+              // A refresh that began before the parameters were given back can end after that. It
+              // releases one editor only, and the refresh that is queued next releases the other.
+              java.beans.PropertyChangeListener whenBothAreReleased =
+                  event -> {
+                    if (menu.txtWRN.isEnabled() && menu.txtGfPDA.isEnabled()) {
+                      editorsReleased.complete(null);
+                    }
+                  };
+              menu.txtWRN.addPropertyChangeListener("enabled", whenBothAreReleased);
+              menu.txtGfPDA.addPropertyChangeListener("enabled", whenBothAreReleased);
             } catch (ReflectiveOperationException failure) {
               throw new AssertionError(failure);
             }
