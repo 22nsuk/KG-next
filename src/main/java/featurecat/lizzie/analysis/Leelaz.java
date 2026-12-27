@@ -358,6 +358,8 @@ public class Leelaz {
   private boolean exclusiveGtpLifecycleQueueGate;
   private Object exclusiveGtpLifecycleOwner;
   private int exclusiveGtpLifecycleDepth;
+  /** How much of that depth are actions of the user interface; see hasOwnerThatAsks. */
+  private int engineModeReservations;
   private final Object foregroundRestoreLifecycleOwner = new Object();
   /**
    * Shared across engine instances so a successful later occupancy claim drops a delayed exclusive
@@ -3063,6 +3065,20 @@ public class Leelaz {
   private boolean isLifecycleFreeExceptFor(LifecycleCompletionClaim own) {
     synchronized (engineArbitrationLock()) {
       return isLifecycleFreeLocked(own);
+    }
+  }
+
+  /**
+   * Whether somebody holds this engine who asks for the missing move at the end, such as a change
+   * of the engines. An action of the user interface only keeps others out, and does not ask.
+   */
+  private boolean hasOwnerThatAsks() {
+    synchronized (engineArbitrationLock()) {
+      return !isLifecycleFreeLocked()
+          && (isWebTrialEngineBusy()
+              || exclusiveGtpSession != null
+              || hasLifecycleCompletionLocked()
+              || exclusiveGtpLifecycleDepth > engineModeReservations);
     }
   }
 
@@ -17410,7 +17426,16 @@ public class Leelaz {
       if (!beginExclusiveGtpLifecycleTransition(owner)) {
         return null;
       }
-      return new EngineModeReservation(this, owner);
+      engineModeReservations++;
+      EngineModeReservation reservation = new EngineModeReservation(this, owner);
+      reservation.isCounted = true;
+      return reservation;
+    }
+  }
+
+  private void endEngineModeReservation() {
+    synchronized (engineArbitrationLock()) {
+      engineModeReservations--;
     }
   }
 
@@ -19559,6 +19584,7 @@ public class Leelaz {
   public static class EngineModeReservation implements AutoCloseable {
     private Leelaz engine;
     private boolean webTrialEntry;
+    private boolean isCounted;
     private final Object owner;
 
     private EngineModeReservation(Leelaz engine, Object owner) {
@@ -19583,6 +19609,7 @@ public class Leelaz {
         try {
           reservedEngine.endExclusiveGtpLifecycleTransition(owner);
         } finally {
+          if (isCounted) reservedEngine.endEngineModeReservation();
           if (webTrialEntry) releaseWebTrialEntry();
         }
       }
@@ -24731,7 +24758,7 @@ public class Leelaz {
 
     private void finishConfirmation(Runnable onSuccess) {
       if (!finished.compareAndSet(false, true)) return;
-      boolean ownerAsks = !authority.engine.isLifecycleFree();
+      boolean ownerAsks = authority.engine.hasOwnerThatAsks();
       authority.lineage.finishRestoreOwner();
       if (mirror != null) mirror.lineage.finishRestoreOwner();
       try {

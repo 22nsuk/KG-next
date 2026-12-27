@@ -249,7 +249,11 @@ public class Board {
     }
   }
 
-  /** Nobody brings this record any more. The next step does, as after a restore that has failed. */
+  /**
+   * Nobody brings this record any more, so nobody waits for it either. The steps through a record
+   * whose rules the user has refused do not send it: the engine lacks it until another one is
+   * opened or the user accepts the rules.
+   */
   public synchronized void leaveEngineAlignment() {
     if (!navigationOwnsAlignment()) leftAlignment = pendingAlignment;
   }
