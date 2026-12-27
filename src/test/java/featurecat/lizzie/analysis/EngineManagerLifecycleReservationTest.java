@@ -5434,7 +5434,11 @@ class EngineManagerLifecycleReservationTest {
           () -> "still restarting, " + game,
           15);
       Files.deleteIfExists(hold);
-      assertFalse(secondary.isLoaded() && secondary.isStarted());
+      // The primary does not wait until the end of the process has been cleaned up.
+      awaitCondition(
+          () -> !(secondary.isLoaded() && secondary.isStarted()),
+          () -> "the other one is still in use, " + game,
+          15);
       assertTrue(primary.isLoaded(), () -> "the restarted one is out of use, " + game);
       awaitCondition(
           () -> game.known(primary).equals(PairGame.shown()),
