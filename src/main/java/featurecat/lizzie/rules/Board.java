@@ -35,6 +35,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -202,7 +203,6 @@ public class Board {
           try {
             restore = prepareLackedBoard(lacked, isNewRecord);
             if (restore != null && !restore.execute()) restore.applySuccessfulDisposition();
-            askForTheAwaitedMove();
           } catch (RuntimeException failure) {
             // A step that came in between sends the board itself.
             if (restore != null && restore.positionRestore.wasReplaced()) return;
@@ -220,6 +220,7 @@ public class Board {
     if (Lizzie.leelaz != null && Lizzie.leelaz.runAfterRestores(again)) return null;
     // Stones that a game without captures left without liberties cannot be sent.
     if (history.getData().retainsUncapturedStones() || !shouldRestoreAfterNavigation(false)) {
+      leftAlignment = pendingAlignment;
       return null;
     }
     // The end of the game has stopped the analysis. It only goes on for a user who has moved on.
@@ -248,6 +249,34 @@ public class Board {
     }
   }
 
+  /**
+   * Nobody brings this record any more, so nobody waits for it either. The steps through a record
+   * whose rules the user has refused do not send it: the engine lacks it until another one is
+   * opened or the user accepts the rules.
+   */
+  public synchronized void leaveEngineAlignment() {
+    if (!navigationOwnsAlignment()) leftAlignment = pendingAlignment;
+  }
+
+  /** Whether the engine in front is still to get this board, which it is not if that has failed. */
+  public boolean isOnItsWay() {
+    PendingAlignment pending = pendingAlignment;
+    return pending != null && pending.history() == history
+        && pending != leftAlignment && pending.rejectedAnchor() == null;
+  }
+
+  /**
+   * To be called when the board has changed, before the engine is told. What it is told while it
+   * still gets an earlier board ends up in the middle of that one, so it gets the board afterwards.
+   */
+  private synchronized boolean followsAnEarlierBoard(boolean isNewRecord) {
+    BoardHistoryList now = history;
+    if (Lizzie.board != this || Lizzie.leelaz == null
+        || !Lizzie.leelaz.runAfterRestores(() -> sendLackedBoard(now, isNewRecord))) return false;
+    engineLacksTheBoard(now, isNewRecord ? capturePonderForHistoryReplacement() : null);
+    return true;
+  }
+
   /** Test seam: after history-overwrite mutation, before engine forwarding. */
   public static volatile Runnable beforeHistoryOverwriteEngineForward;
 
@@ -268,6 +297,7 @@ public class Board {
     private final Board owner;
     private final BoardHistoryList history;
     private final PendingAlignment pendingAlignment;
+    private final PendingAlignment leftAlignment;
     private final int boardWidth;
     private final int boardHeight;
     private final Zobrist.TableSnapshot zobristTables;
@@ -297,6 +327,7 @@ public class Board {
       owner = board;
       history = board.history;
       pendingAlignment = board.pendingAlignment;
+      leftAlignment = board.leftAlignment;
       boardWidth = Board.boardWidth;
       boardHeight = Board.boardHeight;
       zobristTables = Zobrist.captureTables();
@@ -1064,6 +1095,7 @@ public class Board {
       throw new IllegalArgumentException("Board dimensions exceed the array index range");
 
     boolean resizeNeeded;
+    boolean follows;
     EngineForwardingPlan forwarding;
     synchronized (this) {
       resizeNeeded = width != boardWidth || height != boardHeight;
@@ -1074,12 +1106,14 @@ public class Board {
       boardHeight = height;
       Zobrist.init();
       forwarding = clearBoardState(false, endsOnlineGame, keptKomi);
+      follows = followsAnEarlierBoard(true);
       forceRefresh = true;
       forceRefresh2 = true;
     }
     // Engine forwarding and render work run outside the board monitor (no board -> engine lock
     // nesting); resize stays on the mutation-captured occupancy plan.
-    forwarding.withEngineResize(boardWidth, boardHeight).forward();
+    if (!follows) forwarding.withEngineResize(boardWidth, boardHeight);
+    forwarding.forward();
     Lizzie.frame.redrawBoardrendererBackground();
     Lizzie.frame.refresh();
     return true;
@@ -1122,8 +1156,12 @@ public class Board {
     synchronized (this) {
       if (takesEngineSize()) {
         BoardHistoryList replaced = history;
+        boolean follows = isOnItsWay();
         forwarding = resizeOnlyBoard(width, height, KeptKomi.OWN);
-        if (history != replaced) history.resizedByAnEngineFrom(replaced);
+        if (history != replaced) {
+          history.resizedByAnEngineFrom(replaced);
+          if (follows) followsAnEarlierBoard(true);
+        }
       }
       size = new int[] {boardWidth, boardHeight};
     }
@@ -2216,6 +2254,11 @@ public class Board {
 
     /** Captures admission after companion close, then executes a strict ACK-backed restore. */
     public boolean execute() {
+      return execute(() -> true);
+    }
+
+    /** {@code isWanted} is asked once the engine counts as being restored; see clear. */
+    public boolean execute(BooleanSupplier isWanted) {
       if (Lizzie.board != owner
           || Lizzie.capturePrimaryEngineGeneration(engine) != primaryGeneration
           || engine.activeComparisonEngine() != mirror) {
@@ -2228,7 +2271,8 @@ public class Board {
       Leelaz.PositionRestore confirmation = engine.capturePositionRestore(mirror);
       if (Lizzie.board != owner
           || Lizzie.capturePrimaryEngineGeneration(engine) != primaryGeneration
-          || engine.activeComparisonEngine() != mirror) {
+          || engine.activeComparisonEngine() != mirror
+          || !isWanted.getAsBoolean()) {
         prepared.discard();
         confirmation.cancel();
         return false;
@@ -2251,6 +2295,7 @@ public class Board {
             || capturedHistory.getCurrentHistoryNode() != capturedCurrentNode) return false;
         owner.completeEngineAlignment(
             capturedHistory.getStart(), capturedCurrentNode, capturedContextRevision);
+        Leelaz.askForAwaitedMove();
         return true;
       }
     }
@@ -2972,8 +3017,9 @@ public class Board {
 
   private boolean canForwardRecordedMove() {
     if (Lizzie.leelaz == null) return false;
+    boolean follows = Lizzie.frame.isPlayingAgainstLeelaz && followsAnEarlierBoard(false);
     if (isEngineAlignmentPending()) {
-      if (!engineGamePlaying() && !Lizzie.leelaz.isInputCommand
+      if (!follows && !engineGamePlaying() && !Lizzie.leelaz.isInputCommand
           && shouldRestoreAfterNavigation(false)) {
         runHistoryNavigationRestore(prepareHistoryNavigationRestore(false));
       }
@@ -2993,7 +3039,10 @@ public class Board {
     return false;
   }
 
-  /** A move of the game that came while the engine lacked the board has not been answered. */
+  /**
+   * For an action of the user after which the game goes on. An engine that lacks the record, such as
+   * one whose rules the user has refused, would choose a move for another board.
+   */
   public void askForTheAwaitedMove() {
     if (!isEngineAlignmentPending()) Leelaz.askForAwaitedMove();
   }
@@ -3682,7 +3731,7 @@ public class Board {
     }
 
     private void discardPendingPonder() {
-      if (alignment == null || successfulDisposition == null) return;
+      if (alignment == null) return;
       synchronized (owner) {
         if (owner.pendingAlignment == alignment) {
           owner.leftAlignment =
@@ -3731,6 +3780,7 @@ public class Board {
             return;
           }
           owner.pendingAlignment = null;
+          Leelaz.askForAwaitedMove();
         }
         if (Lizzie.frame != null && Lizzie.frame.isUserAnalysisPaused()) return;
         if (primaryEngineGeneration >= 0) {
@@ -4306,7 +4356,6 @@ public class Board {
     if (restore != null) {
       runPositionRestore(() -> {
         if (!restore.execute()) restore.applySuccessfulDisposition();
-        askForTheAwaitedMove();
       }, restore);
     }
   }
@@ -5455,6 +5504,7 @@ public class Board {
       Zobrist.restoreTables(snapshot.zobristTables);
       isPkBoard = snapshot.isPkBoard;
       pendingAlignment = snapshot.pendingAlignment;
+      leftAlignment = snapshot.leftAlignment;
       showHistory(snapshot.history, false);
       analysisMode = snapshot.analysisMode;
       setSetupMode(snapshot.setupMode);
@@ -5824,6 +5874,7 @@ public class Board {
     EngineForwardingPlan forwarding;
     synchronized (this) {
       forwarding = clearBoardState(isEngineGame);
+      if (!isEngineGame) followsAnEarlierBoard(true);
     }
     // Engine forwarding runs outside the board monitor (no board -> engine lock nesting).
     forwarding.forward();
@@ -5834,6 +5885,7 @@ public class Board {
     EngineForwardingPlan forwarding;
     synchronized (this) {
       forwarding = clearBoardState(false, true, KeptKomi.ANY);
+      followsAnEarlierBoard(true);
     }
     forwarding.forward();
   }
