@@ -70,6 +70,8 @@ These portable-only packages do not replace the stable packages above:
 
 The app labels these backends experimental. Use the stable OpenCL package if the matching experimental backend is not compatible with your hardware.
 
+The OpenVINO package starts on the Intel GPU. To use the NPU, install `OpenVINO (Intel NPU)` under the experimental backends in `KataGo Auto Setup`.
+
 There is no DirectML package. If OpenCL does not work on your GPU, choose DirectML under the experimental backends in `KataGo Auto Setup`; the app downloads the same engine.
 
 ROCm experimental packages contain long internal paths. Move the zip to a short folder such as `C:\KG` before extracting it; Extract All inside Downloads can exceed the 260-character Windows path limit and fail.
