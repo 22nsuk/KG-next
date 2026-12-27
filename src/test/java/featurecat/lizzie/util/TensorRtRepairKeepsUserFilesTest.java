@@ -155,6 +155,7 @@ public class TensorRtRepairKeepsUserFilesTest {
     "FULL_PACKAGE, dangling, move",
     "FULL_PACKAGE, dangling, copy",
     "FULL_PACKAGE, absolute, move",
+    "FULL_PACKAGE, absolute, copy",
     "FULL_PACKAGE, file, move",
     "FULL_PACKAGE, file, copy",
     "ONLINE_INSTALL_WITH_SHARED_RUNTIME, relative, move",
@@ -162,6 +163,7 @@ public class TensorRtRepairKeepsUserFilesTest {
     "ONLINE_INSTALL_WITH_SHARED_RUNTIME, dangling, move",
     "ONLINE_INSTALL_WITH_SHARED_RUNTIME, dangling, copy",
     "ONLINE_INSTALL_WITH_SHARED_RUNTIME, absolute, move",
+    "ONLINE_INSTALL_WITH_SHARED_RUNTIME, absolute, copy",
     "ONLINE_INSTALL_WITH_SHARED_RUNTIME, file, move",
     "ONLINE_INSTALL_WITH_SHARED_RUNTIME, file, copy"
   })

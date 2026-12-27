@@ -8359,7 +8359,7 @@ public final class KataGoRuntimeHelper {
             "Executable SHA-256: " + expectedKatagoExecutableSha256(TENSORRT_KATAGO_ASSET_INFO));
   }
 
-  /** Deletes a file, a link (not what it leads to) or a folder with everything in it. */
+  /** Deletes a file, a symbolic link (not its target) or a folder with everything in it. */
   static void deleteRecursively(Path path) throws IOException {
     if (path == null || !Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
       return;
