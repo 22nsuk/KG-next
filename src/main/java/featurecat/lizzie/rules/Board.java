@@ -2441,24 +2441,43 @@ public class Board {
       }
       boolean matches;
       synchronized (owner) {
-        BoardHistoryList currentHistory = owner.history;
-        BoardData current = currentHistory == null ? null : currentHistory.getData();
-        matches =
-            currentHistory == capturedHistory
-                && currentHistory != null
-                && currentHistory.getCurrentHistoryNode() == capturedCurrentNode
-                && owner.contextRevision == capturedContextRevision
-                && current != null
-                && current.blackToPlay == position.blackToPlay
-                && Double.compare(currentGameKomi(currentHistory, current, engine), position.komi) == 0
-                && java.util.Objects.equals(current.zobrist, position.zobrist)
-                && Arrays.equals(current.stones, position.stones)
-                && Board.boardWidth == capturedBoardWidth
-                && Board.boardHeight == capturedBoardHeight;
+        matches = owner.contextRevision == capturedContextRevision && isShown();
       }
       return matches
           && Lizzie.board == owner
           && Lizzie.capturePrimaryEngineGeneration(engine) == primaryGeneration;
+    }
+
+    /** Whether the board shows this position, also if the user has been elsewhere in between. */
+    public boolean isShown() {
+      synchronized (owner) {
+        BoardHistoryList currentHistory = owner.history;
+        BoardData current = currentHistory == null ? null : currentHistory.getData();
+        return Lizzie.board == owner
+            && currentHistory == capturedHistory
+            && currentHistory != null
+            && currentHistory.getCurrentHistoryNode() == capturedCurrentNode
+            && current != null
+            && current.blackToPlay == position.blackToPlay
+            && Double.compare(currentGameKomi(currentHistory, current, engine), position.komi) == 0
+            && java.util.Objects.equals(current.zobrist, position.zobrist)
+            && Arrays.equals(current.stones, position.stones)
+            && Board.boardWidth == capturedBoardWidth
+            && Board.boardHeight == capturedBoardHeight;
+      }
+    }
+
+    /** Whether both are the same position of the same record. */
+    public boolean isSameAs(FrozenPrimaryPosition other) {
+      return other != null
+          && capturedHistory == other.capturedHistory
+          && capturedCurrentNode == other.capturedCurrentNode
+          && position.blackToPlay == other.position.blackToPlay
+          && Double.compare(position.komi, other.position.komi) == 0
+          && java.util.Objects.equals(position.zobrist, other.position.zobrist)
+          && Arrays.equals(position.stones, other.position.stones)
+          && capturedBoardWidth == other.capturedBoardWidth
+          && capturedBoardHeight == other.capturedBoardHeight;
     }
 
     /** Captures the latest displayed position while retaining the original primary incarnation. */
