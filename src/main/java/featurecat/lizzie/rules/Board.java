@@ -220,9 +220,18 @@ public class Board {
           } catch (RuntimeException failure) {
             // A step that came in between sends the board itself.
             if (restore != null && restore.positionRestore.wasReplaced()) return;
+            // A switch has taken the engine just now.
+            if (restore == null && waitsForReservedEngine(lacked, isNewRecord)) return;
             SwingUtilities.invokeLater(() -> showHistoryRestoreFailure(failure));
           }
         });
+  }
+
+  /** An open window keeps the engine from every restore, and a switch brings the board itself. */
+  private boolean waitsForReservedEngine(BoardHistoryList lacked, boolean isNewRecord) {
+    Leelaz engine = Lizzie.leelaz;
+    return engine != null
+        && engine.runAfterReservation(() -> sendLackedBoard(lacked, isNewRecord));
   }
 
   private synchronized HistoryNavigationRestore prepareLackedBoard(
@@ -232,6 +241,7 @@ public class Board {
     if (EngineManager.runOnceEngineGameIsWoundUp(again)) return null;
     // A restore that is at work would fail if this one replaced its board.
     if (Lizzie.leelaz != null && Lizzie.leelaz.runAfterRestores(again)) return null;
+    if (waitsForReservedEngine(lacked, isNewRecord)) return null;
     // Stones that a game without captures left without liberties cannot be sent.
     if (history.getData().retainsUncapturedStones() || !shouldRestoreAfterNavigation(false)) {
       leftAlignment = pendingAlignment;

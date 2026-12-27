@@ -2169,6 +2169,201 @@ class EngineManagerLifecycleReservationTest {
   }
 
   /**
+   * The window for a new game keeps the engine from others, and is open when the engine game before
+   * has been saved. {@code answers} says whether the engine has its own parameters back by then.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "begins the game, before", "begins the game, after", "cancels, before", "cancels, after",
+    "cancels and analyses, before", "cancels and analyses, after"
+  })
+  void theWindowForANewGameDoesNotEndTheEngine(
+      String user, String answers, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    List<String> played = List.of("C17", "Q16", "D16", "pass", "pass");
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      AtomicBoolean fails = new AtomicBoolean(true);
+      playsAGameThatIsNotSaved(game, fails);
+      Leelaz front = Lizzie.leelaz;
+      String name = front.oriEnginename;
+      Object process = front.currentEngineIncarnation();
+      Lizzie.config.genmoveGameNoTime = true;
+      if (user.endsWith("analyses")) {
+        takeBack(2);
+        SwingUtilities.invokeAndWait(front::ponder);
+        // The step back may have resumed the analysis as well.
+        assertTrue(game.toldBeforeNow(name, "analyze") > 0);
+      }
+      OpenNewGameDialog window = OpenNewGameDialog.with(front);
+      window.isOpened();
+      int before = game.told(name, "").size();
+      Path hold = GameGtpFixture.hold(game.directory, name);
+      if (answers.equals("after")) Files.writeString(hold, "kata-set-params");
+      fails.set(false);
+      assertTrue(game.pair.manager.retryEngineGameSave().get(15, TimeUnit.SECONDS));
+      if (answers.equals("after")) {
+        awaitCondition(
+            () ->
+                !front.isCurrentLiveEngineIncarnation(process)
+                    || game.lastTold(front).startsWith("kata-set-params"),
+            game::toString,
+            15);
+      } else {
+        awaitCondition(
+            () -> !EngineManager.hasUnrestoredEngineGameParameters(),
+            () -> "the parameters are still those of the game, " + game,
+            15);
+      }
+      assertTrue(front.isCurrentLiveEngineIncarnation(process), "the engine was ended");
+      window.isClosed(user.startsWith("cancels"));
+      if (answers.equals("after")) {
+        Thread.sleep(300L);
+        Files.delete(hold);
+      }
+
+      if (user.equals("begins the game")) {
+        awaitCondition(() -> Lizzie.frame.allowPlaceStone, () -> "not begun, " + game, 15);
+        game.userPlays(9, 9);
+        game.awaitAsked(name, 1);
+        theEnginesAnswer(game, "none", 1);
+        assertEquals("{K10=B, R4=W}", PairGame.shown());
+      } else {
+        awaitCondition(
+            () -> !Lizzie.board.isEngineAlignmentPending(), () -> "the mark stays, " + game, 15);
+        if (user.endsWith("analyses")) {
+          game.awaitEverywhere(PairGame.stones(played, 3));
+          awaitCondition(
+              () -> game.lastTold(front).contains("analyze"),
+              () -> "does not analyse, " + game,
+              15);
+          assertTrue(front.isPondering());
+        } else game.isTakenBack(played, played.size(), 3);
+      }
+      List<String> all = game.told(name, "");
+      List<String> told = all.subList(before, all.size());
+      long searches =
+          told.stream()
+              .takeWhile(line -> !line.startsWith("kata-set-params"))
+              .filter(line -> line.contains("analyze") || line.contains("genmove"))
+              .count();
+      assertEquals(
+          0, searches, () -> "searched with the parameters of the game: "
+              + all.subList(before - 9, before) + told);
+      assertTrue(front.isCurrentLiveEngineIncarnation(process));
+      assertEquals(0, ((PairGameFrame) Lizzie.frame).restoreFailures);
+      assertEquals(0, ((PairGameFrame) Lizzie.frame).gamesNotStarted);
+    }
+  }
+
+  /** The user chooses another engine in the window that is open when the game has been saved. */
+  @Test
+  void theWindowForANewGameChangesTheEngineAfterTheParametersAreRestored(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      AtomicBoolean fails = new AtomicBoolean(true);
+      playsAGameThatIsNotSaved(game, fails);
+      Leelaz front = Lizzie.leelaz;
+      Object process = front.currentEngineIncarnation();
+      Lizzie.config.genmoveGameNoTime = true;
+      OpenNewGameDialog window = OpenNewGameDialog.with(game.created.get("B"));
+      window.isOpened();
+      fails.set(false);
+      assertTrue(game.pair.manager.retryEngineGameSave().get(15, TimeUnit.SECONDS));
+      awaitCondition(
+          () -> !EngineManager.hasUnrestoredEngineGameParameters(),
+          () -> "the parameters are still those of the game, " + game,
+          15);
+      assertTrue(front.isCurrentLiveEngineIncarnation(process), "the engine was ended");
+      window.changesTo(1);
+      window.isClosed(false);
+
+      awaitCondition(() -> Lizzie.frame.allowPlaceStone, () -> "not begun, " + game, 15);
+      assertEquals("B", Lizzie.leelaz.oriEnginename);
+      game.userPlays(9, 9);
+      game.awaitAsked("B", 1);
+      theEnginesAnswer(game, "none", 1);
+      assertEquals("{K10=B, R4=W}", PairGame.shown());
+      assertEquals(0, ((PairGameFrame) Lizzie.frame).restoreFailures);
+    }
+  }
+
+  /** The next engine game has its engines before the last one could give their parameters back. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void theNextEngineGameWaitsForTheParametersOfTheLastOne(
+      boolean genmove, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    // As KataGo does, they know clear_cache, which a game sends before it sets its parameters.
+    List<String> listed = new ArrayList<>(GameGtpFixture.BASIC_COMMANDS);
+    listed.addAll(
+        List.of(
+            "clear_cache", "kata-analyze", "kata-genmove_analyze", "kata-get-param",
+            "kata-get-param-state", "kata-get-rules", "kata-set-param", "kata-set-params",
+            "kata-set-rules", "lz-analyze", "stop", "time_left", "time_settings"));
+    Path directory = Files.createDirectories(root.resolve("engines"));
+    for (String name : List.of("A", "C")) {
+      Files.write(GameGtpFixture.commands(directory, name), listed);
+    }
+    CountDownLatch isNext = new CountDownLatch(1);
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      AtomicBoolean fails = new AtomicBoolean(true);
+      playsAGameThatIsNotSaved(game, fails);
+      List<Leelaz> engines = List.of(game.created.get("A"), game.created.get("C"));
+      List<Object> processes = engines.stream().map(Leelaz::currentEngineIncarnation).toList();
+      for (Leelaz engine : engines) {
+        ((OrderedStartLeelaz) engine).beforeItsParameters = () -> awaitLatch(isNext);
+      }
+      fails.set(false);
+      assertTrue(game.pair.manager.retryEngineGameSave().get(15, TimeUnit.SECONDS));
+      game.awaitNoEngineGame();
+      List<Path> holds = new ArrayList<>();
+      int[] before = new int[2];
+      for (int i = 0; i < 2; i++) {
+        String name = engines.get(i).oriEnginename;
+        if (genmove) Files.deleteIfExists(GameGtpFixture.analysis(game.directory, name));
+        Path hold = GameGtpFixture.hold(game.directory, name);
+        Files.writeString(hold, "boardsize");
+        holds.add(hold);
+        before[i] = game.told(name, "").size();
+      }
+      game.startsAnEngineGame(genmove);
+      awaitCondition(
+          () -> engines.stream().noneMatch(Leelaz::isLifecycleFree), game::toString, 15);
+      isNext.countDown();
+      for (int i = 0; i < 2; i++) {
+        Leelaz engine = engines.get(i);
+        Object process = processes.get(i);
+        awaitCondition(
+            () ->
+                waitsToGetItsParametersBack(engine)
+                    || !engine.isCurrentLiveEngineIncarnation(process),
+            game::toString,
+            15);
+        assertTrue(
+            engine.isCurrentLiveEngineIncarnation(process), engine.oriEnginename + " was ended");
+      }
+      for (Path hold : holds) Files.delete(hold);
+
+      game.enginesPlay(List.of("C3", "Q3", "pass", "pass"), 0, () -> null);
+      game.awaitNoEngineGame();
+      awaitCondition(
+          () -> !EngineManager.hasUnrestoredEngineGameParameters(), game::toString, 15);
+      for (int i = 0; i < 2; i++) {
+        List<String> told = game.told(engines.get(i).oriEnginename, "");
+        told = told.subList(before[i], told.size());
+        int search = 0;
+        while (!told.get(search).contains("analyze")) search++;
+        assertTrue(
+            told.subList(0, search).stream().anyMatch(line -> line.startsWith("kata-set-params")),
+            told::toString);
+        assertTrue(told.subList(0, search).contains("clear_cache"), told::toString);
+        assertTrue(engines.get(i).isCurrentLiveEngineIncarnation(processes.get(i)));
+      }
+      assertEquals(List.of(), game.failedStarts);
+    } finally {
+      isNext.countDown();
+    }
+  }
+
+  /**
    * The game was not saved before the user began another one, and is saved during that. The engine
    * then refuses to choose a move until it has its own parameters back.
    */
@@ -6932,7 +7127,195 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** From its start until its engines have their own parameters back. The game goes on meanwhile. */
+  @ParameterizedTest
+  @CsvSource({"analysis, false", "analysis, true", "genmove, false", "genmove, true"})
+  void aWebTrialDoesNotEnterAnEngineGame(
+      String mode, boolean two, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    WebBoardManager previousManager = Lizzie.webBoardManager;
+    EngineFollowController previousController = Lizzie.engineFollowController;
+    boolean genmove = mode.equals("genmove");
+    List<String> played = List.of("C17", "Q16", "D16", "pass", "pass");
+    try (PairGame game = new PairGame(root, "KataGo", two ? "B" : null)) {
+      EngineFollowController controller = new EngineFollowController(new LeelazEngineCommandSink());
+      WebBoardManager manager = new WebBoardManager();
+      manager.setEngineFollowController(controller);
+      Lizzie.engineFollowController = controller;
+      Lizzie.webBoardManager = manager;
+      AtomicBoolean fails = new AtomicBoolean(true);
+      game.pair.manager.saveWriter =
+          (path, text, sgf) -> {
+            if (fails.get()) throw new IOException("controlled failure of the save");
+          };
+      game.awaitEverywhere("{}");
+      game.startsAnEngineGame(genmove, start -> start.autosave(true));
+      assertFalse(entersATrial(manager), "at the start");
+      awaitCondition(() -> Lizzie.engineGame.current().playing(), game::toString, 15);
+      assertFalse(entersATrial(manager), "while the engines play");
+      game.enginesPlay(played, 0, () -> null);
+      awaitCondition(() -> game.pair.manager.saveFailures > 0, game::toString, 15);
+      assertFalse(entersATrial(manager), "before the game is saved");
+
+      Leelaz other = game.created.get("C");
+      Path hold = GameGtpFixture.hold(game.directory, "C");
+      if (!genmove) Files.writeString(hold, "kata-set-params");
+      fails.set(false);
+      assertTrue(game.pair.manager.retryEngineGameSave().get(15, TimeUnit.SECONDS));
+      if (!genmove) {
+        awaitCondition(
+            () -> game.lastTold(other).startsWith("kata-set-params"), game::toString, 15);
+        assertFalse(entersATrial(manager), "while the parameters are restored");
+        Files.delete(hold);
+      }
+      awaitCondition(
+          () -> !featurecat.lizzie.gui.EngineGameDesktop.batchActive(), game::toString, 15);
+      awaitCondition(() -> !Lizzie.board.isEngineAlignmentPending(), game::toString, 15);
+
+      List<String> shown = new ArrayList<>(List.of(Lizzie.leelaz.oriEnginename));
+      if (two) {
+        // The start of the game has ended the second engine.
+        shown.add(shown.contains("A") ? "C" : "A");
+        game.pair.choose(shown.get(1), false);
+        game.awaitEverywhere(PairGame.stones(played, played.size()));
+      }
+      List<Integer> before =
+          shown.stream().map(name -> game.told(name, "clear_board").size()).toList();
+      awaitCondition(() -> entersATrial(manager), () -> "refused after the game, " + game, 15);
+      controller.awaitIdle();
+      for (int i = 0; i < shown.size(); i++) {
+        assertEquals(before.get(i) + 1, game.told(shown.get(i), "clear_board").size(), shown.get(i));
+      }
+      game.awaitEverywhere(PairGame.stones(played, played.size()));
+      manager.exitTrial("visitor");
+      awaitCondition(() -> !manager.isEngineOperationExcludedByTrial(), game::toString, 15);
+      assertEquals(0, ((PairGameFrame) Lizzie.frame).restoreFailures);
+    } finally {
+      Lizzie.webBoardManager = previousManager;
+      Lizzie.engineFollowController = previousController;
+    }
+  }
+
+  private static boolean entersATrial(WebBoardManager manager) {
+    return manager.enterTrial("visitor", Lizzie.board.getHistory().getCurrentHistoryNode());
+  }
+
+  /** The last engine game has asked for this engine, which somebody else has. */
+  private static boolean waitsToGetItsParametersBack(Leelaz engine) {
+    try {
+      Field lock = Leelaz.class.getDeclaredField("engineArbitrationLock");
+      Field waiters = Leelaz.class.getDeclaredField("lifecycleWaiters");
+      lock.setAccessible(true);
+      waiters.setAccessible(true);
+      synchronized (lock.get(engine)) {
+        List<?> waiting = (List<?>) waiters.get(engine);
+        return waiting != null
+            && waiting.stream()
+                .anyMatch(
+                    waiter ->
+                        waiter
+                            .getClass()
+                            .getName()
+                            .startsWith(EngineGameParameterSession.class.getName()));
+      }
+    } catch (ReflectiveOperationException failure) {
+      throw new AssertionError(failure);
+    }
+  }
+
+  /** Waits for the user as the real one does: the event thread goes on with other events. */
+  private static final class OpenNewGameDialog extends featurecat.lizzie.gui.NewGameDialog {
+    private CountDownLatch opened;
+    private java.awt.SecondaryLoop window;
+    private boolean cancelled;
+
+    private OpenNewGameDialog() {
+      super(null);
+    }
+
+    private static OpenNewGameDialog with(Leelaz engine) throws Exception {
+      OpenNewGameDialog dialog = allocate(OpenNewGameDialog.class);
+      dialog.opened = new CountDownLatch(1);
+      dialog.gameInfo = new featurecat.lizzie.analysis.GameInfo();
+      var values =
+          Map.of(
+              "chosenEngine", engine, "checkContinuePlay", new featurecat.lizzie.gui.JFontCheckBox());
+      for (var value : values.entrySet()) {
+        Field field =
+            featurecat.lizzie.gui.NewGameDialog.class.getDeclaredField(value.getKey());
+        field.setAccessible(true);
+        field.set(dialog, value.getValue());
+      }
+      return dialog;
+    }
+
+    private void isOpened() throws Exception {
+      ((PairGameFrame) Lizzie.frame).newGameDialog = this;
+      SwingUtilities.invokeLater(Lizzie.frame::startNewGame);
+      awaitLatch(opened);
+    }
+
+    /** As the button does that closes the real one. */
+    private void changesTo(int entry) throws Exception {
+      SwingUtilities.invokeAndWait(
+          () -> {
+            try {
+              Class<?> dialog = featurecat.lizzie.gui.NewGameDialog.class;
+              Field retained = dialog.getDeclaredField("retainedEngineModeReservation");
+              Field requested = dialog.getDeclaredField("requestedSwitch");
+              retained.setAccessible(true);
+              requested.setAccessible(true);
+              requested.set(
+                  this,
+                  Lizzie.engineManager
+                      .switchEngineTrackedIfAvailable(
+                          entry, true, (Leelaz.EngineModeReservation) retained.get(this))
+                      .orElseThrow());
+            } catch (ReflectiveOperationException failure) {
+              throw new AssertionError(failure);
+            }
+          });
+    }
+
+    private void isClosed(boolean cancels) throws Exception {
+      SwingUtilities.invokeAndWait(
+          () -> {
+            cancelled = cancels;
+            window.exit();
+          });
+      // The action that has opened it is over as well.
+      SwingUtilities.invokeAndWait(() -> {});
+    }
+
+    @Override
+    public void setVisible(boolean visible) {
+      window =
+          java.awt.Toolkit.getDefaultToolkit().getSystemEventQueue().createSecondaryLoop();
+      opened.countDown();
+      window.enter();
+    }
+
+    @Override
+    public void dispose() {}
+
+    @Override
+    public boolean playerIsBlack() {
+      return true;
+    }
+
+    @Override
+    public boolean isCancelled() {
+      return cancelled;
+    }
+  }
+
   private static final class PairGameFrame extends LizzieFrame {
+    private featurecat.lizzie.gui.NewGameDialog newGameDialog;
+
+    @Override
+    protected featurecat.lizzie.gui.NewGameDialog createNewGameDialog() {
+      return newGameDialog;
+    }
+
     private volatile int restoreFailures;
     private volatile int positionFailures;
     private volatile int rulesQuestions;
@@ -21948,12 +22331,21 @@ class EngineManagerLifecycleReservationTest {
       return super.suppressesGlobalEnginePresentation(expected);
     }
 
+    /** Once, when this process is about to get its parameters back. */
+    private volatile Runnable beforeItsParameters;
+
     /** Once, when the event thread has seen this process alive, before it goes on. */
     private volatile Runnable onceSeenAliveByAnEvent;
 
     @Override
     boolean isCurrentLiveEngineIncarnation(Object expected) {
       boolean alive = super.isCurrentLiveEngineIncarnation(expected);
+      Runnable restore = beforeItsParameters;
+      if (restore != null
+          && Thread.currentThread().getName().equals("engine-game-parameter-restore")) {
+        beforeItsParameters = null;
+        restore.run();
+      }
       Runnable once = onceSeenAliveByAnEvent;
       if (once != null && alive && SwingUtilities.isEventDispatchThread()) {
         onceSeenAliveByAnEvent = null;

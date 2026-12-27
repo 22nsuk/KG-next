@@ -20,6 +20,7 @@ import featurecat.lizzie.enginegame.EngineGameTimeMode;
 import featurecat.lizzie.enginegame.EngineParticipantIdentity;
 import featurecat.lizzie.enginegame.StartFailure;
 import featurecat.lizzie.enginegame.StartObserver;
+import featurecat.lizzie.rules.Board;
 import java.awt.Component;
 import java.awt.Container;
 import java.awt.Point;
@@ -39,6 +40,7 @@ import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -617,8 +619,26 @@ public final class EngineGameParametersAcceptanceIT {
         && actual.confirmed() == expected;
   }
 
+  /**
+   * The app sends the board on a thread of its own, also after it has restored the parameters. An
+   * answer that was asked for before a new board does not count.
+   */
+  private static void awaitBoardOnEngine() throws Exception {
+    var field = Board.class.getDeclaredField("HISTORY_RESTORE_EXECUTOR");
+    field.setAccessible(true);
+    ExecutorService restores = (ExecutorService) field.get(null);
+    awaitOffEdt(
+        () -> {
+          restores.submit(() -> {}).get(15, TimeUnit.SECONDS);
+          return edt(() -> !Lizzie.board.isEngineAlignmentPending());
+        },
+        15,
+        "engine has the board");
+  }
+
   /** Query the actual idle engine, using the existing exact-incarnation response callback seam. */
   private static JSONObject readSnapshot(Leelaz engine, String name) throws Exception {
+    awaitBoardOnEngine();
     Method confirm = null;
     for (Method method : Leelaz.class.getDeclaredMethods()) {
       if (method.getName().equals("confirmEngineGameCommand")) confirm = method;
