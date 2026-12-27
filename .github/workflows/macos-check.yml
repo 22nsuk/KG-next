@@ -1,15 +1,19 @@
 name: macOS Check
 
 # GitHub often has no free macOS runner and cancels the job after about 15 minutes, so CI does not
-# start it (docs/CI_MERGE_POLICY.md). This checks main once a day instead. The four slots are at
-# 11:17, 12:47, 14:17 and 15:47 KST, when a runner was most often free; a slot does nothing when the
-# job already passed on main at the same commit. Start it by hand on a branch that changes macOS
-# behaviour, or on a commit to release.
+# start it (docs/CI_MERGE_POLICY.md). This checks main every four hours instead. GitHub starts
+# scheduled runs hours late and ran two slots of one cron line only once, so each slot has its own
+# line and they cover the whole day. A slot does nothing when the job already passed on main at the
+# same commit. Start it by hand on a branch that changes macOS behaviour, or on a commit to release.
 
 on:
   schedule:
-    - cron: '17 2,5 * * *'
-    - cron: '47 3,6 * * *'
+    - cron: '17 1 * * *'
+    - cron: '17 5 * * *'
+    - cron: '17 9 * * *'
+    - cron: '17 13 * * *'
+    - cron: '17 17 * * *'
+    - cron: '17 21 * * *'
   workflow_dispatch:
 
 permissions:
