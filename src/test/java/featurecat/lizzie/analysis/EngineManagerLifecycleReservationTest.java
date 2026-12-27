@@ -5851,8 +5851,11 @@ class EngineManagerLifecycleReservationTest {
       Files.deleteIfExists(GameGtpFixture.hold(game.directory, lost));
       assertFalse(engine.isLoaded());
       awaitTheEngineBefore(game);
-      // The restart of the added one takes the primary out of use with it.
-      if (!lost.equals("C")) return;
+      if (engine == Lizzie.leelaz) {
+        // It is the engine before itself, and ran only until its process ended.
+        game.change(game.pair.manager::reStartEngine);
+        awaitPhase(game, true, EngineManager.EngineSwitchUiPhase.ACTIVE);
+      }
       game.awaitEverywhere(PairGame.shown());
       assertAnalyzes(game);
     }
