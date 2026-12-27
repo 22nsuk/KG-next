@@ -2328,11 +2328,17 @@ class EngineManagerLifecycleReservationTest {
       awaitCondition(
           () -> engines.stream().noneMatch(Leelaz::isLifecycleFree), game::toString, 15);
       isNext.countDown();
-      Thread.sleep(500L);
       for (int i = 0; i < 2; i++) {
+        Leelaz engine = engines.get(i);
+        Object process = processes.get(i);
+        awaitCondition(
+            () ->
+                waitsToGetItsParametersBack(engine)
+                    || !engine.isCurrentLiveEngineIncarnation(process),
+            game::toString,
+            15);
         assertTrue(
-            engines.get(i).isCurrentLiveEngineIncarnation(processes.get(i)),
-            engines.get(i).oriEnginename + " was ended");
+            engine.isCurrentLiveEngineIncarnation(process), engine.oriEnginename + " was ended");
       }
       for (Path hold : holds) Files.delete(hold);
 
