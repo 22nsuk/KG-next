@@ -1693,7 +1693,7 @@ public class MoveListFrame extends JFrame {
                 Lizzie.frame.isPlayingAgainstLeelaz = false;
                 Lizzie.leelaz.isThinking = false;
               }
-              Lizzie.leelaz.togglePonder();
+              Lizzie.frame.togglePonderAlone();
             }
             if (e.getKeyCode() == KeyEvent.VK_Q) {
               togglealwaysontop();

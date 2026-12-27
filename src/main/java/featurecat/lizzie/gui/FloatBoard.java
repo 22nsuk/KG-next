@@ -164,7 +164,7 @@ public class FloatBoard extends JDialog {
     btnStopGo.addActionListener(
         new ActionListener() {
           public void actionPerformed(ActionEvent e) {
-            Lizzie.leelaz.togglePonder();
+            Lizzie.frame.togglePonderAlone();
           }
         });
     btnStopGo.setFocusable(false);
