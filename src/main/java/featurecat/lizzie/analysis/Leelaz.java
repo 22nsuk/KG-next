@@ -479,7 +479,8 @@ public class Leelaz {
   private volatile boolean threadPolicyReloadPending;
   private final AtomicBoolean openClCompatibilityRecoveryAttempted = new AtomicBoolean(false);
   // The local process this object started with KG-next's INT8 key, the first INT8 failure seen in
-  // its output, and whether its one automatic restart without INT8 was used.
+  // its output that it cannot go on from, and whether its one automatic restart without INT8 was
+  // used.
   private volatile Process cudaInt8InjectedProcess;
   private volatile String cudaInt8DisableSignature;
   private final AtomicReference<CudaInt8Support.FailureReason> cudaInt8Failure =
@@ -11623,7 +11624,16 @@ public class Leelaz {
   private void observeCudaInt8FailureLine(ReaderStreamBinding binding, String line) {
     if (!isCudaInt8Launch(binding)) return;
     CudaInt8Support.classifyFailureLine(line)
-        .ifPresent(reason -> failCudaInt8Launch(reason, line));
+        .ifPresent(
+            reason -> {
+              if (reason == CudaInt8Support.FailureReason.CALIBRATION_FAILED) {
+                // The engine goes on in FP16, so this turns INT8 off for the next start only. It is
+                // not why this launch ends later, and a failure that is still restarts it.
+                recordCudaInt8Failure(reason, line);
+              } else {
+                failCudaInt8Launch(reason, line);
+              }
+            });
   }
 
   /**
@@ -11640,7 +11650,7 @@ public class Leelaz {
     return true;
   }
 
-  /** Saves the disable marker for this launch's engine, driver and GPUs; once per launch. */
+  /** Saves the disable marker for this launch's engine, driver and GPUs. */
   private void recordCudaInt8Failure(CudaInt8Support.FailureReason reason, String evidence) {
     String signature = cudaInt8DisableSignature;
     if (signature == null) return;
