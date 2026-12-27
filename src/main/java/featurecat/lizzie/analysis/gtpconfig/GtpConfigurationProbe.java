@@ -433,6 +433,12 @@ public final class GtpConfigurationProbe {
       }
       ProcessBuilder builder = new ProcessBuilder(launchSpec.getCommandParts());
       CommandLaunchHelper.configureProcessBuilder(builder, launchSpec);
+      builder.command(
+          KataGoRuntimeHelper.withMissingOnnxOptions(
+              builder.command(),
+              KataGoRuntimeHelper.resolveCommandExecutable(builder.command()),
+              builder.directory(),
+              () -> false));
       Process process;
       try {
         process = builder.start();
