@@ -790,7 +790,7 @@ public class NewAnaGameDialog extends JDialog {
   /** Puts the game on the board. The chosen engine is the primary one by now. */
   void startGame() {
     try {
-      Lizzie.frame.isAnaPlayingAgainstLeelaz = true;
+      Lizzie.frame.beginGame(true);
       LizzieFrame.toolbar.isAutoPlay = true;
       Lizzie.leelaz.isGamePaused = false;
       if (!checkContinuePlay.isSelected())

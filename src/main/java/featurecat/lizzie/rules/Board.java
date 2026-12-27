@@ -135,10 +135,46 @@ public class Board {
       BoardHistoryList history,
       boolean navigationOwned,
       BoardHistoryNode rejectedAnchor,
-      PonderResume resumePonder) {
+      PonderResume resumePonder,
+      PendingAlignment ofNavigation,
+      EngineAt engineIsAt) {
     PendingAlignment(
         BoardHistoryList history, boolean navigationOwned, BoardHistoryNode rejectedAnchor) {
       this(history, navigationOwned, rejectedAnchor, null);
+    }
+
+    PendingAlignment(
+        BoardHistoryList history,
+        boolean navigationOwned,
+        BoardHistoryNode rejectedAnchor,
+        PonderResume resumePonder) {
+      this(history, navigationOwned, rejectedAnchor, resumePonder, null, null);
+    }
+
+    private PendingAlignment withEngineAt(EngineAt engineIsAt) {
+      return new PendingAlignment(
+          history, navigationOwned, rejectedAnchor, resumePonder, ofNavigation, engineIsAt);
+    }
+
+    /** The engine in front lacks nothing, although it will not take the board under new rules. */
+    private boolean isWithTheEngine() {
+      return engineIsAt != null && engineIsAt.node() == null && engineIsAt.isRunning();
+    }
+  }
+
+  /**
+   * The process that has the board, at {@code node} or, if that is null, wherever the record goes.
+   * One that is started again has to get it first.
+   */
+  private record EngineAt(BoardHistoryNode node, Object process) {
+    private static EngineAt of(BoardHistoryNode node) {
+      Leelaz engine = Lizzie.leelaz;
+      return engine == null ? null : new EngineAt(node, engine.engineIncarnationSnapshot());
+    }
+
+    private boolean isRunning() {
+      Leelaz engine = Lizzie.leelaz;
+      return engine != null && process != null && process == engine.engineIncarnationSnapshot();
     }
   }
 
@@ -169,8 +205,39 @@ public class Board {
   }
 
   public synchronized void requireEngineAlignment(PonderResume resume) {
-    pendingAlignment = new PendingAlignment(history, false, null, resume);
+    PendingAlignment before = pendingAlignment;
+    PendingAlignment ofNavigation =
+        before == null || before.history() != history
+            ? null
+            : before.navigationOwned() ? before : before.ofNavigation();
+    pendingAlignment = new PendingAlignment(history, false, null, resume, ofNavigation, null);
     advanceContextRevision();
+  }
+
+  /**
+   * For a change of the rules, after which the board has to be confirmed again. An engine that had
+   * it before still does until it is sent anything.
+   */
+  public synchronized void requireEngineAlignmentForRules() {
+    EngineAt engineIsAt =
+        isEngineAlignmentPending()
+            ? pendingAlignment.engineIsAt()
+            : EngineAt.of(history.getCurrentHistoryNode());
+    requireEngineAlignment();
+    pendingAlignment = pendingAlignment.withEngineAt(engineIsAt);
+  }
+
+  /** Returns what takes that back, if nothing has been sent after all. */
+  private synchronized Runnable boardIsBeingSent() {
+    PendingAlignment before = pendingAlignment;
+    if (before == null || before.engineIsAt() == null) return () -> {};
+    PendingAlignment sending = before.withEngineAt(null);
+    pendingAlignment = sending;
+    return () -> {
+      synchronized (this) {
+        if (pendingAlignment == sending) pendingAlignment = before;
+      }
+    };
   }
 
   /**
@@ -245,7 +312,21 @@ public class Board {
   /** Nonblocking snapshot for analysis admission, which may already hold history/endpoint locks. */
   public boolean isEngineAlignmentPendingForHistory(BoardHistoryList expected) {
     PendingAlignment pending = pendingAlignment;
-    return expected != null && pending != null && pending.history() == expected;
+    return expected != null
+        && pending != null
+        && pending.history() == expected
+        && !pending.isWithTheEngine();
+  }
+
+  /** The engine in front was started again, and this process of it has confirmed the board. */
+  public synchronized void engineHasTheBoardAgain(Object process) {
+    PendingAlignment pending = pendingAlignment;
+    if (pending == null || pending.engineIsAt() == null || pending.engineIsAt().node() != null) {
+      return;
+    }
+    boolean isLeft = pending == leftAlignment;
+    pendingAlignment = pending.withEngineAt(new EngineAt(null, process));
+    if (isLeft) leftAlignment = pendingAlignment;
   }
 
   /** Called only by a restore owner after its captured engine set has confirmed the position. */
@@ -262,21 +343,49 @@ public class Board {
   /**
    * Nobody brings this record any more, so nobody waits for it either. The steps through a record
    * whose rules the user has refused do not send it: the engine lacks it until another one is
-   * opened or the user accepts the rules.
+   * opened or the user accepts the rules. If the steps sent it before, they do so again. An engine
+   * that has it from before a change of the rules lacks nothing.
    */
   public synchronized void leaveEngineAlignment() {
-    if (!navigationOwnsAlignment()) leftAlignment = pendingAlignment;
+    if (navigationOwnsAlignment()) return;
+    PendingAlignment pending = pendingAlignment;
+    boolean isPending = isEngineAlignmentPending();
+    EngineAt engineIsAt = isPending ? pending.engineIsAt() : null;
+    if (!isPending
+        || (engineIsAt != null
+            && engineIsAt.node() == history.getCurrentHistoryNode()
+            && engineIsAt.isRunning())) {
+      pendingAlignment =
+          new PendingAlignment(history, false, null).withEngineAt(EngineAt.of(null));
+      leftAlignment = pendingAlignment;
+      return;
+    }
+    if (pending != null && pending.ofNavigation() != null) {
+      pendingAlignment = pending.ofNavigation();
+    }
+    leftAlignment = pendingAlignment;
   }
 
-  /** The user has accepted the rules after all, so the record is on its way again. */
+  /** Somebody brings this record after all, as when the user has accepted its rules. */
   public synchronized void takeUpEngineAlignment() {
+    if (navigationOwnsAlignment() && !isOnItsWay()) requireEngineAlignment();
     leftAlignment = null;
+  }
+
+  /** Whether this record is on its way, and not as the board of a step through it. */
+  public synchronized boolean isRecordOnItsWay() {
+    return isOnItsWay() && !navigationOwnsAlignment();
+  }
+
+  /** Whether the engine in front has not taken the board of a step, which could be sent. */
+  public synchronized boolean hasStepFailed() {
+    return navigationOwnsAlignment() && pendingAlignment == leftAlignment;
   }
 
   /** Whether the engine in front is still to get this board, which it is not if that has failed. */
   public boolean isOnItsWay() {
     PendingAlignment pending = pendingAlignment;
-    return pending != null && pending.history() == history
+    return pending != null && pending.history() == history && !pending.isWithTheEngine()
         && pending != leftAlignment && pending.rejectedAnchor() == null;
   }
 
@@ -2292,7 +2401,13 @@ public class Board {
         confirmation.cancel();
         return false;
       }
-      confirmation.execute(prepared::execute, prepared::discard);
+      Runnable notSent = owner.boardIsBeingSent();
+      try {
+        confirmation.execute(prepared::execute, prepared::discard);
+      } catch (RuntimeException | Error failure) {
+        if (!confirmation.hasSent()) notSent.run();
+        throw failure;
+      }
       CompletableFuture<Void> confirmed = new CompletableFuture<>();
       confirmation.confirm(
           () -> confirmed.complete(null),
@@ -2336,24 +2451,43 @@ public class Board {
       }
       boolean matches;
       synchronized (owner) {
-        BoardHistoryList currentHistory = owner.history;
-        BoardData current = currentHistory == null ? null : currentHistory.getData();
-        matches =
-            currentHistory == capturedHistory
-                && currentHistory != null
-                && currentHistory.getCurrentHistoryNode() == capturedCurrentNode
-                && owner.contextRevision == capturedContextRevision
-                && current != null
-                && current.blackToPlay == position.blackToPlay
-                && Double.compare(currentGameKomi(currentHistory, current, engine), position.komi) == 0
-                && java.util.Objects.equals(current.zobrist, position.zobrist)
-                && Arrays.equals(current.stones, position.stones)
-                && Board.boardWidth == capturedBoardWidth
-                && Board.boardHeight == capturedBoardHeight;
+        matches = owner.contextRevision == capturedContextRevision && isShown();
       }
       return matches
           && Lizzie.board == owner
           && Lizzie.capturePrimaryEngineGeneration(engine) == primaryGeneration;
+    }
+
+    /** Whether the board shows this position, also if the user has been elsewhere in between. */
+    public boolean isShown() {
+      synchronized (owner) {
+        BoardHistoryList currentHistory = owner.history;
+        BoardData current = currentHistory == null ? null : currentHistory.getData();
+        return Lizzie.board == owner
+            && currentHistory == capturedHistory
+            && currentHistory != null
+            && currentHistory.getCurrentHistoryNode() == capturedCurrentNode
+            && current != null
+            && current.blackToPlay == position.blackToPlay
+            && Double.compare(currentGameKomi(currentHistory, current, engine), position.komi) == 0
+            && java.util.Objects.equals(current.zobrist, position.zobrist)
+            && Arrays.equals(current.stones, position.stones)
+            && Board.boardWidth == capturedBoardWidth
+            && Board.boardHeight == capturedBoardHeight;
+      }
+    }
+
+    /** Whether both are the same position of the same record. */
+    public boolean isSameAs(FrozenPrimaryPosition other) {
+      return other != null
+          && capturedHistory == other.capturedHistory
+          && capturedCurrentNode == other.capturedCurrentNode
+          && position.blackToPlay == other.position.blackToPlay
+          && Double.compare(position.komi, other.position.komi) == 0
+          && java.util.Objects.equals(position.zobrist, other.position.zobrist)
+          && Arrays.equals(position.stones, other.position.stones)
+          && capturedBoardWidth == other.capturedBoardWidth
+          && capturedBoardHeight == other.capturedBoardHeight;
     }
 
     /** Captures the latest displayed position while retaining the original primary incarnation. */
@@ -3032,6 +3166,7 @@ public class Board {
 
   private boolean canForwardRecordedMove() {
     if (Lizzie.leelaz == null) return false;
+    Lizzie.frame.moveWasMade();
     boolean follows = Lizzie.frame.isPlayingAgainstLeelaz && followsAnEarlierBoard(false);
     if (isEngineAlignmentPending()) {
       if (!follows && !engineGamePlaying() && !Lizzie.leelaz.isInputCommand
@@ -3806,6 +3941,8 @@ public class Board {
           Leelaz.askForAwaitedMove();
         }
         if (Lizzie.frame != null && Lizzie.frame.isUserAnalysisPaused()) return;
+        // The confirmation above has a game by analysis go on, if it is to be analyzed now.
+        if (alignment != null && Lizzie.frame != null && Lizzie.frame.isGameByAnalysis()) return;
         if (primaryEngineGeneration >= 0) {
           Lizzie.runIfPrimaryEngine(primaryEngine, primaryEngineGeneration, successfulDisposition);
         } else {
@@ -4124,6 +4261,7 @@ public class Board {
   }
 
   private static void showHistoryRestoreFailure(Throwable failure) {
+    if (Lizzie.frame != null) Lizzie.frame.endGameThatHasLostItsBoard();
     if (EngineFollowController.presentPositionRestoreFailure(failure)) {
       return;
     }
@@ -4792,8 +4930,9 @@ public class Board {
       if (history.nextVariation(idx).isPresent()) {
         advanceContextRevision();
         updateIsBest();
+        HistoryNavigationMutation mutation = forwardSelectedHistoryNode(false);
         finishLocalHistoryNavigation();
-        finishDirectHistoryNavigation(forwardSelectedHistoryNode(false));
+        finishDirectHistoryNavigation(mutation);
         modifyEnd();
         Lizzie.frame.refresh();
         return true;
@@ -6214,11 +6353,15 @@ public class Board {
     }
   }
 
-  /** Call this after moving to another node; playing a move has its own steps. */
+  /**
+   * Call this after moving to another node, once the engine is told or its restore is prepared;
+   * playing a move has its own steps.
+   */
   private void finishLocalHistoryNavigation() {
-    if (Lizzie.frame != null && Lizzie.frame.readBoard != null) {
-      Lizzie.frame.readBoard.onLocalHistoryNavigation();
-    }
+    if (Lizzie.frame == null) return;
+    if (Lizzie.frame.readBoard != null) Lizzie.frame.readBoard.onLocalHistoryNavigation();
+    // The user may be back where the engine has yet to move. A game by analysis follows each step.
+    if (Lizzie.frame.isPlayingAgainstLeelaz) askForTheAwaitedMove();
   }
 
   protected final void notifyReadBoardHistoryOverwritten() {
