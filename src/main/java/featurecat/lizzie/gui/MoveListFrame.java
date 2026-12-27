@@ -7,6 +7,7 @@ import static java.lang.Math.min;
 import featurecat.lizzie.Config;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.EngineManager;
+import featurecat.lizzie.analysis.Leelaz;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardHistoryList;
 import featurecat.lizzie.rules.BoardHistoryNode;
@@ -1691,6 +1692,7 @@ public class MoveListFrame extends JFrame {
             if (e.getKeyCode() == KeyEvent.VK_SPACE) {
               if (Lizzie.frame.isPlayingAgainstLeelaz) {
                 Lizzie.frame.isPlayingAgainstLeelaz = false;
+                Leelaz.isGamePaused = false;
                 Lizzie.leelaz.isThinking = false;
               }
               Lizzie.frame.togglePonderAlone();

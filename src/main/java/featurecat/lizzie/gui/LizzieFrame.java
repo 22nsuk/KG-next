@@ -3040,6 +3040,7 @@ public class LizzieFrame extends JFrame {
   private void giveUpPendingHumanGame() {
     cancelPendingHumanGame();
     isPlayingAgainstLeelaz = false;
+    Leelaz.isGamePaused = false;
     Menu.requestBreadthAdmissionRefresh();
     if (menu != null) menu.toggleDoubleMenuGameStatus();
     showGameNotStarted();
@@ -14116,6 +14117,8 @@ public class LizzieFrame extends JFrame {
         || (humanSlGame != null && !humanSlGame.isFinished())) {
       stopAiPlayingAndPolicy();
     }
+    // Before the start, which may ask the engine at once.
+    Leelaz.isGamePaused = false;
     if (isGenmove) {
       Leelaz engine = Lizzie.leelaz;
       if (!engine.isThinking) {
@@ -14193,7 +14196,6 @@ public class LizzieFrame extends JFrame {
       Lizzie.leelaz.ponder();
     }
     LizzieFrame.menu.toggleDoubleMenuGameStatus();
-    Lizzie.leelaz.isGamePaused = false;
     if (fromShortCut)
       Utils.showMsg(Lizzie.resourceBundle.getString("LizzieFrame.startContinueGame"));
   }

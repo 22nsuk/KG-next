@@ -2387,6 +2387,29 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** Some controls end a game without the steps that otherwise go with it. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void thePauseOfAGameThatHasEndedIsNotOneOfTheNext(
+      boolean paused, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      game.startsAgain(0, true, false);
+      awaitCondition(() -> Lizzie.frame.allowPlaceStone, () -> "not begun, " + game, 15);
+      game.awaitEverywhere("{}");
+      if (paused) game.presses("pauseGame");
+      assertEquals(paused, Leelaz.isGamePaused);
+      SwingUtilities.invokeAndWait(
+          () -> {
+            Lizzie.frame.isPlayingAgainstLeelaz = false;
+            Lizzie.leelaz.isThinking = false;
+            Lizzie.frame.continueAiPlaying(true, true, true, false);
+          });
+      theEnginesAnswer(game, "none", 1);
+      assertEquals("{R4=B}", PairGame.shown());
+      assertFalse(Leelaz.isGamePaused);
+    }
+  }
+
   /** The engine has the first move, but does not have its own parameters back yet. */
   @ParameterizedTest
   @ValueSource(strings = {"goes on afterwards", "goes on before"})
