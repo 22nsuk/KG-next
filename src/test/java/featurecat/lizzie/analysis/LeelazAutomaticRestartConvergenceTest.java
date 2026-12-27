@@ -99,10 +99,8 @@ class LeelazAutomaticRestartConvergenceTest {
             }
           };
 
-      engine.started = true;
-      engine.isLoaded = true;
-      engine.canCheckAlive = true;
       engine.processDead = true;
+      EngineManagerLifecycleReservationTest.endedAfterAMinute(engine);
       engine.Pondering();
       EngineManager manager = new EngineManager(List.of(engine));
       invokeCheckEngineAlive(manager);
