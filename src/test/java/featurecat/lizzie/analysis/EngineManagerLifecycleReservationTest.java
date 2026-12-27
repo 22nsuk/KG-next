@@ -2337,6 +2337,71 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /**
+   * The engine confirms the board while the action that continues the game still holds the engine.
+   * Such an action does not ask at its end, unlike a change of the engines.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "sends it, none, false", "sends it, B, false", "sends it, none, true",
+    "opens a record, none, false"
+  })
+  void theActionThatContinuesAGameDoesNotLoseTheRequest(
+      String before, String beside, boolean refused,
+      @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", beside.equals("none") ? null : beside)) {
+      Lizzie.config.autoQuickAnalyzeOnLoad = false;
+      Lizzie.config.genmoveGameNoTime = true;
+      SwingUtilities.invokeAndWait(() -> Lizzie.frame.isPlayingAgainstLeelaz = false);
+      Leelaz front = Lizzie.leelaz;
+      Path hold = GameGtpFixture.hold(game.directory, "A");
+      boolean isRecord = before.startsWith("opens");
+      if (!isRecord) {
+        theUser(game, "opens a record");
+        awaitTheBoardEverywhere(game, false);
+      }
+      Files.writeString(hold, isRecord ? "loadsgf" : "clear_board");
+      if (isRecord) theUser(game, "opens a record");
+      else SwingUtilities.invokeAndWait(() -> Lizzie.board.resendMoveToEngine(front, false));
+      awaitCondition(
+          () -> game.lastTold(front).startsWith(isRecord ? "loadsgf" : "clear_board"),
+          game::toString,
+          15);
+      if (refused) Files.createFile(GameGtpFixture.refusal(game.directory, "A"));
+
+      AtomicBoolean restored = new AtomicBoolean();
+      AtomicBoolean restoredMeanwhile = new AtomicBoolean();
+      ((PairGameFrame) Lizzie.frame).atNextTitle =
+          () -> {
+            assertFalse(front.isLifecycleFree());
+            assertFalse(front.isThinking, "asked without the board");
+            assertTrue(front.runAfterRestores(() -> restored.set(true)));
+            try {
+              Files.delete(hold);
+              awaitCondition(restored::get, game::toString, 15);
+            } catch (IOException | InterruptedException failure) {
+              throw new AssertionError(failure);
+            }
+            restoredMeanwhile.set(!front.isLifecycleFree());
+          };
+      SwingUtilities.invokeAndWait(() -> Lizzie.frame.continueAiPlaying(true, true, true, false));
+      assertTrue(restoredMeanwhile.get());
+      assertTrue(front.isLifecycleFree());
+
+      game.awaitAsked("A", 1);
+      if (refused) {
+        Thread.sleep(500L);
+        assertEquals(1, game.timesAsked("A"));
+        return;
+      }
+      assertEquals("{K10=B, L11=W}", game.known("A"));
+      theEnginesAnswer(game, beside, 1);
+      assertEquals("{K10=B, L11=W, R4=B}", PairGame.shown());
+      assertEquals(0, ((PairGameFrame) Lizzie.frame).restoreFailures);
+    }
+  }
+
   /** The rest of a record that the engine is still told does not end up on the board after it. */
   @ParameterizedTest
   @CsvSource({
@@ -2396,10 +2461,14 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
-  /** Nobody brings the engine such a record, so the game that goes on from it waits for nobody. */
+  /**
+   * Nobody brings the engine such a record, so the request must not wait for it for ever. This is
+   * only about the request: the engine still lacks the stones of the record and chooses a move for
+   * the board that it had before, which is wrong and has always been so.
+   */
   @ParameterizedTest
   @ValueSource(strings = {"continues", "continues after a change of the board that failed"})
-  void anEngineIsAskedForAMoveOfARecordThatItDoesNotGet(
+  void aRecordWithRefusedRulesDoesNotHoldBackTheRequest(
       String user, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
     try (PairGame game = new PairGame(root, "KataGo", null)) {
       Lizzie.config.autoQuickAnalyzeOnLoad = false;
@@ -5453,6 +5522,9 @@ class EngineManagerLifecycleReservationTest {
     private volatile int rulesQuestions;
     private volatile boolean acceptsRules;
 
+    /** Runs once, while the action that begins or continues a game still holds the engine. */
+    private Runnable atNextTitle;
+
     @Override
     protected int showImportedRulesFailurePrompt(String message) {
       rulesQuestions++;
@@ -5517,7 +5589,11 @@ class EngineManagerLifecycleReservationTest {
     public void setTitle(String title) {}
 
     @Override
-    public void updateTitle() {}
+    public void updateTitle() {
+      Runnable action = atNextTitle;
+      atNextTitle = null;
+      if (action != null) action.run();
+    }
 
     @Override
     public void resetTitle() {}
