@@ -1061,6 +1061,22 @@ class ReadBoardEngineResumeTest {
   }
 
   @Test
+  void noponderEndsThePauseTogetherWithTheGame() throws Exception {
+    try (EngineResumeHarness harness =
+        EngineResumeHarness.create(rootHistory(emptyStones(), true))) {
+      harness.frame.isPlayingAgainstLeelaz = true;
+      Leelaz.isGamePaused = true;
+
+      harness.readBoard.parseLine("noponder");
+
+      assertFalse(harness.frame.isPlayingAgainstLeelaz);
+      assertFalse(Leelaz.isGamePaused);
+    } finally {
+      Leelaz.isGamePaused = false;
+    }
+  }
+
+  @Test
   void noponderDoesNotRestartPonderAfterAutoPlayStopHandlesEngine() throws Exception {
     try (EngineResumeHarness harness =
         EngineResumeHarness.create(rootHistory(emptyStones(), true))) {
