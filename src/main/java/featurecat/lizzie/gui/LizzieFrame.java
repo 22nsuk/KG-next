@@ -14464,6 +14464,20 @@ public class LizzieFrame extends JFrame {
     resumeFromAnalysisControl();
   }
 
+  /**
+   * For the controls that let a game and an automatic analysis go on. A restore at work would start
+   * the analysis again that the user stops here.
+   */
+  public void togglePonderAlone() {
+    boolean stops = Lizzie.leelaz.isPondering();
+    if (stops && Lizzie.board.hasPendingRestorePonder()) {
+      pauseFromAnalysisControl();
+      return;
+    }
+    if (!stops) userAnalysisPaused = false;
+    Lizzie.leelaz.togglePonder();
+  }
+
   private boolean shouldPauseFromAnalysisControl() {
     return (Lizzie.leelaz != null && Lizzie.leelaz.isPondering())
         || (!isUserAnalysisPaused() && Lizzie.board != null && Lizzie.board.hasPendingRestorePonder())
