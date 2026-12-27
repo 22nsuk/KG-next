@@ -136,15 +136,17 @@ jobs:
     needs: repository-checks
     if: ${{ needs.repository-checks.outputs.acceptance_required == 'true' }}
     name: java-linux (${{ matrix.part }})
-    # Three jobs share the tests: run_local_ci.py's GROUP_PARTS says what each part runs.
+    # Four jobs share the tests: run_local_ci.py's GROUP_PARTS says what each part runs.
     strategy:
       fail-fast: false
       matrix:
         include:
           - part: engine
             maven-cache: ci-java-engine-linux
-          - part: lifecycle
+          - part: lifecycle-1
             maven-cache: ci-java-lifecycle-linux
+          - part: lifecycle-2
+            maven-cache: ci-java-lifecycle-2-linux
           # Release builds start from this part's Maven cache, so its name stays ci-java-linux.
           - part: rest
             maven-cache: ci-java-linux
@@ -235,15 +237,17 @@ jobs:
     needs: repository-checks
     if: ${{ needs.repository-checks.outputs.acceptance_required == 'true' }}
     name: java-windows (${{ matrix.part }})
-    # The same three parts as java-linux.
+    # The same four parts as java-linux.
     strategy:
       fail-fast: false
       matrix:
         include:
           - part: engine
             maven-cache: ci-java-engine-windows
-          - part: lifecycle
+          - part: lifecycle-1
             maven-cache: ci-java-lifecycle-windows
+          - part: lifecycle-2
+            maven-cache: ci-java-lifecycle-2-windows
           # Release builds start from this part's Maven cache, so its name stays ci-java-windows.
           - part: rest
             maven-cache: ci-java-windows

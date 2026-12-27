@@ -169,12 +169,12 @@ powershell -ExecutionPolicy Bypass -File scripts/run_local_ci.ps1 -Profile All -
 `whole_class` 保留整类执行（包括未列为强制成功的其他用例），部分方法选择由强制用例名生成。
 参数化用例的每次 invocation 仍分别核验；`DESKTOP_RACE_METHODS` 单独决定需要追加重复的边界。
 
-CI 用 `--part`（PowerShell 为 `-Part`）把 `java` 分成三个 job、`desktop` 分成两个 job；不指定时执行整组。
-`java` 分为 `engine`（`JAVA_ENGINE_PACKAGES` 列出的包）、`lifecycle`（其中耗时最长的 `JAVA_LIFECYCLE_CLASS` 一个类）
-和 `rest`（其余全部类以及所有 `*IT`），
+CI 用 `--part`（PowerShell 为 `-Part`）把 `java` 分成四个 job、`desktop` 分成两个 job；不指定时执行整组。
+`java` 分为 `engine`（`JAVA_ENGINE_PACKAGES` 列出的包）、`lifecycle-1` 与 `lifecycle-2`（其中耗时最长的
+`JAVA_LIFECYCLE_CLASS` 一个类，按方法名的最后一个字母分开：`a` 到 `e` 归前者，其余归后者）和 `rest`（其余全部类以及所有 `*IT`），
 `desktop` 分为 `races`（`DESKTOP_RACE_METHODS` 中的类）和 `rest`（其余已登记的类）。
 新测试类不在列表中时自动归入 `rest`，无需登记。`java` 的每个部分结束时还会把报告与测试源码对照，
-缺少本部分的类或出现其他部分的类都会失败。例如：
+缺少本部分的类或方法、出现其他部分的类或方法都会失败。例如：
 
 ```bash
 bash scripts/run_local_ci.sh --profile portable --group java --part engine --summary-dir target/local-ci/portable-java-engine
