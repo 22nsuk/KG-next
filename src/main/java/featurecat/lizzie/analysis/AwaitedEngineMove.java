@@ -36,6 +36,9 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
   /** This move has had its share of the engine's clock, which it gets only once. */
   private volatile boolean clockStarted;
 
+  /** The engine has answered with an error, and played nothing. */
+  private volatile boolean refused;
+
   private AwaitedEngineMove(Leelaz engine, String color, boolean analyzeStream, Board board) {
     this.engine = engine;
     this.color = color;
@@ -139,6 +142,11 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
     // Its owner sends the board again at its end.
     if (engine.holdsUnusedMove && !engine.isLifecycleFree()) return false;
     return mayAsk(engine);
+  }
+
+  static boolean wasRefused() {
+    AwaitedEngineMove move = current;
+    return move != null && move.refused;
   }
 
   void sendingTo(Object incarnation) {
@@ -285,6 +293,7 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
   public void run() {
     if (engine.rawCommandResponseLine().startsWith("?")) {
       // The engine played nothing. Only a request that had to wait for this one is made now.
+      refused = true;
       notAnswered();
       if (current != this) askAgainIfUnanswered();
     } else if (analyzeStream) engine.beginAwaitedMoveReply(this);

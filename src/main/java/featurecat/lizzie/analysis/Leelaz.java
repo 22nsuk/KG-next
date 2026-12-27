@@ -22732,6 +22732,11 @@ public class Leelaz {
     AwaitedEngineMove.askAgainIfUnanswered();
   }
 
+  /** The engine has answered the last request of the game with an error. */
+  public static boolean wasAwaitedMoveRefused() {
+    return AwaitedEngineMove.wasRefused();
+  }
+
   public boolean genmove(String color, boolean inputCommand) {
     if (Lizzie.frame != null && Lizzie.frame.isHumanGameStartPending()) return false;
     String command =
