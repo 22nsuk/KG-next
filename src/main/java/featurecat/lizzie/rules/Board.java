@@ -136,7 +136,8 @@ public class Board {
       boolean navigationOwned,
       BoardHistoryNode rejectedAnchor,
       PonderResume resumePonder,
-      PendingAlignment ofNavigation) {
+      PendingAlignment ofNavigation,
+      BoardHistoryNode engineIsAt) {
     PendingAlignment(
         BoardHistoryList history, boolean navigationOwned, BoardHistoryNode rejectedAnchor) {
       this(history, navigationOwned, rejectedAnchor, null);
@@ -147,7 +148,12 @@ public class Board {
         boolean navigationOwned,
         BoardHistoryNode rejectedAnchor,
         PonderResume resumePonder) {
-      this(history, navigationOwned, rejectedAnchor, resumePonder, null);
+      this(history, navigationOwned, rejectedAnchor, resumePonder, null, null);
+    }
+
+    private PendingAlignment withEngineAt(BoardHistoryNode node) {
+      return new PendingAlignment(
+          history, navigationOwned, rejectedAnchor, resumePonder, ofNavigation, node);
     }
   }
 
@@ -183,8 +189,34 @@ public class Board {
         before == null || before.history() != history
             ? null
             : before.navigationOwned() ? before : before.ofNavigation();
-    pendingAlignment = new PendingAlignment(history, false, null, resume, ofNavigation);
+    pendingAlignment = new PendingAlignment(history, false, null, resume, ofNavigation, null);
     advanceContextRevision();
+  }
+
+  /**
+   * For a change of the rules, after which the board has to be confirmed again. An engine that had
+   * it before still does until it is sent anything.
+   */
+  public synchronized void requireEngineAlignmentForRules() {
+    BoardHistoryNode engineIsAt =
+        isEngineAlignmentPending()
+            ? pendingAlignment.engineIsAt()
+            : history.getCurrentHistoryNode();
+    requireEngineAlignment();
+    pendingAlignment = pendingAlignment.withEngineAt(engineIsAt);
+  }
+
+  /** Returns what takes that back, if nothing has been sent after all. */
+  private synchronized Runnable boardIsBeingSent() {
+    PendingAlignment before = pendingAlignment;
+    if (before == null || before.engineIsAt() == null) return () -> {};
+    PendingAlignment sending = before.withEngineAt(null);
+    pendingAlignment = sending;
+    return () -> {
+      synchronized (this) {
+        if (pendingAlignment == sending) pendingAlignment = before;
+      }
+    };
   }
 
   /**
@@ -276,11 +308,16 @@ public class Board {
   /**
    * Nobody brings this record any more, so nobody waits for it either. The steps through a record
    * whose rules the user has refused do not send it: the engine lacks it until another one is
-   * opened or the user accepts the rules. If the steps sent it before, they do so again.
+   * opened or the user accepts the rules. If the steps sent it before, they do so again. An engine
+   * that has it from before a change of the rules lacks nothing.
    */
   public synchronized void leaveEngineAlignment() {
     if (navigationOwnsAlignment()) return;
     PendingAlignment pending = pendingAlignment;
+    if (isEngineAlignmentPending() && pending.engineIsAt() == history.getCurrentHistoryNode()) {
+      pendingAlignment = null;
+      return;
+    }
     if (pending != null && pending.ofNavigation() != null) {
       pendingAlignment = pending.ofNavigation();
     }
@@ -296,6 +333,11 @@ public class Board {
   /** Whether this record is on its way, and not as the board of a step through it. */
   public synchronized boolean isRecordOnItsWay() {
     return isOnItsWay() && !navigationOwnsAlignment();
+  }
+
+  /** Whether the board of a step through this record has not reached the engine in front. */
+  public synchronized boolean hasStepFailed() {
+    return navigationOwnsAlignment() && !isOnItsWay();
   }
 
   /** Whether the engine in front is still to get this board, which it is not if that has failed. */
@@ -2317,7 +2359,13 @@ public class Board {
         confirmation.cancel();
         return false;
       }
-      confirmation.execute(prepared::execute, prepared::discard);
+      Runnable notSent = owner.boardIsBeingSent();
+      try {
+        confirmation.execute(prepared::execute, prepared::discard);
+      } catch (RuntimeException | Error failure) {
+        if (!confirmation.hasSent()) notSent.run();
+        throw failure;
+      }
       CompletableFuture<Void> confirmed = new CompletableFuture<>();
       confirmation.confirm(
           () -> confirmed.complete(null),
@@ -3832,6 +3880,8 @@ public class Board {
           Leelaz.askForAwaitedMove();
         }
         if (Lizzie.frame != null && Lizzie.frame.isUserAnalysisPaused()) return;
+        // The confirmation above has a game by analysis go on, if it is to be analyzed now.
+        if (alignment != null && Lizzie.frame != null && Lizzie.frame.isGameByAnalysis()) return;
         if (primaryEngineGeneration >= 0) {
           Lizzie.runIfPrimaryEngine(primaryEngine, primaryEngineGeneration, successfulDisposition);
         } else {
@@ -4150,6 +4200,7 @@ public class Board {
   }
 
   private static void showHistoryRestoreFailure(Throwable failure) {
+    if (Lizzie.frame != null) Lizzie.frame.endGameThatHasLostItsBoard();
     if (EngineFollowController.presentPositionRestoreFailure(failure)) {
       return;
     }

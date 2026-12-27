@@ -2995,7 +2995,7 @@ public class LizzieFrame extends JFrame {
     SwingUtilities.invokeLater(
         () -> {
           if (pendingAnalysisGame != game) return;
-          stopAiPlayingAndPolicy();
+          stopAiPlayingAndPolicy(gameHasMoves);
           showGameNotStarted();
         });
   }
@@ -3010,6 +3010,24 @@ public class LizzieFrame extends JFrame {
   /** Whether a game against the user has been asked for that has not started yet. */
   boolean isUserGameStarting() {
     return isHumanGameStartPending() || pendingAnalysisGame != null;
+  }
+
+  /** Not the moves for another program, whose board recognition decides when to analyze. */
+  public boolean isGameByAnalysis() {
+    return isAnaPlayingAgainstLeelaz && !bothSync;
+  }
+
+  /** Whether a game by analysis has begun that nobody has paused. */
+  public boolean isAnalysisGameGoingOn() {
+    return isGameByAnalysis()
+        && !isUserGameStarting()
+        && !Leelaz.isGamePaused
+        && !userAnalysisPaused;
+  }
+
+  /** For a user who begins a game by analysis or resumes it. An earlier pause is over. */
+  public void letAnalysisGoOn() {
+    userAnalysisPaused = false;
   }
 
   /** The next game owns no move input until its engine settings have been applied. */
@@ -3270,7 +3288,7 @@ public class LizzieFrame extends JFrame {
               if (!current()) return;
               if (failure != null || !Boolean.TRUE.equals(restored)
                   || incarnation != engine.engineIncarnationSnapshot()) {
-                stopAiPlayingAndPolicy();
+                stopAiPlayingAndPolicy(gameHasMoves);
                 Utils.showMsgNoModal(Lizzie.resourceBundle.getString(
                     "AnalysisSettings.reuseStatus.engine_state_unrestored"));
                 return;
@@ -3299,7 +3317,7 @@ public class LizzieFrame extends JFrame {
                     if (!current()) return;
                     if (failure != null || incarnation != engine.engineIncarnationSnapshot()) {
                       if (failure != null) failure.printStackTrace();
-                      stopAiPlayingAndPolicy();
+                      stopAiPlayingAndPolicy(gameHasMoves);
                       return;
                     }
                     finish(maxTime);
@@ -3324,7 +3342,7 @@ public class LizzieFrame extends JFrame {
         // No first move may escape a failed settings admission.
         if (!current()) return;
         if (newGame) engine.setGameStatus(false);
-        stopAiPlayingAndPolicy();
+        stopAiPlayingAndPolicy(gameHasMoves);
         Utils.showMsgNoModal(Lizzie.resourceBundle.getString(
             "AnalysisSettings.reuseStatus.engine_state_unrestored"));
         return;
@@ -6202,6 +6220,9 @@ public class LizzieFrame extends JFrame {
                 if (!isCurrent()) {
                   return KifuEngineSyncCoordinator.AttemptResult.PERMANENT_FAILURE;
                 }
+                if (hasTheBoardAlready(primary, action)) {
+                  return KifuEngineSyncCoordinator.AttemptResult.COMPLETE;
+                }
                 Optional<Board.FrozenPrimaryPosition> frozen =
                     Lizzie.board.freezeCurrentPositionForPrimaryEngineExactRestore(
                         primary, primaryGeneration, mirror);
@@ -6232,7 +6253,7 @@ public class LizzieFrame extends JFrame {
                         root, rulesTarget, primary, primaryGeneration, mirror, delayMillis, action);
                     return;
                   }
-                  if (primary != null) primary.notPondering();
+                  if (synchronizedPosition != null) primary.notPondering();
                   pendingKifuEngineSyncRoot = null;
                   canGoAfterload = true;
                   stopQuickAnalysisWarmupTimer();
@@ -6250,7 +6271,6 @@ public class LizzieFrame extends JFrame {
                               mirrorIncarnation,
                               synchronizedPosition,
                               action));
-                  analyzeForTheGame();
                 } else {
                   onContextChanged();
                 }
@@ -6306,12 +6326,13 @@ public class LizzieFrame extends JFrame {
     if (!isCurrentKifuRulesRequest(root, rulesTarget, primary, primaryGeneration, mirror)) return;
     Lizzie.board.leaveEngineAlignment();
     // An engine that only does not take the board again, as after a change of the rules, has it.
-    if (Lizzie.board.isEngineAlignmentPending()) endGameWithoutTheBoard();
+    boolean lacksTheBoard = Lizzie.board.isEngineAlignmentPending();
+    if (lacksTheBoard) endGameWithoutTheBoard();
     pendingKifuEngineSyncRoot = null;
     pendingManualAnalysisResumeRoot = null;
     pendingKifuRulesConsent = null;
     canGoAfterload = true;
-    userAnalysisPaused = true;
+    if (!isGameByAnalysis()) userAnalysisPaused = true;
     kifuAnalysisResumeGeneration++;
     stopQuickAnalysisWarmupTimer();
     failBatchKifuLoad(root);
@@ -6322,6 +6343,12 @@ public class LizzieFrame extends JFrame {
         () ->
             scheduleEngineSyncAndResumeAfterKifuLoad(
                 0, this::resumeForegroundAnalysisForConfirmedPosition, false);
+    if (!lacksTheBoard) {
+      // The komi that came with the rules was to go with the board.
+      double komi = Lizzie.board.getHistory().getGameInfo().getKomi();
+      if (primary != null) primary.changeGameKomi(komi);
+      Leelaz.askForAwaitedMove();
+    }
     showPositionSyncFailure(failure);
   }
 
@@ -6333,6 +6360,21 @@ public class LizzieFrame extends JFrame {
   private void endGameWithoutTheBoard() {
     if (gameAfterSwitch != null) return;
     if (isPlayingAgainstLeelaz || isAnaPlayingAgainstLeelaz) stopAiPlayingAndPolicy(gameHasMoves);
+  }
+
+  /**
+   * To be called when a restore has failed, such as that of a step through the record. The game
+   * ends if it waits for the engine. If it is the turn of the user, the next move sends the board
+   * again, and an engine that has ended gets it when it is started again.
+   */
+  public void endGameThatHasLostItsBoard() {
+    if (!isPlayingAgainstLeelaz && !isGameByAnalysis()) return;
+    if (Lizzie.board.hasStepFailed()
+        && !isUserGameStarting()
+        && Lizzie.leelaz != null
+        && Lizzie.leelaz.isStarted()
+        && !Lizzie.leelaz.isProcessDead()
+        && Leelaz.isGameWaitingForEngine()) endGameWithoutTheBoard();
   }
 
   /** A move is put on the board, by whomever. */
@@ -6606,8 +6648,9 @@ public class LizzieFrame extends JFrame {
             primary, primaryIncarnation, mirror, mirrorIncarnation)
         || !(confirmed != null
             ? confirmed.matchesCurrentBoardWithAnyPartner()
-            : action instanceof KifuLoadReadyAction
-                && (primary == null || EngineManager.isEmpty))) {
+            : primary == null || EngineManager.isEmpty
+                ? action instanceof KifuLoadReadyAction
+                : !Lizzie.board.isEngineAlignmentPending())) {
       return;
     }
     if (mirror == null && primary != null && primary.activeComparisonEngine() != null) {
@@ -6615,17 +6658,6 @@ public class LizzieFrame extends JFrame {
     } else {
       action.run();
     }
-  }
-
-  /**
-   * To be called in the event that has confirmed the board. A game by analysis that has begun
-   * before was refused its analysis, and what waits for the import may be too late for its board.
-   */
-  private void analyzeForTheGame() {
-    if (isAnaPlayingAgainstLeelaz
-        && !Leelaz.isGamePaused
-        && Lizzie.leelaz != null
-        && !Lizzie.leelaz.isPondering()) Lizzie.leelaz.ponder();
   }
 
   static boolean rulesCapabilityDiscoveryMayStillComplete(Leelaz engine, long deadlineNanos) {
@@ -6945,9 +6977,29 @@ public class LizzieFrame extends JFrame {
                 primaryGeneration,
                 convergenceMirror,
                 0,
-                this::resumeForegroundAnalysisForConfirmedPosition);
+                new ManualRulesResumeAction(this::resumeForegroundAnalysisForConfirmedPosition));
           }
         });
+  }
+
+  /** A change of the rules sends the board again even to engines that have it. */
+  private record ManualRulesResumeAction(Runnable continuation) implements Runnable {
+    @Override
+    public void run() {
+      continuation.run();
+    }
+  }
+
+  /**
+   * Whether the engines have confirmed the record while an import waited for them or for an answer
+   * of the user, as when another engine has started beside the primary. The primary may have been
+   * asked for a move since, which the board must not follow.
+   */
+  private static boolean hasTheBoardAlready(Leelaz primary, Runnable action) {
+    return primary != null
+        && !EngineManager.isEmpty
+        && !(action instanceof ManualRulesResumeAction)
+        && !Lizzie.board.isEngineAlignmentPending();
   }
 
   private void submitKifuPositionSyncAfterRulesOverride(
@@ -6998,6 +7050,9 @@ public class LizzieFrame extends JFrame {
 
               @Override
               public KifuEngineSyncCoordinator.AttemptResult synchronize() {
+                if (hasTheBoardAlready(primary, action)) {
+                  return KifuEngineSyncCoordinator.AttemptResult.COMPLETE;
+                }
                 Optional<Board.FrozenPrimaryPosition> frozen =
                     Lizzie.board.freezeCurrentPositionForPrimaryEngineExactRestore(
                         primary, primaryGeneration, mirror);
@@ -7025,13 +7080,14 @@ public class LizzieFrame extends JFrame {
               @Override
               public void onSynchronized() {
                 if (isCurrent()) {
-                  if (synchronizedPosition == null
-                      || !synchronizedPosition.completeEngineAlignment()) {
+                  if (synchronizedPosition != null
+                      ? !synchronizedPosition.completeEngineAlignment()
+                      : !hasTheBoardAlready(primary, action)) {
                     submitKifuPositionSyncAfterRulesOverride(
                         root, rulesTarget, primary, primaryGeneration, mirror, delayMillis, action);
                     return;
                   }
-                  if (primary != null) primary.notPondering();
+                  if (synchronizedPosition != null) primary.notPondering();
                   pendingKifuEngineSyncRoot = null;
                   canGoAfterload = true;
                   resumeAfterKifuEngineSync(
@@ -7048,7 +7104,6 @@ public class LizzieFrame extends JFrame {
                               mirrorIncarnation,
                               synchronizedPosition,
                               action));
-                  analyzeForTheGame();
                 } else {
                   onContextChanged();
                 }
@@ -14208,6 +14263,7 @@ public class LizzieFrame extends JFrame {
         () -> {
           if (newgame.goesOnFromTheBoard() && !bringsTheMissingBoard()) return;
           gameHasMoves = false;
+          letAnalysisGoOn();
           newgame.startGame();
         });
   }
@@ -14272,7 +14328,7 @@ public class LizzieFrame extends JFrame {
     if (isPlayingAgainstLeelaz
         || isAnaPlayingAgainstLeelaz
         || (humanSlGame != null && !humanSlGame.isFinished())) {
-      stopAiPlayingAndPolicy();
+      stopAiPlayingAndPolicy(gameHasMoves);
     }
     gameHasMoves = false;
     // Before the start, which may ask the engine at once.
@@ -14349,9 +14405,8 @@ public class LizzieFrame extends JFrame {
       isAnaPlayingAgainstLeelaz = true;
       toolbar.isAutoPlay = true;
       Lizzie.leelaz.anaGameResignCount = 0;
-      if (Lizzie.config.UsePureNetInGame && !Lizzie.leelaz.isheatmap)
-        Lizzie.leelaz.toggleHeatmap(false);
-      Lizzie.leelaz.ponder();
+      letAnalysisGoOn();
+      Lizzie.leelaz.startSearchOfAnalysisGame();
     }
     LizzieFrame.menu.toggleDoubleMenuGameStatus();
     if (fromShortCut)
@@ -14635,11 +14690,11 @@ public class LizzieFrame extends JFrame {
 
   /**
    * For the controls that let a game and an automatic analysis go on. A restore at work would start
-   * the analysis again that the user stops here.
+   * the analysis again that the user stops here, and so would a later one in a game by analysis.
    */
   public void togglePonderAlone() {
     boolean stops = Lizzie.leelaz.isPondering();
-    if (stops && Lizzie.board.hasPendingRestorePonder()) {
+    if (stops && (isGameByAnalysis() || Lizzie.board.hasPendingRestorePonder())) {
       pauseFromAnalysisControl();
       return;
     }
@@ -19325,7 +19380,9 @@ public class LizzieFrame extends JFrame {
     if (!canResumeForegroundAnalysis()
         || (!positionAlreadyConfirmed && !isTrackingStillSearchingCurrentPosition()
             && !syncCurrentPositionToPrimaryEngineForAnalysis())) return false;
-    if (!Lizzie.leelaz.isPondering()) {
+    if (isGameByAnalysis()) {
+      Lizzie.leelaz.goOnWithAnalysisGame();
+    } else if (!Lizzie.leelaz.isPondering()) {
       Lizzie.leelaz.ponder();
     }
     refresh();
