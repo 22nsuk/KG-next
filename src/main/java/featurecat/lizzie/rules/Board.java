@@ -4901,8 +4901,9 @@ public class Board {
       if (history.nextVariation(idx).isPresent()) {
         advanceContextRevision();
         updateIsBest();
+        HistoryNavigationMutation mutation = forwardSelectedHistoryNode(false);
         finishLocalHistoryNavigation();
-        finishDirectHistoryNavigation(forwardSelectedHistoryNode(false));
+        finishDirectHistoryNavigation(mutation);
         modifyEnd();
         Lizzie.frame.refresh();
         return true;
@@ -6323,11 +6324,15 @@ public class Board {
     }
   }
 
-  /** Call this after moving to another node; playing a move has its own steps. */
+  /**
+   * Call this after moving to another node, once the engine is told or its restore is prepared;
+   * playing a move has its own steps.
+   */
   private void finishLocalHistoryNavigation() {
-    if (Lizzie.frame != null && Lizzie.frame.readBoard != null) {
-      Lizzie.frame.readBoard.onLocalHistoryNavigation();
-    }
+    if (Lizzie.frame == null) return;
+    if (Lizzie.frame.readBoard != null) Lizzie.frame.readBoard.onLocalHistoryNavigation();
+    // The user may be back where the engine has yet to move. A game by analysis follows each step.
+    if (Lizzie.frame.isPlayingAgainstLeelaz) askForTheAwaitedMove();
   }
 
   protected final void notifyReadBoardHistoryOverwritten() {
