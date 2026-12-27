@@ -5382,6 +5382,127 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** The change has the other engine while that one thinks, and may end without the board. */
+  @ParameterizedTest
+  @CsvSource({
+    "A, starts", "B, starts", "A, does not start", "B, does not start",
+    "A, 'does not start, nor does the other one take the board'",
+    "B, 'does not start, nor does the other one take the board'"
+  })
+  void theOtherEngineOfAFailedRestartGetsTheBoardAfterTheUserRestartsTheFailedOne(
+      String restarted, String how, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      OrderedStartLeelaz failed = game.created.get(restarted);
+      OrderedStartLeelaz other = game.created.get(restarted.equals("A") ? "B" : "A");
+      boolean primary = restarted.equals("A");
+      boolean takesTheBoard = !how.contains("nor");
+      thinkOverSetupStones(game);
+      failToRestart(game, restarted);
+      failed.startRequested = new CountDownLatch(1);
+      failed.mayStart = new CountDownLatch(1);
+      game.change(
+          () -> {
+            if (primary) game.pair.manager.reStartEngine();
+            else game.pair.manager.reStartEngine2();
+          });
+      awaitLatch(failed.startRequested);
+      replyAndTakeBack(game, other);
+      if (takesTheBoard) assertTrue(other.isLoaded(), () -> "out of use in the change, " + game);
+
+      if (how.equals("starts")) {
+        failed.mayStart.countDown();
+        awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.ACTIVE);
+      } else {
+        Leelaz.setLoadSgfTimeoutsForTest(200L, 1000L);
+        Process ended = processOfOrNull(failed);
+        Path hold = Files.createFile(GameGtpFixture.hold(game.directory, restarted));
+        failed.mayStart.countDown();
+        awaitCondition(() -> processOfOrNull(failed) != ended && failed.isStarted());
+        if (!takesTheBoard) {
+          Files.writeString(GameGtpFixture.hold(game.directory, other.oriEnginename), "loadsgf");
+        }
+        processOf(failed).destroyForcibly();
+        Files.delete(hold);
+        awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.FAILED);
+      }
+      awaitNoMissedMoves(game, other);
+      if (takesTheBoard) {
+        assertTrue(other.isLoaded(), () -> "out of use, " + game);
+        awaitCondition(
+            () -> game.known(other).equals(PairGame.shown()),
+            () -> "another board, " + game + ", told " + game.told(other.oriEnginename, ""),
+            15);
+      } else {
+        awaitCondition(() -> !other.isLoaded(), () -> "in use without the board, " + game, 15);
+        Files.delete(GameGtpFixture.hold(game.directory, other.oriEnginename));
+      }
+    } finally {
+      Leelaz.resetLoadSgfTimeoutsForTest();
+    }
+  }
+
+  /** Somebody else has the other engine at the moment when it could get the board. */
+  @ParameterizedTest
+  @CsvSource({
+    "A, is let go of", "B, is let go of", "A, dies", "B, dies", "A, is left to an engine game",
+    "B, is left to an engine game"
+  })
+  void theOtherEngineOfAFailedRestartIsAwaitedWhileSomebodyHasIt(
+      String restarted, String how, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    Field active = EngineManager.class.getDeclaredField("activeEngineGameTransaction");
+    active.setAccessible(true);
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      OrderedStartLeelaz other = game.created.get(restarted.equals("A") ? "B" : "A");
+      thinkOverSetupStones(game);
+      failToRestart(game, restarted);
+      try (var reservation = other.beginExclusiveGtpLifecycleReservation()) {
+        assertNotNull(reservation);
+        replyAndTakeBack(game, other);
+        if (how.equals("dies")) processOf(other).destroyForcibly();
+        if (how.contains("game")) {
+          active.set(null, allocate(EngineManager.EngineGameOwnerTransaction.class));
+        }
+        if (!how.equals("is let go of")) awaitNoMissedMoves(game, other);
+      } finally {
+        active.set(null, null);
+      }
+      if (how.equals("is let go of")) {
+        awaitCondition(
+            () -> game.known(other).equals(PairGame.shown()),
+            () -> "another board, " + game + ", told " + game.told(other.oriEnginename, ""),
+            15);
+        awaitNoMissedMoves(game, other);
+        assertTrue(other.isLoaded(), game::toString);
+      }
+    }
+  }
+
+  private static void thinkOverSetupStones(PairGame game) throws Exception {
+    openARecordWithSetupStones(game);
+    SwingUtilities.invokeAndWait(() -> Lizzie.frame.isPlayingAgainstLeelaz = true);
+    game.userPlays(9, 9);
+    game.awaitAsked("A", 1);
+    game.awaitAsked("B", 1);
+  }
+
+  /** Returns when what waited for the reply was done. The engine then has a move too much. */
+  private static void replyAndTakeBack(PairGame game, OrderedStartLeelaz engine)
+      throws Exception {
+    CountDownLatch replied = engine.repliesUsed = new CountDownLatch(1);
+    game.replies(engine.oriEnginename, "Q16");
+    awaitLatch(replied);
+    SwingUtilities.invokeAndWait(() -> Lizzie.frame.isPlayingAgainstLeelaz = false);
+    takeBack(1);
+    assertFalse(game.known(engine).equals(PairGame.shown()), game::toString);
+  }
+
+  /** Neither too few nor too many: the engine would refuse to move, or move without the board. */
+  private static void awaitNoMissedMoves(PairGame game, Leelaz engine) throws Exception {
+    awaitCondition(() -> !engine.awaitsMissedMoves(), () -> "still waits, " + game, 15);
+    SwingUtilities.invokeAndWait(() -> {});
+    assertEquals(0, getLeelazField(engine, "missedMoveRestores"));
+  }
+
   private static void openARecordWithSetupStones(PairGame game) throws Exception {
     SwingUtilities.invokeAndWait(() -> Lizzie.frame.isPlayingAgainstLeelaz = false);
     Lizzie.config.loadSgfLast = true;
@@ -17426,6 +17547,22 @@ class EngineManagerLifecycleReservationTest {
     private Runnable onReservation;
     private volatile Runnable onUndo;
     private volatile Runnable onDetach;
+
+    /** Counts down when the one that waited for all replies has gone on. */
+    private volatile CountDownLatch repliesUsed;
+
+    @Override
+    void afterItsReplies(java.util.function.BooleanSupplier isNeeded, Runnable action) {
+      super.afterItsReplies(
+          isNeeded,
+          () -> {
+            try {
+              action.run();
+            } finally {
+              if (repliesUsed != null) repliesUsed.countDown();
+            }
+          });
+    }
 
     private volatile boolean refusesParameters;
 

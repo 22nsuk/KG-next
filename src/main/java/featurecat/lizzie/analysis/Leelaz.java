@@ -2952,12 +2952,19 @@ public class Leelaz {
       replied.set(true);
     }
     // Nobody is told when a process ends without a reply, so this looks for itself.
+    runOnceOver(
+        () ->
+            !replied.get()
+                && isNeeded.getAsBoolean()
+                && isCurrentLiveEngineIncarnation(binding),
+        action);
+  }
+
+  private static void runOnceOver(java.util.function.BooleanSupplier isWaiting, Runnable action) {
     javax.swing.Timer wait = new javax.swing.Timer(50, null);
     wait.addActionListener(
         event -> {
-          if (!replied.get()
-              && isNeeded.getAsBoolean()
-              && isCurrentLiveEngineIncarnation(binding)) return;
+          if (isWaiting.getAsBoolean()) return;
           wait.stop();
           action.run();
         });
@@ -20348,35 +20355,42 @@ public class Leelaz {
       if (board == null || mirrorInUse() == null) return;
       ReaderStreamBinding restored = frozenMirror.readerStreamBinding;
       frozenMirror.beginMissedMoveRestore();
-      Runnable restore =
-          () -> {
-            // An engine game brings its own board to its engines, and the next one after its end.
-            if (EngineManager.hasActiveEngineGameTransaction()) mirrorRestoreEnded(restored, false);
-            else {
-              board.resendMoveToEachEngine(
-                  frozenMirror, null, confirmed -> mirrorRestoreEnded(restored, confirmed));
-            }
-          };
-      completionClaim.runAfterEndpointRelease(
-          () -> {
-            // The restore would give up a loadsgf that has to wait for a long move.
-            if (frozenMirror.isBusyWithMove(restored, System.nanoTime())) {
-              frozenMirror.afterItsReplies(
-                  () -> !EngineManager.hasActiveEngineGameTransaction(), restore);
-            } else {
-              restore.run();
-            }
-          });
+      completionClaim.runAfterEndpointRelease(() -> restoreMirror(restored));
     }
 
-    /** Without the board this process is not used, unless somebody else has yet to bring it one. */
+    private void restoreMirror(ReaderStreamBinding restored) {
+      java.util.function.BooleanSupplier isNeeded =
+          () ->
+              frozenMirror.isCurrentLiveEngineIncarnation(restored)
+                  // An engine game brings its own board to its engines, and the next one after it.
+                  && !EngineManager.hasActiveEngineGameTransaction();
+      if (!isNeeded.getAsBoolean()) {
+        mirrorRestoreEnded(restored, false);
+      } else if (frozenMirror.isHeldByAnyOwner()) {
+        // It refuses this restore, and may end without having brought the board itself.
+        runOnceOver(
+            () -> isNeeded.getAsBoolean() && frozenMirror.isHeldByAnyOwner(),
+            () -> restoreMirror(restored));
+      } else if (frozenMirror.isBusyWithMove(restored, System.nanoTime())) {
+        // The restore would give up a loadsgf that has to wait for a long move.
+        frozenMirror.afterItsReplies(isNeeded, () -> restoreMirror(restored));
+      } else {
+        board.resendMoveToEachEngine(
+            frozenMirror,
+            null,
+            confirmed -> {
+              if (!confirmed && frozenMirror.isHeldByAnyOwner()) restoreMirror(restored);
+              else mirrorRestoreEnded(restored, confirmed);
+            });
+      }
+    }
+
+    /** Without the board this process is not used, unless a restore has yet to bring it one. */
     private void mirrorRestoreEnded(ReaderStreamBinding restored, boolean confirmed) {
       if (!confirmed
           && frozenMirror.readerStreamBinding == restored
           && !EngineManager.hasActiveEngineGameTransaction()
           && enginesInFront().contains(frozenMirror)
-          && frozenMirror.isLifecycleFree()
-          && frozenMirror.awaitedBoardConfirmations.get() == 0
           && !board.isEngineAlignmentPending()) {
         frozenMirror.isLoaded = false;
       }
@@ -27168,6 +27182,17 @@ public class Leelaz {
     synchronized (initialBoardSynchronizationLock()) {
       return isOrdinaryForwardingOccupied();
     }
+  }
+
+  /**
+   * Whether somebody has this engine, so that another restore is refused. A change of the engines
+   * has it until it closes, also between its rounds and while they confirm the board.
+   */
+  private boolean isHeldByAnyOwner() {
+    synchronized (initialBoardSynchronizationLock()) {
+      if (initialEngineSyncAdmission != null || initialBoardSynchronizationDepth > 0) return true;
+    }
+    return awaitedBoardConfirmations.get() > 0 || !isLifecycleFree();
   }
 
   private boolean isOrdinaryForwardingOccupied() {
