@@ -5345,12 +5345,13 @@ class EngineManagerLifecycleReservationTest {
                     primary, Board.PonderResume.forPrimary(primary), primary::ponder));
       } else if (begins) {
         Method resume =
-            LizzieFrame.class.getDeclaredMethod("resumeForegroundAnalysisForCurrentPosition");
+            LizzieFrame.class.getDeclaredMethod(
+                "resumeForegroundAnalysisForCurrentPosition", boolean.class);
         resume.setAccessible(true);
         SwingUtilities.invokeAndWait(
             () -> {
               try {
-                assertEquals(true, resume.invoke(Lizzie.frame));
+                assertEquals(true, resume.invoke(Lizzie.frame, false));
               } catch (ReflectiveOperationException failure) {
                 throw new AssertionError(failure);
               }
@@ -6095,6 +6096,74 @@ class EngineManagerLifecycleReservationTest {
       theUser(game, "opens a record with setup stones");
       awaitPhase(game, false, EngineManager.EngineSwitchUiPhase.ACTIVE);
       awaitTheBoardEverywhere(game);
+    }
+  }
+
+  /**
+   * The user goes on from a record that is still being analysed. That analysis ends during the game,
+   * while the engine thinks. Only a board that has changed since the record is sent again then.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "true, false, user", "true, false, engine", "true, true, user", "true, true, engine",
+    // Without an analysis of the record.
+    "false, false, user", "false, true, engine"
+  })
+  void theEndOfTheAnalysisOfARecordLeavesTheEngineItsMove(
+      boolean analysed, boolean pair, String first, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", pair ? "B" : null)) {
+      Lizzie.config.autoQuickAnalyzeOnLoad = analysed;
+      Lizzie.config.genmoveGameNoTime = true;
+      SwingUtilities.invokeAndWait(() -> Lizzie.frame.isPlayingAgainstLeelaz = false);
+      theUser(game, "opens a record");
+      AtomicReference<AutomaticQuickAnalysisTask> analysis = new AtomicReference<>();
+      if (analysed) {
+        Field field = LizzieFrame.class.getDeclaredField("automaticQuickAnalysisTask");
+        field.setAccessible(true);
+        awaitCondition(
+            () -> {
+              try {
+                analysis.set((AutomaticQuickAnalysisTask) field.get(Lizzie.frame));
+              } catch (IllegalAccessException failure) {
+                throw new AssertionError(failure);
+              }
+              return analysis.get() != null;
+            },
+            () -> "the record is not analysed, " + game,
+            15);
+        assertTrue(analysis.get().isActive());
+      }
+      game.awaitEverywhere("{K10=B, L11=W}");
+
+      boolean engineFirst = first.equals("engine");
+      List<String> engines = pair ? List.of("A", "B") : List.of("A");
+      SwingUtilities.invokeAndWait(
+          () -> Lizzie.frame.continueAiPlaying(true, engineFirst, true, false));
+      if (!engineFirst) game.userPlays(2, 2);
+      for (String engine : engines) game.awaitAsked(engine, 1);
+      if (analysed) {
+        awaitCondition(
+            () -> !analysis.get().isActive(), () -> "the analysis goes on, " + game, 15);
+      }
+      // What the end of the analysis sends is on its way to the engines now.
+      SwingUtilities.invokeAndWait(() -> {});
+      for (String engine : engines) game.replies(engine, "R4");
+      game.awaitEverywhere(
+          engineFirst ? "{K10=B, L11=W, R4=B}" : "{C17=B, K10=B, L11=W, R4=W}");
+
+      SwingUtilities.invokeAndWait(
+          () -> Lizzie.board.place(3, 3, engineFirst ? Stone.WHITE : Stone.BLACK));
+      for (String engine : engines) game.awaitAsked(engine, 2);
+      for (String engine : engines) game.replies(engine, "S5");
+      game.awaitEverywhere(
+          engineFirst
+              ? "{D16=W, K10=B, L11=W, R4=B, S5=B}"
+              : "{C17=B, D16=B, K10=B, L11=W, R4=W, S5=W}");
+
+      SwingUtilities.invokeAndWait(() -> Lizzie.frame.stopAiPlayingAndPolicy());
+      assertFalse(Lizzie.frame.isPlayingAgainstLeelaz);
+      assertAnalyzes(game);
     }
   }
 
