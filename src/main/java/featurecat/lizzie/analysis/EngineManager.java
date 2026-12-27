@@ -6257,6 +6257,18 @@ public class EngineManager {
       return current.token == token && current.phase == EngineSwitchUiPhase.SWITCHING;
     }
 
+    /**
+     * Not once a later change of the same place has begun, which cannot begin while this runs. The
+     * engines, even the same one, belong to that change then.
+     */
+    synchronized boolean runUnlessSuperseded(long token, boolean main, Runnable action) {
+      if (token > 0L && current(main).token > token) {
+        return false;
+      }
+      action.run();
+      return true;
+    }
+
     private void set(boolean main, EngineSwitchUiSnapshot snapshot) {
       if (main) {
         primary = snapshot;
@@ -12652,11 +12664,7 @@ public class EngineManager {
                 boolean lifecycleReleased = false;
                 Throwable settlementFailure = null;
                 try {
-                  if (!engineSwitchUiTracker.isSwitching(
-                      lifecycleRestore.engineSwitchUiToken, lifecycleRestore.engineSwitchUiMain)) {
-                    throw new IllegalStateException(
-                        "Engine switch was superseded before final initialization");
-                  }
+                  requireNotSuperseded(lifecycleRestore);
                   Lizzie.PreparedEngineReadyPublication readyPublication =
                       isMain ? lifecycleRestore.prepareAfterRestore(false, true) : null;
                   if (isMain && readyPublication == null) {
@@ -12711,7 +12719,7 @@ public class EngineManager {
                     detail,
                     targetWasUnrestored,
                     releaseFailedLifecycle,
-                    engineSwitchUiToken(lifecycleRestore));
+                    lifecycleRestore);
               });
         } catch (RuntimeException | Error confirmationFailure) {
           if (!confirmationSettled.compareAndSet(false, true)) {
@@ -12723,7 +12731,7 @@ public class EngineManager {
               engineSwitchFailureDetail(confirmationFailure),
               targetWasUnrestored,
               releaseFailedLifecycle,
-              engineSwitchUiToken(lifecycleRestore));
+              lifecycleRestore);
         }
       };
     }
@@ -12736,7 +12744,7 @@ public class EngineManager {
               "restart engine was unavailable before board synchronization",
               targetWasUnrestored,
               releaseLifecycle,
-              engineSwitchUiToken(lifecycleRestore));
+              lifecycleRestore);
           return;
         }
         confirmRestartedBoardSynchronization(
@@ -12744,6 +12752,7 @@ public class EngineManager {
             target,
             () -> {
               try {
+                requireNotSuperseded(lifecycleRestore);
                 target.completeSecondaryExplicitRestartBoardSynchronization();
                 if (current != null) {
                   current.ponderAfterComparisonRestartIfAnalysisControlAllows(target);
@@ -12765,7 +12774,7 @@ public class EngineManager {
                     detail,
                     targetWasUnrestored,
                     releaseLifecycle,
-                    engineSwitchUiToken(lifecycleRestore)));
+                    lifecycleRestore));
       };
     }
     if (!isMain
@@ -12796,7 +12805,7 @@ public class EngineManager {
               "restart engine was unavailable before board synchronization",
               targetWasUnrestored,
               releaseLifecycle,
-              engineSwitchUiToken(lifecycleRestore));
+              lifecycleRestore);
           return;
         }
         failEngineSwitchUi(
@@ -12810,6 +12819,7 @@ public class EngineManager {
           target,
           () -> {
             try {
+              requireNotSuperseded(lifecycleRestore);
               if (explicitRestart && target.hasUnrestoredReadBoardGmaState()) {
                 target.completeReadBoardGmaRecoveryAfterBoardSync();
               }
@@ -12843,7 +12853,7 @@ public class EngineManager {
                   detail,
                   targetWasUnrestored,
                   releaseLifecycle,
-                  engineSwitchUiToken(lifecycleRestore)));
+                  lifecycleRestore));
     };
   }
 
@@ -12872,13 +12882,14 @@ public class EngineManager {
             onFailure.accept(failedEngine, detail);
             return;
           }
+          boolean isNews = false;
           try {
-            failOtherEngineBoardSynchronization(failedEngine, detail);
+            isNews = failOtherEngineBoardSynchronization(lifecycleRestore, failedEngine, detail);
           } finally {
             try {
               onSuccess.run();
             } finally {
-              showEngineSynchronizationFailure(failedEngine, detail);
+              if (isNews) showEngineSynchronizationFailure(failedEngine, detail);
             }
           }
         });
@@ -12900,8 +12911,11 @@ public class EngineManager {
     showEngineSynchronizationFailure(engine, detail);
   }
 
-  private void failOtherEngineBoardSynchronization(Leelaz failedEngine, String detail) {
-    failedEngine.isLoaded = false;
+  private boolean failOtherEngineBoardSynchronization(
+      PreparedLifecycleRestore change, Leelaz failedEngine, String detail) {
+    if (!runUnlessSuperseded(change, () -> failedEngine.isLoaded = false)) {
+      return false;
+    }
     invalidateUnavailableEngineUiState(failedEngine, detail);
     try {
       failedEngine.markLifecycleBoardSynchronizationFailed(
@@ -12909,6 +12923,7 @@ public class EngineManager {
     } catch (RuntimeException | Error cleanupFailure) {
       cleanupFailure.printStackTrace();
     }
+    return true;
   }
 
   private void confirmLifecycleBoardSynchronization(
@@ -12983,6 +12998,24 @@ public class EngineManager {
         && engineSwitchUiTracker.current(!main).token < change.engineSwitchUiToken;
   }
 
+  private void requireNotSuperseded(PreparedLifecycleRestore change) {
+    if (change != null
+        && change.engineSwitchUiToken > 0L
+        && !engineSwitchUiTracker.isSwitching(
+            change.engineSwitchUiToken, change.engineSwitchUiMain)) {
+      throw new IllegalStateException("Engine switch was superseded before final initialization");
+    }
+  }
+
+  private boolean runUnlessSuperseded(PreparedLifecycleRestore change, Runnable action) {
+    if (change == null) {
+      action.run();
+      return true;
+    }
+    return engineSwitchUiTracker.runUnlessSuperseded(
+        change.engineSwitchUiToken, change.engineSwitchUiMain, action);
+  }
+
   private void failLifecycleFinalInitialization(
       Leelaz target,
       boolean isMain,
@@ -12990,8 +13023,12 @@ public class EngineManager {
       boolean targetWasUnrestored,
       Throwable failure) {
     String detail = engineSwitchFailureDetail(failure);
-    if (target != null) {
-      target.isLoaded = false;
+    if (!runUnlessSuperseded(
+        lifecycleRestore,
+        () -> {
+          if (target != null) target.isLoaded = false;
+        })) {
+      return;
     }
     failEngineSwitchUi(engineSwitchUiToken(lifecycleRestore, target, isMain), isMain, detail);
     if (target != null) {
@@ -13010,7 +13047,8 @@ public class EngineManager {
       String detail,
       boolean targetWasUnrestored,
       Runnable releaseLifecycle,
-      long engineSwitchUiToken) {
+      PreparedLifecycleRestore lifecycleRestore) {
+    long engineSwitchUiToken = engineSwitchUiToken(lifecycleRestore);
     try {
       if (Leelaz.BOARD_NO_LONGER_AWAITED.equals(detail)
           && engineSwitchUiToken > 0L
@@ -13019,9 +13057,13 @@ public class EngineManager {
         // The engine belongs to a later change, such as another restart of it.
         return;
       }
-      target.isLoaded = false;
-      if (failedEngine != null && failedEngine != target) {
-        failedEngine.isLoaded = false;
+      if (!runUnlessSuperseded(
+          lifecycleRestore,
+          () -> {
+            target.isLoaded = false;
+            if (failedEngine != null) failedEngine.isLoaded = false;
+          })) {
+        return;
       }
       failEngineSwitchUi(engineSwitchUiToken, detail);
       if (failedEngine != null && failedEngine != target) {
