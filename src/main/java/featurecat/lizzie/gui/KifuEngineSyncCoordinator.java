@@ -42,6 +42,8 @@ final class KifuEngineSyncCoordinator {
 
   private static final long INITIAL_RETRY_DELAY_MILLIS = 250L;
   private static final long MAX_RETRY_DELAY_MILLIS = 5_000L;
+  /** An engine that refuses the same position that often in a row is not asked again. */
+  private static final int MAX_REFUSALS = 5;
 
   private final ScheduledExecutorService executor;
   private final AtomicLong generation = new AtomicLong();
@@ -65,7 +67,7 @@ final class KifuEngineSyncCoordinator {
     Objects.requireNonNull(request, "request");
     long requestGeneration = generation.incrementAndGet();
     currentRequest = request;
-    executor.execute(() -> run(requestGeneration, request, 0));
+    executor.execute(() -> run(requestGeneration, request, 0, 0));
   }
 
   synchronized void onLocalPrimaryRestart(
@@ -91,18 +93,21 @@ final class KifuEngineSyncCoordinator {
     executor.shutdownNow();
   }
 
-  private void run(long requestGeneration, Request request, int retryCount) {
+  private void run(long requestGeneration, Request request, int retryCount, int refusals) {
     if (!isCurrent(requestGeneration, request)) {
       return;
     }
     AttemptResult result;
     RuntimeException terminalFailure = null;
+    int refusalsInARow = 0;
     try {
       try (var phase = new featurecat.lizzie.logging.SgfPhase("engine-sync-attempt")) {
         result = request.synchronize();
       }
     } catch (RuntimeException failure) {
-      if (ExactSnapshotEngineRestore.isPermanentPositionRestoreFailure(failure)) {
+      if (ExactSnapshotEngineRestore.isRefusalOfTheEngine(failure)) refusalsInARow = refusals + 1;
+      if (refusalsInARow == MAX_REFUSALS
+          || ExactSnapshotEngineRestore.isPermanentPositionRestoreFailure(failure)) {
         terminalFailure = failure;
         result = AttemptResult.PERMANENT_FAILURE;
       } else {
@@ -129,8 +134,11 @@ final class KifuEngineSyncCoordinator {
       return;
     }
     long retryDelay = retryDelayMillis(retryCount);
+    int refusalsSoFar = refusalsInARow;
     executor.schedule(
-        () -> run(requestGeneration, request, retryCount + 1), retryDelay, TimeUnit.MILLISECONDS);
+        () -> run(requestGeneration, request, retryCount + 1, refusalsSoFar),
+        retryDelay,
+        TimeUnit.MILLISECONDS);
   }
 
   private boolean isCurrent(long requestGeneration, Request request) {

@@ -3426,6 +3426,17 @@ public class Leelaz {
     }
   }
 
+  /** This process has not confirmed its board, and takes none until it is started again. */
+  public boolean isOutOfUse() {
+    ReaderStreamBinding binding = readerStreamBinding;
+    return binding != null
+        && binding.wasLoaded
+        && !isLoaded
+        && !binding.terminated
+        && !binding.readerShutdownRequested
+        && isLifecycleFree();
+  }
+
   /** Meanwhile it drops what a new game sends, such as the clock and the request for a move. */
   public boolean isGettingItsParametersBack() {
     return parametersBeingRestored() != null;
@@ -5824,6 +5835,7 @@ public class Leelaz {
       throw new IllegalStateException("Engine became ready after its startup deadline");
     }
     isLoaded = true;
+    if (loadedBinding != null) loadedBinding.wasLoaded = true;
     isTuning = false;
     if (loadedBinding != null && loadedBinding.startupDiagnostic != null)
       loadedBinding.startupDiagnostic.ready();
@@ -6336,6 +6348,7 @@ public class Leelaz {
     private AnalysisStateLineage queuedAnalysisStateLineage;
     /** Whether the user knows that this process did not get the board, and is no longer in use. */
     private final AtomicBoolean lostItsBoard = new AtomicBoolean();
+    private volatile boolean wasLoaded;
     private Throwable terminalFailure;
     private volatile boolean stdoutEnded;
     private volatile String unsupportedEngineReason;
@@ -26920,7 +26933,7 @@ public class Leelaz {
   public void analyzeAvoid(
       String type, String coordList, int untilMove, boolean addPlayer, boolean blackToPlay) {
     if (shouldRejectCommandDuringLifecycleCompletion()) return;
-    stoppedByEndOfEngineGame = false;
+    analysisGoesOn();
     if (!isPondering && !resumingIdlePonder()) {
       isPondering = true;
       startPonderTime = System.currentTimeMillis();
@@ -26950,7 +26963,7 @@ public class Leelaz {
 
   public void analyzeAvoid(String parameters) {
     if (shouldRejectCommandDuringLifecycleCompletion()) return;
-    stoppedByEndOfEngineGame = false;
+    analysisGoesOn();
     if (!isPondering) {
       isPondering = true;
       startPonderTime = System.currentTimeMillis();
@@ -26980,8 +26993,7 @@ public class Leelaz {
   }
 
   public void ponder(boolean addPlayer, boolean blackToPlay) {
-    // Also if it is refused below, as while the engine gets its own parameters back.
-    stoppedByEndOfEngineGame = false;
+    analysisGoesOn();
     if (currentScoringConflict(readerStreamBinding) != null) {
       notPondering();
       return;
@@ -27304,8 +27316,20 @@ public class Leelaz {
   }
 
   public void Pondering() {
-    stoppedByEndOfEngineGame = false;
+    analysisGoesOn();
     isPondering = true;
+  }
+
+  /**
+   * The end of an engine game no longer counts, also if the analysis is refused, as while the
+   * engine gets its own parameters back. An earlier pause of the user is over in a game by
+   * analysis, however the analysis goes on.
+   */
+  private void analysisGoesOn() {
+    stoppedByEndOfEngineGame = false;
+    if (this == Lizzie.leelaz && Lizzie.frame != null && Lizzie.frame.isGameByAnalysis()) {
+      Lizzie.frame.letAnalysisGoOn();
+    }
   }
 
   public void notPondering() {
