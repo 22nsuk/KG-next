@@ -615,6 +615,17 @@ public final class EngineGameParameterSession {
     }
   }
 
+  /** Whether an engine in use gets its own parameters back, and drops the board of the user. */
+  public static boolean keepsTheBoardFromAnEngine() {
+    return keepsTheBoardFrom(Lizzie.leelaz) || keepsTheBoardFrom(Lizzie.leelaz2);
+  }
+
+  /** Not if the next game has begun meanwhile, which brings its engines its own board. */
+  private static boolean keepsTheBoardFrom(Leelaz engine) {
+    EngineGameParameterSession restoring = engine == null ? null : engine.parametersBeingRestored();
+    return restoring != null && !EngineManager.isEngineGameOfOtherParametersOn(restoring);
+  }
+
   private void restoreOriginals() {
     List<Original> records;
     synchronized (this) {
@@ -646,15 +657,12 @@ public final class EngineGameParameterSession {
         }
       }
       // From here on these engines drop the moves they are sent, and may have dropped some already.
-      // The next game brings its own board. One that begins after this check replaces the history.
+      // A game that begins after this check replaces the history.
       Board shown = Lizzie.board;
       BoardHistoryList history = shown == null ? null : shown.getHistory();
-      if (shown != null
-          && !EngineManager.isEngineGameOfOtherParametersOn(this)
-          && claims.keySet().stream()
-              .anyMatch(each -> each.engine() == Lizzie.leelaz || each.engine() == Lizzie.leelaz2)) {
+      if (shown != null && keepsTheBoardFromAnEngine()) {
         shown.engineLacksTheBoard(history, shown.capturePonderForHistoryReplacement());
-        sendBoard = () -> shown.sendEndedEngineGame(history);
+        sendBoard = () -> shown.sendBoardAfterParameterRestore(history);
       }
       for (Map.Entry<Original, Leelaz.LifecycleCompletionClaim> entry : claims.entrySet()) {
         entry.getValue().runAsCompletionFenceOwner(() -> restoreOriginal(entry.getKey(), failures));
