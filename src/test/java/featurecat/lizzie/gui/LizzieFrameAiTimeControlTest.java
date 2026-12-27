@@ -13,6 +13,8 @@ import featurecat.lizzie.analysis.EngineManager;
 import featurecat.lizzie.analysis.Leelaz;
 import featurecat.lizzie.analysis.remote.RemoteComputeConfig;
 import featurecat.lizzie.rules.Board;
+import featurecat.lizzie.rules.BoardData;
+import featurecat.lizzie.rules.BoardHistoryList;
 import featurecat.lizzie.util.HiddenEngineCommand;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
@@ -21,9 +23,24 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import javax.swing.SwingUtilities;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 class LizzieFrameAiTimeControlTest {
+  private final Board boardBefore = Lizzie.board;
+
+  @BeforeEach
+  void openBoard() throws Exception {
+    Lizzie.board = allocate(Board.class);
+    Lizzie.board.setHistory(new BoardHistoryList(BoardData.empty(19, 19)));
+  }
+
+  @AfterEach
+  void closeBoard() {
+    Lizzie.board = boardBefore;
+  }
+
   @Test
   void defaultAiMoveTimeUsesOneStoneByoyomi() {
     assertEquals("time_settings 0 4 1", LizzieFrame.buildDefaultAiMoveTimeSettings(4));

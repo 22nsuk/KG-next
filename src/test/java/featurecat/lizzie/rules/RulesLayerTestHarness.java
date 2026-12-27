@@ -163,6 +163,14 @@ public final class RulesLayerTestHarness implements AutoCloseable {
     return Lizzie.board.getHistory().getCurrentHistoryNode();
   }
 
+  /**
+   * Loading or merging a record also updates the move infos on another thread. A test that writes
+   * analysis into the nodes itself must let that finish first, or it can read a half-written tree.
+   */
+  public void awaitMovelistRefresh() {
+    ownedBoard.awaitMovelistRefresh();
+  }
+
   @Override
   public void close() {
     try {
