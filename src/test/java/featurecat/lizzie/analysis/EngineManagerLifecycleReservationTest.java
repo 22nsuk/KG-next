@@ -3146,6 +3146,42 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** What has waited for the board comes in a later event, and finds another one then. */
+  @ParameterizedTest
+  @ValueSource(strings = {"genmove", "analysis"})
+  void aMoveRightAfterTheEngineHasTheBoardDoesNotHoldUpTheGame(
+      String kind, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    BottomToolbar previousToolbar = LizzieFrame.toolbar;
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      if (kind.equals("analysis")) Files.createFile(GameGtpFixture.analysis(game.directory, "A"));
+      opensARecordThatIsNotTaken(game);
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.previousMove(true));
+      Path hold = GameGtpFixture.hold(game.directory, "A");
+      Files.writeString(hold, "loadsgf");
+      assertTrue(goesOnWithTheGame(game, kind, false));
+      awaitTheLoadOfTheRecord(game);
+      CountDownLatch moved = new CountDownLatch(1);
+      // Always the next event but one, so nothing that is posted on the confirmation comes before.
+      SwingUtilities.invokeLater(
+          new Runnable() {
+            @Override
+            public void run() {
+              if (Lizzie.board.isEngineAlignmentPending()) {
+                SwingUtilities.invokeLater(this);
+                return;
+              }
+              Lizzie.board.place(2, 2, Stone.BLACK);
+              moved.countDown();
+            }
+          });
+      Files.delete(hold);
+      assertTrue(moved.await(15, TimeUnit.SECONDS), game::toString);
+      theEngineGoesOn(game, kind, "B C17");
+    } finally {
+      LizzieFrame.toolbar = previousToolbar;
+    }
+  }
+
   /** Two requests to go on do not leave one behind for later. */
   @ParameterizedTest
   @ValueSource(strings = {"genmove", "analysis"})
@@ -3188,7 +3224,7 @@ class EngineManagerLifecycleReservationTest {
 
       frame.acceptsRules = answer.equals("yes");
       goesOnWithTheGame(game, "genmove", engineIsNext);
-      awaitUnlessAsked(game, () -> frame.rulesQuestions == 2);
+      awaitCondition(() -> frame.rulesQuestions == 2, game::toString, 15);
       SwingUtilities.invokeAndWait(() -> {});
       if (!frame.acceptsRules) {
         assertTheGameIsOver(game, 0);
@@ -3527,6 +3563,11 @@ class EngineManagerLifecycleReservationTest {
     if (kind.equals("genmove")) {
       game.awaitAsked(engine, 1);
       assertEquals(PairGame.shown(), game.known(engine));
+      List<String> told = game.told(engine, "");
+      int asked = told.indexOf(game.told(engine, "genmove").get(0));
+      assertTrue(
+          told.subList(asked, told.size()).stream().noneMatch(line -> line.contains("loadsgf")),
+          () -> "asked before the board came, " + told);
       theEnginesAnswer(game, "none", 1);
       return;
     }

@@ -6250,6 +6250,7 @@ public class LizzieFrame extends JFrame {
                               mirrorIncarnation,
                               synchronizedPosition,
                               action));
+                  analyzeForTheGame();
                 } else {
                   onContextChanged();
                 }
@@ -6613,12 +6614,18 @@ public class LizzieFrame extends JFrame {
       scheduleEngineSyncAndResumeAfterKifuLoad(0, action, false);
     } else {
       action.run();
-      // A game by analysis that has begun meanwhile was refused its analysis.
-      if (isAnaPlayingAgainstLeelaz
-          && !Leelaz.isGamePaused
-          && Lizzie.leelaz != null
-          && !Lizzie.leelaz.isPondering()) Lizzie.leelaz.ponder();
     }
+  }
+
+  /**
+   * To be called in the event that has confirmed the board. A game by analysis that has begun
+   * before was refused its analysis, and what waits for the import may be too late for its board.
+   */
+  private void analyzeForTheGame() {
+    if (isAnaPlayingAgainstLeelaz
+        && !Leelaz.isGamePaused
+        && Lizzie.leelaz != null
+        && !Lizzie.leelaz.isPondering()) Lizzie.leelaz.ponder();
   }
 
   static boolean rulesCapabilityDiscoveryMayStillComplete(Leelaz engine, long deadlineNanos) {
@@ -7035,6 +7042,7 @@ public class LizzieFrame extends JFrame {
                               mirrorIncarnation,
                               synchronizedPosition,
                               action));
+                  analyzeForTheGame();
                 } else {
                   onContextChanged();
                 }
