@@ -9294,7 +9294,6 @@ public class Menu extends JMenuBar {
           Lizzie.leelaz.togglePonder();
           Lizzie.leelaz.isGamePaused = !Lizzie.leelaz.isPondering();
         }
-        if (!Lizzie.leelaz.isGamePaused) Lizzie.frame.letAnalysisGoOn();
       }
       if (Lizzie.frame.isPlayingAgainstLeelaz) {
         Lizzie.leelaz.isGamePaused = !Lizzie.leelaz.isGamePaused;

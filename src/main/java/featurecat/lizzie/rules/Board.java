@@ -137,7 +137,7 @@ public class Board {
       BoardHistoryNode rejectedAnchor,
       PonderResume resumePonder,
       PendingAlignment ofNavigation,
-      BoardHistoryNode engineIsAt) {
+      EngineAt engineIsAt) {
     PendingAlignment(
         BoardHistoryList history, boolean navigationOwned, BoardHistoryNode rejectedAnchor) {
       this(history, navigationOwned, rejectedAnchor, null);
@@ -151,9 +151,30 @@ public class Board {
       this(history, navigationOwned, rejectedAnchor, resumePonder, null, null);
     }
 
-    private PendingAlignment withEngineAt(BoardHistoryNode node) {
+    private PendingAlignment withEngineAt(EngineAt engineIsAt) {
       return new PendingAlignment(
-          history, navigationOwned, rejectedAnchor, resumePonder, ofNavigation, node);
+          history, navigationOwned, rejectedAnchor, resumePonder, ofNavigation, engineIsAt);
+    }
+
+    /** The engine in front lacks nothing, although it will not take the board under new rules. */
+    private boolean isWithTheEngine() {
+      return engineIsAt != null && engineIsAt.node() == null && engineIsAt.isRunning();
+    }
+  }
+
+  /**
+   * The process that has the board, at {@code node} or, if that is null, wherever the record goes.
+   * One that is started again has to get it first.
+   */
+  private record EngineAt(BoardHistoryNode node, Object process) {
+    private static EngineAt of(BoardHistoryNode node) {
+      Leelaz engine = Lizzie.leelaz;
+      return engine == null ? null : new EngineAt(node, engine.engineIncarnationSnapshot());
+    }
+
+    private boolean isRunning() {
+      Leelaz engine = Lizzie.leelaz;
+      return engine != null && process != null && process == engine.engineIncarnationSnapshot();
     }
   }
 
@@ -198,10 +219,10 @@ public class Board {
    * it before still does until it is sent anything.
    */
   public synchronized void requireEngineAlignmentForRules() {
-    BoardHistoryNode engineIsAt =
+    EngineAt engineIsAt =
         isEngineAlignmentPending()
             ? pendingAlignment.engineIsAt()
-            : history.getCurrentHistoryNode();
+            : EngineAt.of(history.getCurrentHistoryNode());
     requireEngineAlignment();
     pendingAlignment = pendingAlignment.withEngineAt(engineIsAt);
   }
@@ -291,7 +312,21 @@ public class Board {
   /** Nonblocking snapshot for analysis admission, which may already hold history/endpoint locks. */
   public boolean isEngineAlignmentPendingForHistory(BoardHistoryList expected) {
     PendingAlignment pending = pendingAlignment;
-    return expected != null && pending != null && pending.history() == expected;
+    return expected != null
+        && pending != null
+        && pending.history() == expected
+        && !pending.isWithTheEngine();
+  }
+
+  /** The engine in front was started again, and this process of it has confirmed the board. */
+  public synchronized void engineHasTheBoardAgain(Object process) {
+    PendingAlignment pending = pendingAlignment;
+    if (pending == null || pending.engineIsAt() == null || pending.engineIsAt().node() != null) {
+      return;
+    }
+    boolean isLeft = pending == leftAlignment;
+    pendingAlignment = pending.withEngineAt(new EngineAt(null, process));
+    if (isLeft) leftAlignment = pendingAlignment;
   }
 
   /** Called only by a restore owner after its captured engine set has confirmed the position. */
@@ -314,8 +349,15 @@ public class Board {
   public synchronized void leaveEngineAlignment() {
     if (navigationOwnsAlignment()) return;
     PendingAlignment pending = pendingAlignment;
-    if (isEngineAlignmentPending() && pending.engineIsAt() == history.getCurrentHistoryNode()) {
-      pendingAlignment = null;
+    boolean isPending = isEngineAlignmentPending();
+    EngineAt engineIsAt = isPending ? pending.engineIsAt() : null;
+    if (!isPending
+        || (engineIsAt != null
+            && engineIsAt.node() == history.getCurrentHistoryNode()
+            && engineIsAt.isRunning())) {
+      pendingAlignment =
+          new PendingAlignment(history, false, null).withEngineAt(EngineAt.of(null));
+      leftAlignment = pendingAlignment;
       return;
     }
     if (pending != null && pending.ofNavigation() != null) {
@@ -335,15 +377,15 @@ public class Board {
     return isOnItsWay() && !navigationOwnsAlignment();
   }
 
-  /** Whether the board of a step through this record has not reached the engine in front. */
+  /** Whether the engine in front has not taken the board of a step, which could be sent. */
   public synchronized boolean hasStepFailed() {
-    return navigationOwnsAlignment() && !isOnItsWay();
+    return navigationOwnsAlignment() && pendingAlignment == leftAlignment;
   }
 
   /** Whether the engine in front is still to get this board, which it is not if that has failed. */
   public boolean isOnItsWay() {
     PendingAlignment pending = pendingAlignment;
-    return pending != null && pending.history() == history
+    return pending != null && pending.history() == history && !pending.isWithTheEngine()
         && pending != leftAlignment && pending.rejectedAnchor() == null;
   }
 
