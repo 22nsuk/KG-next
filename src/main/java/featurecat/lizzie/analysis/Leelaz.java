@@ -20346,19 +20346,30 @@ public class Leelaz {
      */
     private void bringMirrorToTheBoard() {
       if (board == null || mirrorInUse() == null) return;
-      if (KataGoRuntimeHelper.isBenchmarkEngineSyncSuppressed()) {
-        // No board is sent during a benchmark, nor later for this.
-        frozenMirror.isLoaded = false;
-        return;
-      }
       frozenMirror.beginMissedMoveRestore();
+      Runnable restore =
+          () -> board.resendMoveToEachEngine(frozenMirror, null, this::mirrorRestoreEnded);
       completionClaim.runAfterEndpointRelease(
-          () ->
-              board.resendMoveToEachEngine(
-                  frozenMirror,
-                  null,
-                  confirmed ->
-                      AwaitedEngineMove.missedMoveRestoreEnded(frozenMirror, confirmed)));
+          () -> {
+            // The restore would give up a loadsgf that has to wait for a long move.
+            if (frozenMirror.isBusyWithMove(frozenMirror.readerStreamBinding, System.nanoTime())) {
+              frozenMirror.afterItsReplies(() -> true, restore);
+            } else {
+              restore.run();
+            }
+          });
+    }
+
+    /** Without the board it is not used, unless somebody else has yet to bring it one. */
+    private void mirrorRestoreEnded(boolean confirmed) {
+      if (!confirmed
+          && enginesInFront().contains(frozenMirror)
+          && frozenMirror.isLifecycleFree()
+          && frozenMirror.awaitedBoardConfirmations.get() == 0
+          && !board.isEngineAlignmentPending()) {
+        frozenMirror.isLoaded = false;
+      }
+      AwaitedEngineMove.missedMoveRestoreEnded(frozenMirror, confirmed);
     }
 
     /** The mirror, unless it has ended or did not get the board: this goes on without it then. */

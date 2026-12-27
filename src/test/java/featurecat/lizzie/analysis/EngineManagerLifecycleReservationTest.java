@@ -4754,6 +4754,11 @@ class EngineManagerLifecycleReservationTest {
           () -> primary.isLifecycleFree() && secondary.isLifecycleFree(),
           () -> "still waiting, " + game,
           15);
+      // It stays in use, and gets the board after its move.
+      if (action.equals("loses the primary")) {
+        assertTrue(secondary.isLoaded(), game::toString);
+        game.replies("B", "D4");
+      }
     }
   }
 
@@ -5262,6 +5267,75 @@ class EngineManagerLifecycleReservationTest {
       awaitCondition(() -> !primary.isLoaded(), () -> "still in use, " + game, 15);
       assertEquals(analyzed, game.told("A", "kata-analyze").size());
     }
+  }
+
+  /** The board has setup stones, and a loadsgf is given up long before the move is there. */
+  @ParameterizedTest
+  @ValueSource(strings = {"A", "B"})
+  void theOtherEngineOfAFailedRestartMayThinkForLong(
+      String restarted, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      OrderedStartLeelaz other = game.created.get(restarted.equals("A") ? "B" : "A");
+      openARecordWithSetupStones(game);
+      SwingUtilities.invokeAndWait(() -> Lizzie.frame.isPlayingAgainstLeelaz = true);
+      game.userPlays(9, 9);
+      game.awaitAsked("A", 1);
+      game.awaitAsked("B", 1);
+      Leelaz.setLoadSgfTimeoutsForTest(200L, 1000L);
+      failToRestart(game, restarted);
+      Thread.sleep(2500L);
+      assertTrue(other.isLoaded(), () -> "out of use while it thinks, " + game);
+      game.replies(other.oriEnginename, "Q16");
+      if (restarted.equals("B")) awaitCondition(() -> PairGame.shown().contains("Q16=W"));
+      awaitCondition(
+          () -> game.known(other).equals(PairGame.shown()),
+          () -> "another board, " + game + ", told " + game.told(other.oriEnginename, ""),
+          15);
+      awaitCondition(() -> !other.awaitsMissedMoves());
+      assertTrue(other.isLoaded(), game::toString);
+    } finally {
+      Leelaz.resetLoadSgfTimeoutsForTest();
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"A", "B"})
+  void theOtherEngineOfAFailedRestartIsNotUsedIfItNeverTakesTheBoard(
+      String restarted, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      OrderedStartLeelaz other = game.created.get(restarted.equals("A") ? "B" : "A");
+      openARecordWithSetupStones(game);
+      Leelaz.setLoadSgfTimeoutsForTest(200L, 1000L);
+      Path hold = GameGtpFixture.hold(game.directory, other.oriEnginename);
+      Files.writeString(hold, "loadsgf");
+      failToRestart(game, restarted);
+      awaitCondition(() -> !other.isLoaded(), () -> "still in use, " + game, 15);
+      assertFalse(other.awaitsMissedMoves());
+      Files.delete(hold);
+    } finally {
+      Leelaz.resetLoadSgfTimeoutsForTest();
+    }
+  }
+
+  private static void openARecordWithSetupStones(PairGame game) throws Exception {
+    SwingUtilities.invokeAndWait(() -> Lizzie.frame.isPlayingAgainstLeelaz = false);
+    Lizzie.config.loadSgfLast = true;
+    theUser(game, "opens a record with setup stones");
+    awaitTheBoardEverywhere(game);
+    // It begins a little later, and would send the board once more in a game that has begun.
+    awaitCondition(() -> !game.told("A", "kata-analyze").isEmpty(), () -> "no analysis, " + game);
+  }
+
+  /** It ends by itself, and again while it starts. */
+  private static void failToRestart(PairGame game, String name) throws Exception {
+    OrderedStartLeelaz engine = game.created.get(name);
+    Path hold = Files.createFile(GameGtpFixture.hold(game.directory, name));
+    Process ended = processOf(engine);
+    game.change(() -> restartByItself(engine));
+    awaitCondition(() -> processOfOrNull(engine) != ended && engine.isStarted());
+    processOf(engine).destroyForcibly();
+    Files.delete(hold);
+    awaitCondition(engine::isLifecycleFree, () -> "still restarting, " + game, 15);
   }
 
   /** The restarted engine has the board or will have it, whatever becomes of the other one. */
