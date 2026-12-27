@@ -6174,63 +6174,67 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
-  /** A web trial keeps every engine, and after its start without a reservation. */
+  /** From its start until its engines have their own parameters back. The game goes on meanwhile. */
   @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void theParametersOfTheLastEngineGameStayUntilAWebTrialEnds(
-      boolean analyses, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+  @CsvSource({"analysis, false", "analysis, true", "genmove, false", "genmove, true"})
+  void aWebTrialDoesNotEnterAnEngineGame(
+      String mode, boolean two, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
     WebBoardManager previousManager = Lizzie.webBoardManager;
     EngineFollowController previousController = Lizzie.engineFollowController;
-    try (PairGame game = new PairGame(root, "KataGo", null)) {
-      AtomicBoolean fails = new AtomicBoolean(true);
-      playsAGameThatIsNotSaved(game, fails);
-      Leelaz front = Lizzie.leelaz;
-      List<Leelaz> engines = List.of(game.created.get("A"), game.created.get("C"));
-      List<Object> processes = engines.stream().map(Leelaz::currentEngineIncarnation).toList();
-      if (analyses) {
-        takeBack(2);
-        SwingUtilities.invokeAndWait(front::ponder);
-      } else if (front.isPondering()) pressAnalyze();
+    boolean genmove = mode.equals("genmove");
+    List<String> played = List.of("C17", "Q16", "D16", "pass", "pass");
+    try (PairGame game = new PairGame(root, "KataGo", two ? "B" : null)) {
       EngineFollowController controller = new EngineFollowController(new LeelazEngineCommandSink());
       WebBoardManager manager = new WebBoardManager();
       manager.setEngineFollowController(controller);
       Lizzie.engineFollowController = controller;
       Lizzie.webBoardManager = manager;
-      BoardHistoryNode shown = Lizzie.board.getHistory().getCurrentHistoryNode();
-      assertTrue(manager.enterTrial("visitor", shown));
-      controller.awaitIdle();
-      awaitCondition(() -> front.isPondering() == analyses, game::toString, 15);
-      int[] before = new int[2];
-      for (int i = 0; i < 2; i++) before[i] = game.told(engines.get(i).oriEnginename, "").size();
+      AtomicBoolean fails = new AtomicBoolean(true);
+      game.pair.manager.saveWriter =
+          (path, text, sgf) -> {
+            if (fails.get()) throw new IOException("controlled failure of the save");
+          };
+      game.awaitEverywhere("{}");
+      game.startsAnEngineGame(genmove, start -> start.autosave(true));
+      assertFalse(entersATrial(manager), "at the start");
+      awaitCondition(() -> Lizzie.engineGame.current().playing(), game::toString, 15);
+      assertFalse(entersATrial(manager), "while the engines play");
+      game.enginesPlay(played, 0, () -> null);
+      awaitCondition(() -> game.pair.manager.saveFailures > 0, game::toString, 15);
+      assertFalse(entersATrial(manager), "before the game is saved");
 
+      Leelaz other = game.created.get("C");
+      Path hold = GameGtpFixture.hold(game.directory, "C");
+      if (!genmove) Files.writeString(hold, "kata-set-params");
       fails.set(false);
       assertTrue(game.pair.manager.retryEngineGameSave().get(15, TimeUnit.SECONDS));
-      for (int i = 0; i < 2; i++) {
-        Leelaz engine = engines.get(i);
-        int start = before[i];
+      if (!genmove) {
         awaitCondition(
-            () ->
-                waitsToGetItsParametersBack(engine)
-                    || !parameterWrites(game, engine, start).isEmpty(),
-            game::toString,
-            15);
-        assertEquals(List.of(), parameterWrites(game, engine, start), "written during the trial");
+            () -> game.lastTold(other).startsWith("kata-set-params"), game::toString, 15);
+        assertFalse(entersATrial(manager), "while the parameters are restored");
+        Files.delete(hold);
       }
-      assertTrue(manager.isEngineOperationExcludedByTrial());
-
-      manager.exitTrial("visitor");
       awaitCondition(
-          () -> !EngineManager.hasUnrestoredEngineGameParameters(), game::toString, 15);
-      for (int i = 0; i < 2; i++) {
-        Leelaz engine = engines.get(i);
-        assertTrue(engine.isCurrentLiveEngineIncarnation(processes.get(i)));
-        // The game has set both to 0. These are the values from before it.
-        assertEquals(
-            List.of(
-                "kata-set-params {\"analysisWideRootNoise\":\"0.04\"}",
-                "kata-set-params {\"playoutDoublingAdvantage\":\"0\"}"),
-            parameterWrites(game, engine, before[i]));
+          () -> !featurecat.lizzie.gui.EngineGameDesktop.batchActive(), game::toString, 15);
+      awaitCondition(() -> !Lizzie.board.isEngineAlignmentPending(), game::toString, 15);
+
+      List<String> shown = new ArrayList<>(List.of(Lizzie.leelaz.oriEnginename));
+      if (two) {
+        // The start of the game has ended the second engine.
+        shown.add(shown.contains("A") ? "C" : "A");
+        game.pair.choose(shown.get(1), false);
+        game.awaitEverywhere(PairGame.stones(played, played.size()));
       }
+      List<Integer> before =
+          shown.stream().map(name -> game.told(name, "clear_board").size()).toList();
+      awaitCondition(() -> entersATrial(manager), () -> "refused after the game, " + game, 15);
+      controller.awaitIdle();
+      for (int i = 0; i < shown.size(); i++) {
+        assertEquals(before.get(i) + 1, game.told(shown.get(i), "clear_board").size(), shown.get(i));
+      }
+      game.awaitEverywhere(PairGame.stones(played, played.size()));
+      manager.exitTrial("visitor");
+      awaitCondition(() -> !manager.isEngineOperationExcludedByTrial(), game::toString, 15);
       assertEquals(0, ((PairGameFrame) Lizzie.frame).restoreFailures);
     } finally {
       Lizzie.webBoardManager = previousManager;
@@ -6238,11 +6242,8 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
-  private static List<String> parameterWrites(PairGame game, Leelaz engine, int from) {
-    List<String> told = game.told(engine.oriEnginename, "");
-    return told.subList(from, told.size()).stream()
-        .filter(line -> line.startsWith("kata-set-param"))
-        .toList();
+  private static boolean entersATrial(WebBoardManager manager) {
+    return manager.enterTrial("visitor", Lizzie.board.getHistory().getCurrentHistoryNode());
   }
 
   /** The last engine game has asked for this engine, which somebody else has. */
