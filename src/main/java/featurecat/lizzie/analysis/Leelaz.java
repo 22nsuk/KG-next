@@ -2990,7 +2990,7 @@ public class Leelaz {
   public boolean runAfterRestores(Runnable action) {
     synchronized (engineArbitrationLock()) {
       synchronized (commandQueue()) {
-        // One that a cleared board has replaced still sends the rest of its own.
+        // One that a cleared board has replaced has not ended yet.
         if (!isBeingRestoredLocked() && restoreWaiters == null) return false;
         if (restoreWaiters == null) restoreWaiters = new ArrayList<>();
         restoreWaiters.add(action);
@@ -3068,10 +3068,40 @@ public class Leelaz {
   public void startSearchOfAnalysisGame() {
     if (Lizzie.config.UsePureNetInGame && !isheatmap) toggleHeatmap(false);
     Pondering();
-    if (Lizzie.config.playponder
-        || Lizzie.board.getHistory().isBlacksTurn() != Lizzie.frame.playerIsBlack) {
-      ponder();
+    if (searchesNowInAnalysisGame()) ponder();
+  }
+
+  private static boolean searchesNowInAnalysisGame() {
+    return Lizzie.config.playponder
+        || Lizzie.board.getHistory().isBlacksTurn() != Lizzie.frame.playerIsBlack;
+  }
+
+  /**
+   * Has a running game by analysis go on from the shown board, whoever has brought it to this
+   * engine. Does nothing while the engine lacks the board, or if it already searches it.
+   */
+  public void goOnWithAnalysisGame() {
+    if (this != Lizzie.leelaz
+        || !isLoaded()
+        || !Lizzie.frame.isAnalysisGameGoingOn()
+        || lacksTheBoard()
+        || AwaitedEngineMove.isTheRecordMissing()) return;
+    if (searchesNowInAnalysisGame() ? !isPondering || !searchesTheShownBoard() : !isPondering) {
+      startSearchOfAnalysisGame();
     }
+  }
+
+  /** Whether the last board that this engine was sent is shown, and is or will be analyzed. */
+  private boolean searchesTheShownBoard() {
+    if (hasUnwrittenOrdinaryAnalysis()) return true;
+    ReaderStreamBinding binding = readerStreamBinding;
+    AnalysisOutputOwnership owner = binding == null ? null : binding.analysisOutputOwnership.get();
+    return owner != null
+        && owner.isOrdinary()
+        && owner.generation == analysisOutputGeneration.get()
+        && owner.analysisStateLineage == binding.analysisStateLineage
+        && !owner.hasFailedAnalysisStateLineage()
+        && isCurrentAnalysisInfoTarget(owner.target);
   }
 
   boolean isLifecycleFree() {
@@ -3361,6 +3391,17 @@ public class Leelaz {
     synchronized (engineArbitrationLock()) {
       return isNormalEnd && !started && isLifecycleFreeLocked();
     }
+  }
+
+  /** This process has not confirmed its board, and takes none until it is started again. */
+  public boolean isOutOfUse() {
+    ReaderStreamBinding binding = readerStreamBinding;
+    return binding != null
+        && binding.wasLoaded
+        && !isLoaded
+        && !binding.terminated
+        && !binding.readerShutdownRequested
+        && isLifecycleFree();
   }
 
   /** Meanwhile it drops what a new game sends, such as the clock and the request for a move. */
@@ -5761,6 +5802,7 @@ public class Leelaz {
       throw new IllegalStateException("Engine became ready after its startup deadline");
     }
     isLoaded = true;
+    if (loadedBinding != null) loadedBinding.wasLoaded = true;
     isTuning = false;
     if (loadedBinding != null && loadedBinding.startupDiagnostic != null)
       loadedBinding.startupDiagnostic.ready();
@@ -6273,6 +6315,7 @@ public class Leelaz {
     private AnalysisStateLineage queuedAnalysisStateLineage;
     /** Whether the user knows that this process did not get the board, and is no longer in use. */
     private final AtomicBoolean lostItsBoard = new AtomicBoolean();
+    private volatile boolean wasLoaded;
     private Throwable terminalFailure;
     private volatile boolean stdoutEnded;
     private volatile String unsupportedEngineReason;
@@ -14955,6 +14998,9 @@ public class Leelaz {
     if (!isExactSnapshotRestoreAdmissionValid(admission)) {
       return false;
     }
+    // The engine has another board by now, which the rest of this one must not follow.
+    RestoreEndpointDependency restore = positionRestoreContext.get();
+    if (restore != null && restore.isReplaced()) return false;
     final boolean[] sent = new boolean[1];
     boolean ownerCurrent =
         admission.runIfCurrentBoardSyncPrimary(
@@ -22792,6 +22838,18 @@ public class Leelaz {
     AwaitedEngineMove.askAgainIfUnanswered();
   }
 
+  /** A game begins, which does not wait for the move that an earlier one has left elsewhere. */
+  public static void forgetMoveOfEarlierGame() {
+    AwaitedEngineMove.forgetUnlessShown();
+  }
+
+  /** Whether the game stands still until the engine in front has chosen a move. */
+  public static boolean isGameWaitingForEngine() {
+    return Lizzie.frame.isGameByAnalysis()
+        ? Lizzie.board.getHistory().isBlacksTurn() != Lizzie.frame.playerIsBlack
+        : AwaitedEngineMove.isMissing();
+  }
+
   /** The engine has answered the last request of the game with an error. */
   public static boolean wasAwaitedMoveRefused() {
     return AwaitedEngineMove.wasRefused();
@@ -25027,10 +25085,15 @@ public class Leelaz {
               }
             });
       } catch (RuntimeException | Error failure) {
-        if (authority.hasSent || (mirror != null && mirror.hasSent)) giveUp();
+        if (hasSent()) giveUp();
         else withdraw();
         throw failure;
       }
+    }
+
+    /** Whether an engine was sent something that changes its board. */
+    public boolean hasSent() {
+      return authority.hasSent || (mirror != null && mirror.hasSent);
     }
 
     public void confirm(Runnable onSuccess, Consumer<String> onFailure) {
@@ -26841,6 +26904,7 @@ public class Leelaz {
   public void analyzeAvoid(
       String type, String coordList, int untilMove, boolean addPlayer, boolean blackToPlay) {
     if (shouldRejectCommandDuringLifecycleCompletion()) return;
+    analysisGoesOn();
     if (!isPondering && !resumingIdlePonder()) {
       isPondering = true;
       startPonderTime = System.currentTimeMillis();
@@ -26870,6 +26934,7 @@ public class Leelaz {
 
   public void analyzeAvoid(String parameters) {
     if (shouldRejectCommandDuringLifecycleCompletion()) return;
+    analysisGoesOn();
     if (!isPondering) {
       isPondering = true;
       startPonderTime = System.currentTimeMillis();
@@ -26899,6 +26964,7 @@ public class Leelaz {
   }
 
   public void ponder(boolean addPlayer, boolean blackToPlay) {
+    analysisGoesOn();
     if (currentScoringConflict(readerStreamBinding) != null) {
       notPondering();
       return;
@@ -27221,7 +27287,15 @@ public class Leelaz {
   }
 
   public void Pondering() {
+    analysisGoesOn();
     isPondering = true;
+  }
+
+  /** An earlier pause of the user is over in a game by analysis, however the analysis goes on. */
+  private void analysisGoesOn() {
+    if (this == Lizzie.leelaz && Lizzie.frame != null && Lizzie.frame.isGameByAnalysis()) {
+      Lizzie.frame.letAnalysisGoOn();
+    }
   }
 
   public void notPondering() {
@@ -28357,7 +28431,7 @@ public class Leelaz {
     resetHeatmapData();
     if (isheatmap) {
       sendHeatCommand();
-      isPondering = true;
+      Pondering();
     } else {
       Lizzie.board.clearBestHeatMove();
       if (isPondering) {

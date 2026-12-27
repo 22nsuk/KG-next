@@ -290,7 +290,7 @@ public final class ManualRulesSelection {
             if (presetKomi != null) {
               // The board monitor was acquired before the nonblocking selection fences.
               // Hold ordinary analysis until both engines acknowledge this game's position.
-              board.requireEngineAlignment();
+              board.requireEngineAlignmentForRules();
             }
             if (komiApplied[0] || !preserveCache
                 || !compatibleTarget(intent.previousTarget(), requested)
@@ -389,6 +389,7 @@ public final class ManualRulesSelection {
   private void finish() {
     history.finishManualRulesIntent(intent);
     primary.manualRulesCacheOwner.compareAndSet(this, null);
+    if (!applied && Lizzie.frame != null) Lizzie.frame.leaveRecordAfterManualRules(history);
   }
 
   // This predicate also runs under the protocol lock; it must use only nonblocking snapshots.
