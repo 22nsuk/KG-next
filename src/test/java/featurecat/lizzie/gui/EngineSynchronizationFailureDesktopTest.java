@@ -122,9 +122,58 @@ class EngineSynchronizationFailureDesktopTest {
         }
         closeDialogs();
       }
+      theWindowOfALaterRunReplacesTheEarlierOne(attemptField);
       Files.writeString(result, new JSONObject().put("result", "passed").toString());
       System.exit(0);
     } catch (Throwable failure) { failure.printStackTrace(); System.exit(1); }
+  }
+
+  private static void theWindowOfALaterRunReplacesTheEarlierOne(Field attemptField)
+      throws Exception {
+    Leelaz engine = new Leelaz(COMMAND);
+    for (String end : List.of("first end", "second end")) {
+      var attempt =
+          EngineStartupDiagnostics.getDefault()
+              .begin(
+                  "controlled",
+                  "MAIN_BOARD",
+                  List.of("controlled-engine", "--gtp"),
+                  true,
+                  EngineCommandVisibility.VISIBLE,
+                  EngineStartupDiagnostics.Transport.OTHER);
+      attemptField.set(engine, attempt);
+      Method show =
+          Leelaz.class.getDeclaredMethod(
+              "showDiagnosticOnEventDispatchThread",
+              String.class, boolean.class, long.class, boolean.class, Object.class, boolean.class,
+              EngineStartupDiagnostics.Attempt.class);
+      show.setAccessible(true);
+      SwingUtilities.invokeAndWait(
+          () -> {
+            try {
+              show.invoke(engine, end, false, -1L, false, null, false, attempt);
+            } catch (Exception failure) {
+              throw new RuntimeException(failure);
+            }
+          });
+      List<EngineFailedMessage> showing =
+          java.util.Arrays.stream(Window.getWindows())
+              .filter(window -> window.isShowing() && window instanceof EngineFailedMessage)
+              .map(EngineFailedMessage.class::cast)
+              .toList();
+      assertEquals(1, showing.size(), end);
+      assertTrue(textOf(showing.get(0)).contains(end), end);
+    }
+    closeDialogs();
+  }
+
+  private static String textOf(Container container) {
+    StringBuilder text = new StringBuilder();
+    for (Component component : container.getComponents()) {
+      if (component instanceof javax.swing.text.JTextComponent shown) text.append(shown.getText());
+      if (component instanceof Container child) text.append(textOf(child));
+    }
+    return text.toString();
   }
 
   private static JButton button(Container container, String name) {

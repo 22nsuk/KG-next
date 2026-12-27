@@ -86,12 +86,27 @@ class EngineStartupProgressTest {
   void retiredAttemptsCannotChangeAndNewAttemptsHaveTheirOwnBudget() {
     EngineStartupProgress retired = new EngineStartupProgress(0L, 90_000L, 600_000L);
     retired.observe("Creating new plan cache", seconds(1));
-    retired.retire();
+    retired.retire(0L);
     assertFalse(retired.observe("Performing autotuning", seconds(2)));
     assertFalse(retired.loaded(seconds(2)));
     EngineStartupProgress replacement = new EngineStartupProgress(seconds(2), 90_000L, 600_000L);
     assertEquals(seconds(92), replacement.deadlineNanos());
     assertEquals(EngineStartupProgress.Stage.WAITING_RESPONSE, replacement.snapshot(seconds(3)).stage());
+  }
+
+  @Test
+  void onlyTheTimeBetweenReadyAndTheEndCounts() {
+    EngineStartupProgress progress = new EngineStartupProgress(0L, 90_000L, 600_000L);
+    assertTrue(progress.loaded(seconds(50)));
+    assertFalse(progress.endedAfterReadyFor(0L));
+    progress.retire(seconds(110) - 1L);
+    progress.retire(seconds(500));
+    assertFalse(progress.endedAfterReadyFor(60_000L));
+    assertTrue(progress.endedAfterReadyFor(59_999L));
+
+    EngineStartupProgress neverReady = new EngineStartupProgress(0L, 90_000L, 600_000L);
+    neverReady.retire(seconds(80));
+    assertFalse(neverReady.endedAfterReadyFor(60_000L));
   }
 
   @Test

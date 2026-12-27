@@ -295,7 +295,7 @@ public class Leelaz {
       ordinaryLiveBoardForwardingContext = new ThreadLocal<>();
 
   /** Shares one response dependency across every position command in a compound restore. */
-  private final ThreadLocal<AnalysisStateLineage> positionRestoreLineageContext =
+  private final ThreadLocal<RestoreEndpointDependency> positionRestoreContext =
       new ThreadLocal<>();
 
   private final ThreadLocal<ReaderStreamBinding> positionRestoreBindingContext =
@@ -380,6 +380,7 @@ public class Leelaz {
   private final AtomicLong processIncarnationIds = new AtomicLong();
   private volatile ReaderStreamBinding readerStreamBinding;
   private boolean readerTerminalCleanupInProgress;
+  private static final long MINIMUM_READY_MILLIS_TO_RESTART = TimeUnit.SECONDS.toMillis(60);
   private volatile boolean readerStreamRebindInProgress;
   private int engineIncarnationLeaseDepth;
   private final IdentityHashMap<Thread, Integer> engineIncarnationLeaseOwners =
@@ -2811,6 +2812,22 @@ public class Leelaz {
     restartClosedEngine(null);
   }
 
+  /**
+   * Whether the engine ended by itself after it had worked for a while. One that ends sooner would
+   * only do so again. Until its reader has cleaned up, that may still recover the engine itself.
+   */
+  boolean endedByItselfAfterWorking() {
+    if (!isLoaded || isNormalEnd || !isDownWithError) return false;
+    if (useJavaSSH ? !javaSSHClosed : !isProcessDead()) return false;
+    synchronized (engineArbitrationLock()) {
+      ReaderStreamBinding binding = readerStreamBinding;
+      return !readerTerminalCleanupInProgress
+          && binding != null
+          && binding.startupProgress != null
+          && binding.startupProgress.endedAfterReadyFor(MINIMUM_READY_MILLIS_TO_RESTART);
+    }
+  }
+
   /** Convenience entry for manual/GMA callers that do not preflight an automatic attempt. */
   public void restartClosedEngine(Runnable afterBoardRestore) throws IOException {
     if (engineCommand.trim().isEmpty()) {
@@ -3265,7 +3282,7 @@ public class Leelaz {
         || "rectangular_boardsize".equals(commandName)) {
       return false;
     }
-    synchronized (engineArbitrationLock()) {
+    return withArbitrationForRestoreCheck(() -> {
       // The claim is for the board, which waits for the last command of the start.
       if (Boolean.TRUE.equals(ordinaryEngineGameBootstrapCommands.get())
           && readerStreamBinding != null
@@ -3287,7 +3304,7 @@ public class Leelaz {
       return claim != null
           && claim != lifecycleCompletionCommandContext.get()
           && !isExactSnapshotRestoreAdmissionContextActive();
-    }
+    });
   }
 
   private boolean hasLifecycleCompletionOwnedByOtherLocked(Object owner) {
@@ -4497,6 +4514,24 @@ public class Leelaz {
       synchronized (upper.engineArbitrationLock()) {
         return action.get();
       }
+    }
+  }
+
+  /**
+   * Takes the arbitration lock of this engine for an action that may check the restore which this
+   * thread sends. The check also takes the lock of the engine that leads the restore, so both are
+   * taken here first, in endpoint order.
+   */
+  private <T> T withArbitrationForRestoreCheck(Supplier<T> action) {
+    ExactSnapshotRestoreAdmission admission = exactSnapshotRestoreAdmissionContext.get();
+    if (admission != null
+        && admission.authority != null
+        && admission.authority != this
+        && admission.includes(this)) {
+      return withOrderedEngineArbitrationLocks(admission.authority, this, action);
+    }
+    synchronized (engineArbitrationLock()) {
+      return action.get();
     }
   }
 
@@ -6240,7 +6275,7 @@ public class Leelaz {
     binding.analysisOutputMutationLock.lock();
     try {
       binding.terminated = true;
-      if (binding.startupProgress != null) binding.startupProgress.retire();
+      if (binding.startupProgress != null) binding.startupProgress.retire(System.nanoTime());
       binding.closeAnalysisModelLookup();
     } finally {
       binding.analysisOutputMutationLock.unlock();
@@ -9466,13 +9501,17 @@ public class Leelaz {
                     acceptedMoves, Lizzie.config.anaGameRandomWinrateDiff, true);
           else playMove = acceptedMoves.get(0);
 
-          int coords[] = Board.convertNameToCoordinates(playMove.coordinate);
-          Lizzie.board.place(coords[0], coords[1]);
-          if ((Lizzie.board.getData().blackToPlay
-                  && LizzieFrame.toolbar.chkAutoPlayBlack.isSelected())
-              || (!Lizzie.board.getData().blackToPlay
-                  && LizzieFrame.toolbar.chkAutoPlayWhite.isSelected())) {
+          if ("pass".equalsIgnoreCase(playMove.coordinate) && isItsTurnInAGameByAnalysis()) {
+            Lizzie.board.pass();
+          } else {
+            int coords[] = Board.convertNameToCoordinates(playMove.coordinate);
             Lizzie.board.place(coords[0], coords[1]);
+            if ((Lizzie.board.getData().blackToPlay
+                    && LizzieFrame.toolbar.chkAutoPlayBlack.isSelected())
+                || (!Lizzie.board.getData().blackToPlay
+                    && LizzieFrame.toolbar.chkAutoPlayWhite.isSelected())) {
+              Lizzie.board.place(coords[0], coords[1]);
+            }
           }
           if (Lizzie.frame.bothSync) {
             if (!Lizzie.config.readBoardPonder) nameCmd();
@@ -9483,6 +9522,17 @@ public class Leelaz {
         }
       }
     }
+  }
+
+  /**
+   * Whether the engine may pass. It never does so for the user, or a pass would answer a pass for
+   * ever. A board that is recognised on the screen has no way to be told of a pass.
+   */
+  private static boolean isItsTurnInAGameByAnalysis() {
+    return Lizzie.frame.isAnaPlayingAgainstLeelaz
+        && !Lizzie.frame.syncBoard
+        && !Lizzie.frame.bothSync
+        && Lizzie.frame.playerIsBlack != Lizzie.board.getHistory().isBlacksTurn();
   }
 
   private boolean notifyAnaResign(boolean isResgined, List<MoveData> acceptedMoves) {
@@ -10786,7 +10836,7 @@ public class Leelaz {
     Leelaz capturedMirror = mirroredEngine;
     java.util.function.LongSupplier admission = () -> {
       if (capturedMirror == null) {
-        synchronized (engineArbitrationLock()) {
+        return withArbitrationForRestoreCheck(() -> {
           synchronized (commandQueue()) {
             return admitStatefulOrdinaryCommandsLocked(
                     capturedCommands,
@@ -10803,7 +10853,7 @@ public class Leelaz {
                     pdaUpdate,
                     gamePdaUpdate);
           }
-        }
+        });
       } else {
         return withOrderedEngineArbitrationAndQueueLocks(
                 this,
@@ -11412,7 +11462,6 @@ public class Leelaz {
       ReaderStreamBinding binding,
       EngineManager.EngineRuntimeUiFence terminalUiFence,
       String engineId) {
-    String deferredNonModalDiagnostic = null;
     try {
       try {
         shutdownReaderTransport(binding);
@@ -11421,15 +11470,19 @@ public class Leelaz {
             engineId, "stdout", "shutdown-error", shutdownFailure);
       }
       markReaderBindingTerminatedIfCurrent(binding);
-      deferredNonModalDiagnostic = finishTerminatedReaderIncarnation(binding);
+      // Queued before the cleanup ends, as the check that restarts the engine runs behind it then.
+      presentTerminalDiagnostic(finishTerminatedReaderIncarnation(binding), terminalUiFence);
     } finally {
       synchronized (engineArbitrationLock()) {
         readerTerminalCleanupInProgress = false;
         engineArbitrationLock().notifyAll();
       }
     }
-    if (deferredNonModalDiagnostic != null) {
-      String diagnostic = deferredNonModalDiagnostic;
+  }
+
+  private static void presentTerminalDiagnostic(
+      String diagnostic, EngineManager.EngineRuntimeUiFence terminalUiFence) {
+    if (diagnostic != null) {
       Runnable presentation =
           () -> {
             if (terminalUiFence != null) {
@@ -13161,6 +13214,27 @@ public class Leelaz {
                   readBoardGmaResponseBinding,
                   defaultMirrorMustRemainAbsent,
                   admittedPda);
+      // The other one may have ended since it was chosen, and nobody would send this again. An
+      // analysis leaves the board alone, so that of this engine does without the other one.
+      if (!enqueued
+          && atomicallyMirrored
+          && mirroredEngine.hasEnded()
+          && isOrdinaryPositionAnalysisCommand(command)) {
+        mirroredEngine = null;
+        enqueued =
+            enqueueOrdinaryCommand(
+                command,
+                onResponse,
+                onSendFailure,
+                failOnSendError || foregroundRestoreCommandSession.get() != null,
+                settlement,
+                rejectForExclusiveWinner,
+                true,
+                false,
+                readBoardGmaResponseBinding,
+                true,
+                admittedPda);
+      }
     } else {
       synchronized (engineRulesLock) {
         if (!isCurrentEngineRulesOperationLocked(rulesOperation)
@@ -13663,7 +13737,7 @@ public class Leelaz {
       EngineManager.EngineGameOwnerTransaction startupTransactionAtAdmission,
       OrdinaryEnqueueEffects effects,
       Double admittedPda) {
-    synchronized (engineArbitrationLock()) {
+    return withArbitrationForRestoreCheck(() -> {
       synchronized (commandQueue()) {
         if (!canAdmitOrdinaryCommandLocked(
             command,
@@ -13686,9 +13760,9 @@ public class Leelaz {
             bootstrapReceipt,
             effects);
         recordAdmittedPda(admittedPda, effects);
+        return true;
       }
-    }
-    return true;
+    });
   }
 
   private boolean withOrdinaryPdaAdmission(
@@ -13857,14 +13931,16 @@ public class Leelaz {
       QueuedCommand command, ArrayDeque<QueuedCommand> targetQueue) {
     command.foregroundRestoreCommand = targetQueue == foregroundRestoreCommandQueue();
     ReaderStreamBinding binding = currentReaderStreamBinding();
+    RestoreEndpointDependency restore = positionRestoreContext.get();
     boolean positionMutation = analysisStateMutation(command.command) != AnalysisStateMutation.NONE;
     if (binding != null && (positionMutation || isUntrackedRulesWrite(command))) {
       EngineFollowController follow = Lizzie.engineFollowController;
       if (follow != null) follow.onPositionCommand(this);
+      if (restore != null) restore.hasSent = true;
     }
     if (binding != null
         && (positionMutation || startsNewAnalysisInfoPayload(command.command))) {
-      AnalysisStateLineage capturedRestoreLineage = positionRestoreLineageContext.get();
+      AnalysisStateLineage capturedRestoreLineage = restore == null ? null : restore.lineage;
       AnalysisStateLineage scopedLineage = capturedRestoreLineage;
       if (scopedLineage == null && command.restoreAdmission != null) {
         scopedLineage = command.restoreAdmission.lineageFor(this);
@@ -22142,7 +22218,8 @@ public class Leelaz {
    * @param move coordinate of the coordinate
    */
   public void playMove(Stone color, String move) {
-    playMove(color, move, false, false);
+    // Whose turn is next decides in a game by analysis whether the engine goes on.
+    playMove(color, move, false, color.isWhite());
   }
 
   public void playMove(Stone color, String move, boolean addPlayer, boolean blackToPlay) {
@@ -24524,17 +24601,17 @@ public class Leelaz {
   }
 
   private void withPositionRestoreContext(RestoreEndpointDependency dependency, Runnable commands) {
-    AnalysisStateLineage previousLineage = positionRestoreLineageContext.get();
+    RestoreEndpointDependency previousRestore = positionRestoreContext.get();
     ReaderStreamBinding previousBinding = positionRestoreBindingContext.get();
-    positionRestoreLineageContext.set(dependency.lineage);
+    positionRestoreContext.set(dependency);
     positionRestoreBindingContext.set(dependency.binding);
     try {
       commands.run();
     } finally {
-      if (previousLineage == null) {
-        positionRestoreLineageContext.remove();
+      if (previousRestore == null) {
+        positionRestoreContext.remove();
       } else {
-        positionRestoreLineageContext.set(previousLineage);
+        positionRestoreContext.set(previousRestore);
       }
       if (previousBinding == null) {
         positionRestoreBindingContext.remove();
@@ -24548,6 +24625,11 @@ public class Leelaz {
     private final Leelaz engine;
     private final ReaderStreamBinding binding;
     private final AnalysisStateLineage lineage;
+    /**
+     * Whether the restore that captured this has queued a command that changes the board. A change
+     * of the rules counts only if nothing else tracks its reply; see isUntrackedRulesWrite.
+     */
+    private volatile boolean hasSent;
 
     private RestoreEndpointDependency(
         Leelaz engine, ReaderStreamBinding binding, AnalysisStateLineage lineage) {
@@ -24665,7 +24747,8 @@ public class Leelaz {
               }
             });
       } catch (RuntimeException | Error failure) {
-        giveUp();
+        if (authority.hasSent || (mirror != null && mirror.hasSent)) giveUp();
+        else withdraw();
         throw failure;
       }
     }
@@ -24733,6 +24816,11 @@ public class Leelaz {
     public void cancel() {
       executed.set(true);
       confirmationStarted.set(true);
+      withdraw();
+    }
+
+    /** For one that has sent nothing. Whoever has taken the engines still brings them its board. */
+    private void withdraw() {
       if (sharedLifecycleOwner) finishConfirmation(null);
       else giveUp();
     }
@@ -26993,7 +27081,8 @@ public class Leelaz {
 
   /**
    * The best move and each other move within {@code diffWinrate} of it. With {@code limitVisits}
-   * the others also need {@code minVisitsPercent} of the most visits any move has.
+   * the others also need {@code minVisitsPercent} of the most visits any move has. A pass is only
+   * drawn as the best move.
    */
   static List<MoveData> randomMoveCandidates(
       List<MoveData> bestMoves, double diffWinrate, boolean limitVisits, double minVisitsPercent) {
@@ -27013,6 +27102,7 @@ public class Leelaz {
     candidates.add(bestMoves.get(0));
     for (MoveData move : bestMoves.subList(1, bestMoves.size())) {
       if (move.winrate >= minWinrate
+          && !"pass".equalsIgnoreCase(move.coordinate)
           && BigDecimal.valueOf(move.playouts).compareTo(minPlayouts) >= 0) {
         candidates.add(move);
       }
@@ -27237,7 +27327,8 @@ public class Leelaz {
         binding.startupProgress = new EngineStartupProgress(
             binding.startupStartedNanos, initialTimeoutMillis,
             engineTuningSynchronizationTimeoutMillis());
-        if (binding.terminated || binding.readerShutdownRequested) binding.startupProgress.retire();
+        if (binding.terminated || binding.readerShutdownRequested)
+          binding.startupProgress.retire(System.nanoTime());
       }
       return binding.startupProgress;
     }
@@ -27443,6 +27534,8 @@ public class Leelaz {
     if (GraphicsEnvironment.isHeadless()) return;
     if (engineFailedMessage != null && engineFailedMessage.isVisible()
         && presentedStartupDiagnosticAttempt == diagnosticAttempt) return;
+    // It tells of an earlier run of this engine.
+    if (engineFailedMessage != null) engineFailedMessage.dispose();
     EngineFailedMessage.showDialog(
         commands,
         engineCommand,
@@ -27710,7 +27803,7 @@ public class Leelaz {
                 if (expectedProcess == null || expectedProcess.isAlive()) {
                   if (!progress.expired(System.nanoTime())) return;
                 } else {
-                  progress.retire();
+                  progress.retire(System.nanoTime());
                 }
                 isDownWithError = true;
               }

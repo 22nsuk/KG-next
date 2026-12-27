@@ -230,7 +230,7 @@ public class InputIndependentMainBoard implements KeyListener {
         break;
 
       case VK_P:
-        Lizzie.board.pass();
+        Lizzie.board.passOfTheUser();
         break;
 
       case VK_COMMA:
