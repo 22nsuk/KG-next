@@ -4378,8 +4378,15 @@ class EngineManagerLifecycleReservationTest {
             20);
         restoreQueue().submit(() -> {}).get(20, TimeUnit.SECONDS);
       } finally {
-        state.restore();
-        LizzieFrame.boardRenderer = previousRenderer;
+        try {
+          // The end of a game saves it into the folder of the test, on a thread of its own.
+          featurecat.lizzie.gui.SgfSaveCoordinator.pendingSaves()
+              .handle((saved, failure) -> null)
+              .get(20, TimeUnit.SECONDS);
+        } finally {
+          state.restore();
+          LizzieFrame.boardRenderer = previousRenderer;
+        }
       }
     }
   }
