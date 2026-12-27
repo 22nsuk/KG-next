@@ -3284,7 +3284,11 @@ class EngineManagerLifecycleReservationTest {
             featurecat.lizzie.rules.SGFParser.loadFromString(
                 "(;SZ[19]KM[7.5];B[ab];W[aa];B[ba];W[qq];AB[jj])");
           });
-      awaitCondition(() -> frame.positionFailures == 1, game::toString, 15);
+      // Whether it can be sent now depends on whether the rules of the engine are known yet.
+      awaitCondition(
+          () -> frame.positionFailures == 1 || !Lizzie.board.isEngineAlignmentPending(),
+          game::toString,
+          15);
       choosesTheRules("chinese");
       awaitTheBoardEverywhere(game, false);
       goesOnWithTheGame(game, "genmove", false);
@@ -3294,8 +3298,9 @@ class EngineManagerLifecycleReservationTest {
                   2, 2, Lizzie.board.getData().blackToPlay ? Stone.BLACK : Stone.WHITE));
       theEngineGoesOn(game, "genmove", null);
 
+      int failures = frame.positionFailures;
       ManualRulesSelection selection = choosesTheRules("japanese");
-      awaitCondition(() -> frame.positionFailures == 2, game::toString, 15);
+      awaitCondition(() -> frame.positionFailures == failures + 1, game::toString, 15);
       SwingUtilities.invokeAndWait(() -> {});
       assertTrue(selection.applied());
       assertFalse(Lizzie.board.isEngineAlignmentPending());
@@ -3336,6 +3341,7 @@ class EngineManagerLifecycleReservationTest {
       PairGameFrame frame = readyForARecord(game);
       boolean stones = refused.equals("the stones");
       AtomicReference<BoardHistoryNode> fork = new AtomicReference<>();
+      List<BoardHistoryNode> before = new ArrayList<>();
       SwingUtilities.invokeAndWait(
           () -> {
             Lizzie.config.loadSgfLast = false;
@@ -3345,6 +3351,7 @@ class EngineManagerLifecycleReservationTest {
             while (Lizzie.board.previousMove(false)) {}
             Lizzie.board.nextMove(false);
             fork.set(Lizzie.board.getHistory().getCurrentHistoryNode());
+            before.addAll(fork.get().getVariations());
             Lizzie.board.nextVariation(1);
             while (Lizzie.board.nextMove(false)) {}
             // The failure and the question come in an event of their own.
@@ -3355,7 +3362,6 @@ class EngineManagerLifecycleReservationTest {
                   9, 3, Lizzie.board.getData().blackToPlay ? Stone.BLACK : Stone.WHITE);
             }
           });
-      List<BoardHistoryNode> before = List.copyOf(fork.get().getVariations());
       assertEquals(2, before.size());
       awaitCondition(
           () -> (stones ? frame.positionFailures : frame.rulesQuestions) == 1, game::toString, 15);
