@@ -3036,19 +3036,13 @@ class EngineManagerLifecycleReservationTest {
     try (PairGame game = new PairGame(root, "KataGo", null)) {
       Lizzie.config.contributeUserName = "";
       if (refused) Files.createFile(GameGtpFixture.refusal(game.directory, "A"));
-      else SwingUtilities.invokeAndWait(() -> Lizzie.frame.isPlayingAgainstLeelaz = false);
-      game.userPlays(2, 2);
+      // Without one the engine is asked at the end, as nobody has asked it yet.
+      else waitsForAMoveThatNobodyHasAskedFor(game);
       if (refused) {
+        game.userPlays(2, 2);
         game.awaitAsked("A", 1);
         game.toldBeforeNow("A", "genmove");
         Files.delete(GameGtpFixture.refusal(game.directory, "A"));
-      } else {
-        // This engine is asked at the end, as nobody has asked it yet.
-        SwingUtilities.invokeAndWait(
-            () -> {
-              Lizzie.frame.isPlayingAgainstLeelaz = true;
-              Lizzie.leelaz.awaitMoveWithoutAsking("w");
-            });
       }
       AtomicBoolean opened = new AtomicBoolean();
       ((PairGameFrame) Lizzie.frame).atContributeSettings = () -> opened.set(true);
@@ -3142,6 +3136,121 @@ class EngineManagerLifecycleReservationTest {
           15);
       assertEquals(expected, game.timesAsked("A"), game::toString);
     }
+  }
+
+  /** The engine says no to a request that a later one has waited for. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aRefusedRequestIsOnlyFollowedByAnotherIfTheEngineHasTheRecord(
+      boolean hasTheRecord, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "Gnugo", null)) {
+      Lizzie.config.autoQuickAnalyzeOnLoad = false;
+      game.userPlays(2, 2);
+      game.awaitAsked("A", 1);
+      if (hasTheRecord) takeBack(1);
+      else {
+        PairGameFrame frame = (PairGameFrame) Lizzie.frame;
+        theUser(game, "opens a record with unknown rules");
+        awaitCondition(() -> frame.rulesQuestions == 1, game::toString, 15);
+        SwingUtilities.invokeAndWait(() -> {});
+        playsAsBlackAllTheSame();
+      }
+      game.userPlays(4, 4);
+      game.replies("A", "?");
+      if (hasTheRecord) {
+        game.awaitAsked("A", 2);
+        game.replies("A", "R4");
+        awaitCondition(() -> PairGame.shown().contains("R4=W"), game::toString, 15);
+      } else assertNotAskedAgain(game, "A", 1);
+    }
+  }
+
+  /**
+   * No engine takes the stones without liberties, so the primary keeps the board that it had. The
+   * user goes on all the same. What happens to the secondary then says nothing about the primary.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "add one that cannot start, false", "add, false", "replace it by one that cannot start, false",
+    "replace the secondary, false", "restart the secondary, false",
+    "restart the secondary by itself, false", "gets the stones, false",
+    "add one that cannot start, true", "replace it by one that cannot start, true",
+    "gets the stones, true"
+  })
+  void aPrimaryThatLacksTheRecordIsNotAskedWhenTheSecondaryChanges(
+      String change, boolean hasTheRecord, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    boolean alone = change.startsWith("add");
+    boolean missing = change.endsWith("cannot start");
+    try (PairGame game = new PairGame(root, "KataGo", alone ? null : "B")) {
+      Lizzie.config.autoQuickAnalyzeOnLoad = false;
+      Lizzie.config.genmoveGameNoTime = true;
+      for (OrderedStartLeelaz each : game.created.values()) each.mayStart.countDown();
+      Path hold = GameGtpFixture.hold(game.directory, "B");
+      if (change.equals("gets the stones")) {
+        Files.writeString(hold, hasTheRecord ? "loadsgf" : "clear_board loadsgf play");
+        game.startsAgain(2);
+        awaitCondition(() -> PairGame.shown().equals("{D4=B, Q16=B}"), game::toString, 15);
+      }
+      boolean switches = !change.equals("gets the stones");
+      if (hasTheRecord && switches) waitsForAMoveThatNobodyHasAskedFor(game);
+      if (!hasTheRecord) {
+        theUser(game, "opens a record without liberties");
+        awaitCondition(
+            () -> Lizzie.board.isEngineAlignmentPending() && !Lizzie.board.isOnItsWay(),
+            game::toString,
+            15);
+        SwingUtilities.invokeAndWait(
+            () -> Lizzie.frame.continueAiPlaying(true, false, true, false));
+        game.userPlays(2, 2);
+      }
+      int asked = game.timesAsked("A");
+      int entry = alone ? 1 : 2;
+      if (missing) {
+        game.created.get(alone ? "B" : "C").setEngineCommand(root.resolve("missing").toString());
+        game.pair.failToSwitch(entry, false);
+      } else if (switches) {
+        game.change(() -> change(game.pair.manager, change));
+        if (change.endsWith("by itself")) {
+          awaitCondition(() -> !Lizzie.leelaz2.isLoaded(), game::toString, 15);
+        } else awaitPhase(game, false, EngineManager.EngineSwitchUiPhase.FAILED);
+      } else Files.delete(hold);
+      awaitTheEndOfMissedMoveRestores(game);
+      if (hasTheRecord) {
+        game.awaitAsked("A", 1);
+        assertEquals(PairGame.shown(), game.known("A"));
+        theEnginesAnswer(game, alone ? "none" : "B", 1);
+        return;
+      }
+      assertTrue(Lizzie.frame.isPlayingAgainstLeelaz);
+      assertNotAskedAgain(game, "A", asked);
+      assertTrue(Lizzie.board.isEngineAlignmentPending());
+    }
+  }
+
+  /** The engine has the stone. */
+  private static void waitsForAMoveThatNobodyHasAskedFor(PairGame game) throws Exception {
+    SwingUtilities.invokeAndWait(() -> Lizzie.frame.isPlayingAgainstLeelaz = false);
+    game.userPlays(2, 2);
+    SwingUtilities.invokeAndWait(
+        () -> {
+          Lizzie.frame.isPlayingAgainstLeelaz = true;
+          Lizzie.leelaz.awaitMoveWithoutAsking("w");
+        });
+  }
+
+  private static void awaitTheEndOfMissedMoveRestores(PairGame game) throws Exception {
+    awaitCondition(
+        () -> {
+          try {
+            return (int) getLeelazField(Lizzie.leelaz, "missedMoveRestores") == 0
+                && Lizzie.leelaz.isLifecycleFree();
+          } catch (ReflectiveOperationException failure) {
+            throw new AssertionError(failure);
+          }
+        },
+        game::toString,
+        15);
   }
 
   /** The next game begins before the engines of the last one have their own parameters back. */
