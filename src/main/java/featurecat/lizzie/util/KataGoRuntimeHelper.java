@@ -46,6 +46,7 @@ import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.io.BufferedInputStream;
 import java.io.BufferedReader;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -2491,15 +2492,12 @@ public final class KataGoRuntimeHelper {
       launchExecutable = companion;
     }
     launchCommand = kernelChoice.withLaunchOverrides(launchCommand, launchExecutable, purpose);
-    // The engine runs in this directory (configureBundledWorkingDirectory) and opens its config
-    // files from there.
-    Path runtimeDirectory = Lizzie.config.getRuntimeWorkDirectory().toPath();
+    // The engine runs in this directory (configureBundledWorkingDirectory).
     launchCommand =
-        KataGoOnnxOptions.withMissingOptions(
+        withMissingOnnxOptions(
             launchCommand,
             launchExecutable,
-            findCommandPaths(runtimeDirectory, launchCommand, "-config", "--config"),
-            runtimeDirectory,
+            Lizzie.config.getRuntimeWorkDirectory(),
             cancelled);
 
     boolean openClFp32Compatibility =
@@ -2536,6 +2534,29 @@ public final class KataGoRuntimeHelper {
       applyHumanSlLaunchProfile(launchCommand);
     }
     return launchCommand;
+  }
+
+  /**
+   * Adds only the options an ONNX engine cannot start without, for a launch that must not get the
+   * other changes of {@link #prepareBundledLaunchCommand}. Any other engine keeps its command.
+   *
+   * @param enginePath the file that the launch starts; null when that is not certain, which keeps
+   *     the command
+   * @param directory where the engine runs and so opens a relative config; null for the directory
+   *     of KG-next itself, as in {@link ProcessBuilder#directory()}
+   */
+  public static List<String> withMissingOnnxOptions(
+      List<String> command, Path enginePath, File directory, BooleanSupplier cancelled) {
+    if (Lizzie.config == null || !Config.isBundledKataGoExecutable(enginePath)) {
+      return command;
+    }
+    return KataGoOnnxOptions.withMissingOptions(
+        command,
+        enginePath,
+        findCommandPaths(
+            directory == null ? Path.of("") : directory.toPath(), command, "-config", "--config"),
+        Lizzie.config.getRuntimeWorkDirectory().toPath(),
+        cancelled);
   }
 
   public static List<String> applyEntryLaunchPolicy(
