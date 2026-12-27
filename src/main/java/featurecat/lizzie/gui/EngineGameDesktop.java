@@ -24,6 +24,16 @@ public final class EngineGameDesktop {
         || EngineManager.occupiesEngineGameAdmission();
   }
 
+  /**
+   * Whether the buttons that pause and stop a game mean the engine game. A game with the user may
+   * have begun since, while that one still waits for its file or gives the parameters back.
+   */
+  static boolean ownsGameButtons() {
+    if (!batchActive()) return false;
+    return Lizzie.engineGame.current().startingOrPlaying()
+        || !(Lizzie.frame.isPlayingAgainstLeelaz || Lizzie.frame.isAnaPlayingAgainstLeelaz);
+  }
+
   /** Analysis-batch parameters remain owned across games and until restoration completes. */
   public static boolean parametersOwned() {
     if (EngineManager.hasUnrestoredEngineGameParameters()) return true;

@@ -1160,6 +1160,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
       clearReadBoardGmaAutoPlay("noponder");
       if (Lizzie.frame.isPlayingAgainstLeelaz) {
         Lizzie.frame.isPlayingAgainstLeelaz = false;
+        Leelaz.isGamePaused = false;
         Lizzie.leelaz.isThinking = false;
       }
       if (Lizzie.frame.isAnaPlayingAgainstLeelaz) {

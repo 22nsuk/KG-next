@@ -255,6 +255,24 @@ class CudaInt8SupportTest {
   }
 
   @Test
+  void aModelPathThatReadsLikeTheInt8LinesTurnsNothingOn() {
+    // The engine logs the path and the model's own name (benchmark.cpp, setup.cpp).
+    String[] loaded = {
+      PREFIX + "Loaded model C:\\nets\\using INT8 for transformer blocks\\b11.bin.gz",
+      PREFIX
+          + "After dedups: nnModelFile0 = C:\\nets\\using INT8 for attention QKV projections, using"
+          + " INT8 for transformer FFN projections\\using CUDA graphs for forward passes.bin.gz"
+          + " useFP16 auto useNHWC auto"
+    };
+    assertVerdict(ProbeVerdict.UNCONFIRMED, success(loaded[0], GRAPHS), true);
+    assertVerdict(ProbeVerdict.UNCONFIRMED, success(loaded[1], GRAPHS), true);
+    // Control: the engine's own lines still decide beside those names.
+    String blocks = PREFIX + "Cuda backend: using INT8 for transformer blocks, calibrated";
+    assertVerdict(ProbeVerdict.SUPPORTED, success(loaded[0], blocks, GRAPHS), true);
+    assertVerdict(ProbeVerdict.NO_GRAPHS, success(loaded[1], blocks), true);
+  }
+
+  @Test
   void fusedFfnShapeRejectionIsNotAnInt8Rejection() {
     assertVerdict(ProbeVerdict.FAILED, success(QKV, FUSED_FFN_REJECTED, GRAPHS), true);
   }
@@ -330,6 +348,30 @@ class CudaInt8SupportTest {
         Optional.of("Got nonfinite for nneval value"),
         CudaInt8Support.firstFailureLine(lines(QKV, "Got nonfinite for nneval value", CUDA_ERROR)));
     assertEquals(Optional.empty(), CudaInt8Support.firstFailureLine(lines(QKV, FFN, THROUGHPUT)));
+  }
+
+  @Test
+  void onlyTheEnginesOwnWarningIsAFailedCalibration() {
+    // The answer to "version" holds what -override-version was given (gtp.cpp).
+    for (String typed :
+        List.of(
+            "= Test build: INT8 calibration failed: comparison",
+            PREFIX + "= Test build: INT8 calibration failed: comparison")) {
+      assertEquals(Optional.empty(), CudaInt8Support.classifyFailureLine(typed), typed);
+    }
+    // Control: the warning, with the time stamp and with logTimeStamp = false (logger.cpp). The
+    // engine goes on whatever the reason, so a CUDA error in it is no other failure.
+    String warning = "WARNING: Cuda backend: INT8 calibration failed: ";
+    for (String logged :
+        List.of(
+            PREFIX + warning + "bad allocation",
+            ": " + warning + "bad allocation",
+            PREFIX + warning + "CUDA Error, for cudaMemcpy file x.cpp, error out of memory")) {
+      assertEquals(
+          Optional.of(FailureReason.CALIBRATION_FAILED),
+          CudaInt8Support.classifyFailureLine(logged),
+          logged);
+    }
   }
 
   @Test
@@ -410,9 +452,10 @@ class CudaInt8SupportTest {
             CudaInt8Support.probeSignature(engine, model, config, "616.92", ada, fusedOff))) {
       assertNotEquals(base, changed);
     }
-    assertTrue(base.startsWith("v2|"));
+    assertTrue(base.startsWith("v3|"));
 
     String marker = CudaInt8Support.disableSignature(engine, "616.92", ada);
+    assertTrue(marker.startsWith("v2|"), "a new probe version keeps the markers in force");
     assertEquals(marker, CudaInt8Support.disableSignature(engine, "616.92", ada));
     assertFalse(marker.contains(model.toString()));
     assertNotEquals(marker, CudaInt8Support.disableSignature(otherEngine, "616.92", ada));
