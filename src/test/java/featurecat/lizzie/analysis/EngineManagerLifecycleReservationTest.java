@@ -1303,10 +1303,16 @@ class EngineManagerLifecycleReservationTest {
       if (!refused) game.replies("A", "D4");
       awaitCondition(() -> !game.told("A", "play W pass").isEmpty(), () -> "not told, " + game, 15);
       game.awaitEverywhere("{C17=B}");
+      int asked = game.timesAsked("A");
       takeBack(1);
+      // It is the turn of the engine again, which has yet to choose a move here.
+      game.awaitAsked("A", asked + 1);
       game.awaitEverywhere("{C17=B}");
+      assertEquals("C17", Files.readString(GameGtpFixture.moves(game.directory, "A")));
       takeBack(1);
+      if (!refused) game.replies("A", "D4");
       game.awaitEverywhere("{}");
+      assertNotAskedAgain(game, "A", asked + 1);
     }
   }
 
