@@ -2986,7 +2986,9 @@ public class Leelaz {
 
   /** Whether the stones of a new game may be asked for; see AwaitedEngineMove. */
   public boolean isReadyForHandicap() {
-    return !owesHandicapStones() && AwaitedEngineMove.isAtTheBoard(this);
+    return !owesHandicapStones()
+        && !isGettingItsParametersBack()
+        && AwaitedEngineMove.isAtTheBoard(this);
   }
 
   /** Its position is not known until it has replied, also when the game is over by then. */
@@ -3240,7 +3242,8 @@ public class Leelaz {
     return LifecycleCompletionClaim.tryAcquire(this, owner, frozenMirror);
   }
 
-  private boolean isGettingItsParametersBack() {
+  /** Meanwhile it drops what a new game sends, such as the clock and the request for a move. */
+  public boolean isGettingItsParametersBack() {
     return parametersBeingRestored() != null;
   }
 
@@ -22430,6 +22433,16 @@ public class Leelaz {
 
   public void genmove(String color) {
     genmove(color, false);
+  }
+
+  /** This engine lacks the board that its move is for. See {@link #askForAwaitedMove()}. */
+  public void awaitMoveWithoutAsking(String color) {
+    AwaitedEngineMove.begin(this, color, false);
+  }
+
+  /** The engine in front has the board. Asks it for the move of the game that is still missing. */
+  public static void askForAwaitedMove() {
+    AwaitedEngineMove.askAgainIfUnanswered();
   }
 
   public boolean genmove(String color, boolean inputCommand) {

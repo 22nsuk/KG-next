@@ -202,6 +202,7 @@ public class Board {
           try {
             restore = prepareLackedBoard(lacked, isNewRecord);
             if (restore != null && !restore.execute()) restore.applySuccessfulDisposition();
+            askForTheAwaitedMove();
           } catch (RuntimeException failure) {
             // A step that came in between sends the board itself.
             if (restore != null && restore.positionRestore.wasReplaced()) return;
@@ -2967,6 +2968,11 @@ public class Board {
           && shouldRestoreAfterNavigation(false)) {
         runHistoryNavigationRestore(prepareHistoryNavigationRestore(false));
       }
+      boolean blackToPlay = getData().blackToPlay;
+      if (Lizzie.frame.isPlayingAgainstLeelaz && Lizzie.frame.playerIsBlack != blackToPlay
+          && !Lizzie.leelaz.isInputCommand && !isEngineFollowTrialActive()) {
+        Lizzie.leelaz.awaitMoveWithoutAsking(blackToPlay ? "b" : "w");
+      }
       return false;
     }
     BoardHistoryNode node = history.getCurrentHistoryNode();
@@ -2976,6 +2982,11 @@ public class Board {
       restoreHistoryNodeExact(node);
     }
     return false;
+  }
+
+  /** A move of the game that came while the engine lacked the board has not been answered. */
+  private void askForTheAwaitedMove() {
+    if (!isEngineAlignmentPending()) Leelaz.askForAwaitedMove();
   }
 
   private void sendReadBoardPlaceIfAllowed(
@@ -4286,6 +4297,7 @@ public class Board {
     if (restore != null) {
       runPositionRestore(() -> {
         if (!restore.execute()) restore.applySuccessfulDisposition();
+        askForTheAwaitedMove();
       }, restore);
     }
   }
