@@ -24731,6 +24731,7 @@ public class Leelaz {
 
     private void finishConfirmation(Runnable onSuccess) {
       if (!finished.compareAndSet(false, true)) return;
+      boolean ownerAsks = !authority.engine.isLifecycleFree();
       authority.lineage.finishRestoreOwner();
       if (mirror != null) mirror.lineage.finishRestoreOwner();
       try {
@@ -24742,8 +24743,12 @@ public class Leelaz {
         } finally {
           authority.engine.restoreEnded();
           if (mirror != null) mirror.engine.restoreEnded();
-          // Not if it has failed half-way. One that was given up before has changed nothing.
-          if (!authority.lineage.isFailed() || !authority.hasSent) askForAwaitedMove();
+          // Whoever has taken the engine, or still brings it the board, asks at the end of that.
+          // One that has failed half-way does not, but one given up before has changed nothing.
+          if (!ownerAsks
+              && (authority.lineage.isFailed()
+                  ? !authority.hasSent
+                  : !authority.engine.lacksTheBoard())) askForAwaitedMove();
         }
       }
     }

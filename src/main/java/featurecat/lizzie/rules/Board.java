@@ -203,7 +203,6 @@ public class Board {
           try {
             restore = prepareLackedBoard(lacked, isNewRecord);
             if (restore != null && !restore.execute()) restore.applySuccessfulDisposition();
-            askForTheAwaitedMove();
           } catch (RuntimeException failure) {
             // A step that came in between sends the board itself.
             if (restore != null && restore.positionRestore.wasReplaced()) return;
@@ -246,14 +245,13 @@ public class Board {
         && history.getStart() == root
         && history.getCurrentHistoryNode() == node
         && contextRevision == revision) {
-      engineHasTheBoard();
+      pendingAlignment = null;
     }
   }
 
-  /** The move of a game that came while the engine lacked the board is asked for only now. */
-  private void engineHasTheBoard() {
-    pendingAlignment = null;
-    Leelaz.askForAwaitedMove();
+  /** Nobody brings this record any more. The next step does, as after a restore that has failed. */
+  public synchronized void leaveEngineAlignment() {
+    if (!navigationOwnsAlignment()) leftAlignment = pendingAlignment;
   }
 
   /** Whether the engine in front is still to get this board, which it is not if that has failed. */
@@ -295,6 +293,7 @@ public class Board {
     private final Board owner;
     private final BoardHistoryList history;
     private final PendingAlignment pendingAlignment;
+    private final PendingAlignment leftAlignment;
     private final int boardWidth;
     private final int boardHeight;
     private final Zobrist.TableSnapshot zobristTables;
@@ -324,6 +323,7 @@ public class Board {
       owner = board;
       history = board.history;
       pendingAlignment = board.pendingAlignment;
+      leftAlignment = board.leftAlignment;
       boardWidth = Board.boardWidth;
       boardHeight = Board.boardHeight;
       zobristTables = Zobrist.captureTables();
@@ -1091,6 +1091,7 @@ public class Board {
       throw new IllegalArgumentException("Board dimensions exceed the array index range");
 
     boolean resizeNeeded;
+    boolean follows;
     EngineForwardingPlan forwarding;
     synchronized (this) {
       resizeNeeded = width != boardWidth || height != boardHeight;
@@ -1101,12 +1102,14 @@ public class Board {
       boardHeight = height;
       Zobrist.init();
       forwarding = clearBoardState(false, endsOnlineGame, keptKomi);
+      follows = followsAnEarlierBoard(true);
       forceRefresh = true;
       forceRefresh2 = true;
     }
     // Engine forwarding and render work run outside the board monitor (no board -> engine lock
     // nesting); resize stays on the mutation-captured occupancy plan.
-    forwarding.withEngineResize(boardWidth, boardHeight).forward();
+    if (!follows) forwarding.withEngineResize(boardWidth, boardHeight);
+    forwarding.forward();
     Lizzie.frame.redrawBoardrendererBackground();
     Lizzie.frame.refresh();
     return true;
@@ -1149,8 +1152,12 @@ public class Board {
     synchronized (this) {
       if (takesEngineSize()) {
         BoardHistoryList replaced = history;
+        boolean follows = isOnItsWay();
         forwarding = resizeOnlyBoard(width, height, KeptKomi.OWN);
-        if (history != replaced) history.resizedByAnEngineFrom(replaced);
+        if (history != replaced) {
+          history.resizedByAnEngineFrom(replaced);
+          if (follows) followsAnEarlierBoard(true);
+        }
       }
       size = new int[] {boardWidth, boardHeight};
     }
@@ -2284,6 +2291,7 @@ public class Board {
             || capturedHistory.getCurrentHistoryNode() != capturedCurrentNode) return false;
         owner.completeEngineAlignment(
             capturedHistory.getStart(), capturedCurrentNode, capturedContextRevision);
+        Leelaz.askForAwaitedMove();
         return true;
       }
     }
@@ -3027,11 +3035,6 @@ public class Board {
     return false;
   }
 
-  /** A move of the game that came while the engine lacked the board has not been answered. */
-  private void askForTheAwaitedMove() {
-    if (!isEngineAlignmentPending()) Leelaz.askForAwaitedMove();
-  }
-
   private void sendReadBoardPlaceIfAllowed(
       int x, int y, Stone color, boolean forSync, boolean shouldLogLocalMovePlace) {
     ReadBoard readBoard = Lizzie.frame != null ? Lizzie.frame.readBoard : null;
@@ -3742,7 +3745,7 @@ public class Board {
             return false;
           }
           // Keep the resume intent available to a step arriving before the ponder handback.
-          if (successfulDisposition == null) owner.engineHasTheBoard();
+          if (successfulDisposition == null) owner.pendingAlignment = null;
         }
       }
       return true;
@@ -3764,7 +3767,8 @@ public class Board {
             discardPendingPonder();
             return;
           }
-          owner.engineHasTheBoard();
+          owner.pendingAlignment = null;
+          Leelaz.askForAwaitedMove();
         }
         if (Lizzie.frame != null && Lizzie.frame.isUserAnalysisPaused()) return;
         if (primaryEngineGeneration >= 0) {
@@ -4340,7 +4344,6 @@ public class Board {
     if (restore != null) {
       runPositionRestore(() -> {
         if (!restore.execute()) restore.applySuccessfulDisposition();
-        askForTheAwaitedMove();
       }, restore);
     }
   }
@@ -5489,6 +5492,7 @@ public class Board {
       Zobrist.restoreTables(snapshot.zobristTables);
       isPkBoard = snapshot.isPkBoard;
       pendingAlignment = snapshot.pendingAlignment;
+      leftAlignment = snapshot.leftAlignment;
       showHistory(snapshot.history, false);
       analysisMode = snapshot.analysisMode;
       setSetupMode(snapshot.setupMode);
@@ -5869,6 +5873,7 @@ public class Board {
     EngineForwardingPlan forwarding;
     synchronized (this) {
       forwarding = clearBoardState(false, true, KeptKomi.ANY);
+      followsAnEarlierBoard(true);
     }
     forwarding.forward();
   }
