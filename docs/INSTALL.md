@@ -62,13 +62,15 @@ Windows 完整包同时内置 **ReadBoard 3.2.0** 和独立的 .NET 运行环境
 
 | 实验包 | 适合谁 |
 | --- | --- |
-| `KG-next-<date>.<N>-windows-x64-experimental-openvino-portable.zip` | Intel CPU、核显或受支持的 Intel NPU |
+| `KG-next-<date>.<N>-windows-x64-experimental-openvino-portable.zip` | Intel GPU（核显或独显）或受支持的 Intel NPU |
 | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx103x-portable.zip` | AMD RDNA2 |
 | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx110x-portable.zip` | AMD RDNA3 桌面显卡 |
 | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx1151-portable.zip` | AMD RDNA3.5 |
 | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx120x-portable.zip` | AMD RDNA4 |
 
 这些包会在界面中标明实验状态。没有对应硬件时不要下载；出现兼容问题可回到 OpenCL 稳定包。
+
+OpenVINO 包启动时使用 Intel GPU。如需使用 NPU，请在 `KataGo 一键设置` 的实验后端中安装 `OpenVINO（Intel NPU）`。
 
 DirectML 不再提供单独的包：如果 OpenCL 无法在你的显卡上运行，可在 `KataGo 一键设置` 的实验后端中选择 DirectML，软件会下载同一个引擎。
 
