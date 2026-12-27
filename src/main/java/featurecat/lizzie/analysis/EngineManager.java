@@ -12711,7 +12711,7 @@ public class EngineManager {
     }
     if (explicitRestart && !isMain && target != null) {
       return () -> {
-        if (Lizzie.leelaz2 != target || !target.isStarted() || !target.isLoaded()) {
+        if (Lizzie.leelaz2 != target || !canBeAskedForItsBoard(lifecycleRestore, target)) {
           failLifecycleBoardSynchronization(
               target,
               target,
@@ -12770,7 +12770,7 @@ public class EngineManager {
       };
     }
     return () -> {
-      if (Lizzie.leelaz != target || !target.isStarted() || !target.isLoaded()) {
+      if (Lizzie.leelaz != target || !canBeAskedForItsBoard(lifecycleRestore, target)) {
         if (explicitRestart) {
           failLifecycleBoardSynchronization(
               target,
@@ -12822,6 +12822,11 @@ public class EngineManager {
                   releaseLifecycle,
                   engineSwitchUiToken(lifecycleRestore)));
     };
+  }
+
+  /** With a change to go by, the confirmation itself waits for an automatic restart of it. */
+  private static boolean canBeAskedForItsBoard(PreparedLifecycleRestore change, Leelaz engine) {
+    return change != null || (engine.isStarted() && engine.isLoaded());
   }
 
   /** The restarted engine confirms the board first, so it stays when only the other one fails. */
@@ -12889,20 +12894,23 @@ public class EngineManager {
       Runnable onSuccess,
       java.util.function.BiConsumer<Leelaz, String> onFailure) {
     if (lifecycleRestore != null) {
-      lifecycleRestore.awaitCurrentProcesses();
-      lifecycleRestore.confirmBoardSynchronization(
-          () -> settleAfterRestart(lifecycleRestore, onSuccess, onSuccess, onFailure),
-          (failedEngine, detail) ->
-              settleAfterRestart(
-                  lifecycleRestore,
-                  () -> {
-                    boolean isStale = lifecycleRestore.hasAnotherProcess();
-                    onFailure.accept(
-                        isStale ? null : failedEngine,
-                        isStale ? Leelaz.BOARD_NO_LONGER_AWAITED : detail);
-                  },
-                  onSuccess,
-                  onFailure));
+      Runnable confirmation =
+          () ->
+              lifecycleRestore.confirmBoardSynchronization(
+                  () -> settleAfterRestart(lifecycleRestore, onSuccess, onSuccess, onFailure),
+                  (failedEngine, detail) ->
+                      settleAfterRestart(
+                          lifecycleRestore,
+                          () -> {
+                            boolean isStale = lifecycleRestore.hasAnotherProcess();
+                            onFailure.accept(
+                                isStale ? null : failedEngine,
+                                isStale ? Leelaz.BOARD_NO_LONGER_AWAITED : detail);
+                          },
+                          onSuccess,
+                          onFailure));
+      // The one that got the board may have ended already.
+      settleAfterRestart(lifecycleRestore, confirmation, onSuccess, onFailure);
     } else {
       target.withCurrentRestartBootstrapReceipt(
           () ->
@@ -12933,6 +12941,7 @@ public class EngineManager {
     Runnable goOn =
         () -> {
           if (isLatestChange(change) && change.hasAnotherProcess()) {
+            change.awaitCurrentProcesses();
             confirmLifecycleBoardSynchronization(change, change.targetEngine, onSuccess, onFailure);
           } else {
             outcome.run();
@@ -13354,6 +13363,7 @@ public class EngineManager {
             new Runnable() {
               public void run() {
                 newEng.notPondering();
+                preparedSwitch.lifecycleRestore.awaitCurrentProcesses();
                 lifecycleSynchronization.runUntilStable();
                 if (newEng == Lizzie.leelaz) {
                   synchronized (Lizzie.board) {
@@ -13393,6 +13403,7 @@ public class EngineManager {
                   Lizzie.board.clearBestMovesAfterForSecondEngine(
                       Lizzie.board.getHistory().getStart());
                 }
+                preparedSwitch.lifecycleRestore.awaitCurrentProcesses();
                 lifecycleSynchronization.runUntilStable();
                 runEngineSwitchUiUpdate(
                     () -> {
@@ -15503,7 +15514,11 @@ public class EngineManager {
           "board synchronization target fence failed to start");
     }
 
-    /** Only on the one that the change began with. A board that changes meanwhile gets another. */
+    /**
+     * Before the board is sent, as an automatic restart can take an engine right after that, and
+     * again for each new process that is asked. Only on the one that the change began with. A board
+     * that changes meanwhile gets another.
+     */
     private void awaitCurrentProcesses() {
       awaitedTarget = targetEngine.captureEngineIncarnationFence();
       awaitedMirror = mirrorEngine == null ? null : mirrorEngine.captureEngineIncarnationFence();

@@ -5983,6 +5983,87 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** An engine that has the board ends before anybody has asked it to confirm that. */
+  @ParameterizedTest
+  @CsvSource({
+    "switch the primary, C, , has restarted", "switch the primary, C, B, has restarted",
+    "switch the primary, B, B, has restarted", "add, B, , has restarted",
+    "add, A, , has restarted", "restart the primary, A, , has restarted",
+    "restart the secondary, B, B, has restarted", "switch the primary, C, , restarts",
+    "switch the primary, C, B, restarts", "add, B, , restarts", "add, A, , restarts",
+    "restart the primary, A, , restarts", "restart the secondary, B, B, restarts",
+    "switch the primary, C, , restarts in vain", "add, B, , restarts in vain",
+    "switch the primary, C, , goes on", "add, B, , goes on", "restart the primary, A, , goes on",
+    "restart the secondary, B, B, goes on"
+  })
+  void aChangeUsesTheProcessThatStartedBeforeTheConfirmation(
+      String change, String lost, String secondary, String how,
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    boolean primary = change.endsWith("the primary");
+    try (PairGame game = new PairGame(root, "KataGo", secondary)) {
+      beginWithTwoStones(game);
+      String name = change.equals("switch the primary") ? "C" : primary ? "A" : "B";
+      OrderedStartLeelaz target = game.created.get(name);
+      OrderedStartLeelaz engine = game.created.get(lost);
+      Path hold = GameGtpFixture.hold(game.directory, lost);
+      var done = new java.util.concurrent.CompletableFuture<Process>();
+      target.onceTheBoardIsSent =
+          () -> {
+            try {
+              Process ended = processOf(engine);
+              if (!how.equals("goes on")) {
+                Leelaz.AutomaticRestartAttempt restart = endsAndWillBeRestarted(engine);
+                if (!how.equals("has restarted")) Files.createFile(hold);
+                restart.restartClosedEngine();
+                if (how.equals("has restarted")) {
+                  awaitCondition(engine::isLifecycleFree, () -> "still restarting, " + game, 15);
+                  assertTrue(engine.isLoaded(), game::toString);
+                }
+              }
+              done.complete(ended);
+            } catch (Throwable failure) {
+              done.completeExceptionally(failure);
+            }
+          };
+      game.change(() -> change(game.pair.manager, change));
+      Process ended = done.get(30, TimeUnit.SECONDS);
+      if (how.startsWith("restarts")) {
+        awaitCondition(
+            () ->
+                phase(game, primary) != EngineManager.EngineSwitchUiPhase.SWITCHING
+                    || isAwaited(engine),
+            () -> "nobody waits for the restart, " + game,
+            15);
+        assertEquals(EngineManager.EngineSwitchUiPhase.SWITCHING, phase(game, primary));
+        if (how.equals("restarts in vain")) processOf(engine).destroyForcibly();
+        Files.delete(hold);
+      }
+      if (how.equals("restarts in vain")) {
+        awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.FAILED);
+        awaitTheEngineBefore(game);
+        return;
+      }
+      awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.ACTIVE);
+      assertEquals(how.equals("goes on"), ended == processOf(engine));
+      assertTrue(engine.isLoaded(), game::toString);
+      assertSame(target, primary ? Lizzie.leelaz : Lizzie.leelaz2);
+      assertEquals(
+          game.pair.manager.engineList.indexOf(target),
+          primary ? EngineManager.currentEngineNo : EngineManager.currentEngineNo2);
+      game.awaitEverywhere(PairGame.shown());
+      assertAnalyzes(game);
+    }
+  }
+
+  /** Somebody goes on once nothing holds this engine. */
+  private static boolean isAwaited(Leelaz engine) {
+    try {
+      return getLeelazField(engine, "lifecycleWaiters") != null;
+    } catch (ReflectiveOperationException failure) {
+      throw new AssertionError(failure);
+    }
+  }
+
   /** Nobody has confirmed the board, so the engine is not used, and the one before comes back. */
   @ParameterizedTest
   @CsvSource({"add, B", "switch the primary, C", "restart the primary, A"})
@@ -17704,8 +17785,41 @@ class EngineManagerLifecycleReservationTest {
           : once.apply(() -> super.capturePositionRestore(mirror));
     }
 
+    /** Once, on the thread that has sent the board, before it asks for the confirmation. */
+    private volatile Runnable onceTheBoardIsSent;
+
+    private volatile Thread sender;
+
+    private void boardIsSent() {
+      Runnable once = onceTheBoardIsSent;
+      if (once == null || sender != Thread.currentThread() || Thread.holdsLock(Lizzie.board)) {
+        return;
+      }
+      onceTheBoardIsSent = null;
+      once.run();
+    }
+
+    @Override
+    public boolean isStarted() {
+      boardIsSent();
+      return super.isStarted();
+    }
+
+    @Override
+    boolean isBeingRestartedAutomatically() {
+      boardIsSent();
+      return super.isBeingRestartedAutomatically();
+    }
+
+    @Override
+    public void setResponseUpToDate() {
+      boardIsSent();
+      super.setResponseUpToDate();
+    }
+
     /** Before anybody asks this engine to confirm its board. */
     private void barrierEnds() {
+      sender = Thread.currentThread();
       Runnable once = onBarrierEnd;
       onBarrierEnd = null;
       if (once != null) once.run();
