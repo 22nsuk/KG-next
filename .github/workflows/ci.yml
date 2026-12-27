@@ -17,14 +17,18 @@ permissions:
   contents: read
 
 concurrency:
-  # Even a rejected manual request must not cancel a main push or another recovery run.
-  group: ci-${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  # Only a newer commit of a pull request replaces a run. A main push that repeats nothing must not
+  # cancel an earlier one that runs everything, and a rejected manual request must cancel neither.
+  group: ci-${{ github.workflow }}-${{ github.event_name != 'pull_request' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:
   repository-checks:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
     outputs:
       acceptance_required: ${{ steps.acceptance.outputs.acceptance_required }}
     steps:
@@ -34,8 +38,10 @@ jobs:
           fetch-depth: 0
       - name: Verify CI acceptance policy
         run: python3 -m unittest discover -s scripts -p test_ci_acceptance.py
-      - name: Select required CI execution from the complete PR diff
+      - name: Select required CI execution from the complete PR diff or the merge
         id: acceptance
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci_acceptance.py plan
       - name: Run repository checks
         run: python3 scripts/run_local_ci.py --profile portable --group repository --require-clean --summary-dir target/local-ci/portable-repository
@@ -523,6 +529,19 @@ jobs:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Require all execution jobs
+        id: required
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: python3 scripts/ci_acceptance.py check
+      # Only the name counts. A push to main with the same tree does not repeat the jobs; without
+      # this record it runs them all, so a failed upload does not fail the check.
+      - name: Record the tree that every execution job passed on
+        if: ${{ steps.required.outputs.passed_tree }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ci-passed-tree-${{ steps.required.outputs.passed_tree }}
+          path: scripts/ci_acceptance.py
+          retention-days: 14
+          overwrite: true
