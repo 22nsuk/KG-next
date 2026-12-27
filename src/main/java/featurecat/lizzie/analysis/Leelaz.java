@@ -14263,7 +14263,7 @@ public class Leelaz {
    * {@code isDownWithError} follow only while a dead process is cleaned up. Takes no lock, as callers
    * may hold those of both engines.
    */
-  private boolean hasEnded() {
+  boolean hasEnded() {
     ReaderStreamBinding binding = readerStreamBinding;
     return binding == null
         ? isDownWithError
@@ -19909,6 +19909,11 @@ public class Leelaz {
 
     Leelaz mirror() {
       return mirror;
+    }
+
+    /** False as well if nobody knows yet, or if only the other engine has failed. */
+    boolean hasAuthorityFailed() {
+      return authority.hasEnded() || authorityLineage.isFailed();
     }
 
     boolean preclear() {
