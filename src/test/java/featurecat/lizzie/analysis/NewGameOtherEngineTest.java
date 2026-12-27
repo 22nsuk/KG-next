@@ -918,7 +918,7 @@ class NewGameOtherEngineTest {
   private static final class Question
       implements Runnable, java.util.function.Consumer<Runnable> {
     private int asked;
-    private Runnable whenAccepted;
+    private boolean yes;
 
     @Override
     public void run() {
@@ -928,7 +928,7 @@ class NewGameOtherEngineTest {
     @Override
     public void accept(Runnable whenAccepted) {
       asked++;
-      this.whenAccepted = whenAccepted;
+      if (yes) Lizzie.board.takeUpEngineAlignment();
     }
   }
 
@@ -968,19 +968,16 @@ class NewGameOtherEngineTest {
     assertEquals(0, frame.notices);
   }
 
-  /** The restore of the record has failed. It is sent once more, and the game waits for that. */
+  /** The restore of the record has failed. It is sent once more when the game begins. */
   @ParameterizedTest
   @ValueSource(strings = {"go on", "new"})
-  void anAnalysisGameFromARecordThatTheEngineLacksWaitsForIt(String kind) throws Exception {
+  void anAnalysisGameFromARecordThatTheEngineLacksSendsIt(String kind) throws Exception {
     Lizzie.board.requireEngineAlignment();
     Lizzie.board.leaveEngineAlignment();
     try {
       pressOk("analysis", current, kind);
-      if (kind.equals("new")) {
-        assertTrue(frame.isAnaPlayingAgainstLeelaz);
-        return;
-      }
-      assertNoGame(0);
+      assertTrue(frame.isAnaPlayingAgainstLeelaz);
+      if (kind.equals("new")) return;
       assertEquals(3, movesOnTheBoard());
       assertTrue(Lizzie.board.isOnItsWay(), "the record is not sent");
     } finally {
@@ -1008,8 +1005,10 @@ class NewGameOtherEngineTest {
     assertEquals(1, question.asked, "the user is not asked");
     assertNoGame(0);
     assertEquals(3, movesOnTheBoard());
-    // The user has said yes, and the engine has the board.
-    SwingUtilities.invokeAndWait(question.whenAccepted);
+    // The user says yes, and the engine gets the board.
+    question.yes = true;
+    pressOk("analysis", current, kind);
+    assertEquals(2, question.asked);
     assertTrue(frame.isAnaPlayingAgainstLeelaz);
     assertEquals(3, movesOnTheBoard());
   }

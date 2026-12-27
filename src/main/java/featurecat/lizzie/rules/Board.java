@@ -135,10 +135,19 @@ public class Board {
       BoardHistoryList history,
       boolean navigationOwned,
       BoardHistoryNode rejectedAnchor,
-      PonderResume resumePonder) {
+      PonderResume resumePonder,
+      PendingAlignment ofNavigation) {
     PendingAlignment(
         BoardHistoryList history, boolean navigationOwned, BoardHistoryNode rejectedAnchor) {
       this(history, navigationOwned, rejectedAnchor, null);
+    }
+
+    PendingAlignment(
+        BoardHistoryList history,
+        boolean navigationOwned,
+        BoardHistoryNode rejectedAnchor,
+        PonderResume resumePonder) {
+      this(history, navigationOwned, rejectedAnchor, resumePonder, null);
     }
   }
 
@@ -169,7 +178,12 @@ public class Board {
   }
 
   public synchronized void requireEngineAlignment(PonderResume resume) {
-    pendingAlignment = new PendingAlignment(history, false, null, resume);
+    PendingAlignment before = pendingAlignment;
+    PendingAlignment ofNavigation =
+        before == null || before.history() != history
+            ? null
+            : before.navigationOwned() ? before : before.ofNavigation();
+    pendingAlignment = new PendingAlignment(history, false, null, resume, ofNavigation);
     advanceContextRevision();
   }
 
@@ -252,15 +266,26 @@ public class Board {
   /**
    * Nobody brings this record any more, so nobody waits for it either. The steps through a record
    * whose rules the user has refused do not send it: the engine lacks it until another one is
-   * opened or the user accepts the rules.
+   * opened or the user accepts the rules. If the steps sent it before, they do so again.
    */
   public synchronized void leaveEngineAlignment() {
-    if (!navigationOwnsAlignment()) leftAlignment = pendingAlignment;
+    if (navigationOwnsAlignment()) return;
+    PendingAlignment pending = pendingAlignment;
+    if (pending != null && pending.ofNavigation() != null) {
+      pendingAlignment = pending.ofNavigation();
+    }
+    leftAlignment = pendingAlignment;
   }
 
-  /** The user has accepted the rules after all, so the record is on its way again. */
+  /** Somebody brings this record after all, as when the user has accepted its rules. */
   public synchronized void takeUpEngineAlignment() {
+    if (navigationOwnsAlignment() && !isOnItsWay()) requireEngineAlignment();
     leftAlignment = null;
+  }
+
+  /** Whether this record is on its way, and not as the board of a step through it. */
+  public synchronized boolean isRecordOnItsWay() {
+    return isOnItsWay() && !navigationOwnsAlignment();
   }
 
   /** Whether the engine in front is still to get this board, which it is not if that has failed. */
@@ -3022,6 +3047,7 @@ public class Board {
 
   private boolean canForwardRecordedMove() {
     if (Lizzie.leelaz == null) return false;
+    Lizzie.frame.moveWasMade();
     boolean follows = Lizzie.frame.isPlayingAgainstLeelaz && followsAnEarlierBoard(false);
     if (isEngineAlignmentPending()) {
       if (!follows && !engineGamePlaying() && !Lizzie.leelaz.isInputCommand
