@@ -3246,6 +3246,7 @@ public class LizzieFrame extends JFrame {
     private boolean isEngineReady() {
       return engine.isLoaded()
           && !EngineManager.isEmpty
+          && !engine.isGettingItsParametersBack()
           && (handicap == 0 || engine.isReadyForHandicap());
     }
 
