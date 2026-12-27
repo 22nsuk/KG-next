@@ -61,7 +61,7 @@ These packages are outside the 12 stable recommendations and are published for m
 
 | Package | Intended hardware |
 | --- | --- |
-| `KG-next-<date>.<N>-windows-x64-experimental-openvino-portable.zip` | Intel CPU, integrated GPU, or supported Intel NPU |
+| `KG-next-<date>.<N>-windows-x64-experimental-openvino-portable.zip` | Intel GPU (integrated or discrete) or a supported Intel NPU |
 | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx103x-portable.zip` | AMD RDNA2 |
 | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx110x-portable.zip` | AMD RDNA3 desktop GPU |
 | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx1151-portable.zip` | AMD RDNA3.5 |
