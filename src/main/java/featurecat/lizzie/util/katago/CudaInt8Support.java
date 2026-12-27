@@ -65,14 +65,16 @@ public final class CudaInt8Support {
   // Up to KataGo a51f2e03 INT8 covers the two kinds of projections separately, and an engine that
   // cannot run it stops. From KG-next's KataGo pull request 107 one line covers the whole model, and
   // an engine that cannot run it says why and goes on in FP16. Both generations are in use.
-  static final String QKV_LINE = "using INT8 for attention QKV projections";
-  static final String FFN_LINE = "using INT8 for transformer FFN projections";
-  static final String GRAPHS_LINE = "using CUDA graphs for forward passes";
+  // The colon keeps the name of a model or folder, which the engine also logs, from reading as one
+  // of the lines that turn INT8 on: Windows, where INT8 can turn on, allows no colon in a name.
+  static final String QKV_LINE = ": using INT8 for attention QKV projections";
+  static final String FFN_LINE = ": using INT8 for transformer FFN projections";
+  static final String GRAPHS_LINE = ": using CUDA graphs for forward passes";
   static final String KERNELS_UNUSABLE = "INT8 kernels are not usable here";
   static final String NO_CUTLASS = "compiled without CUTLASS";
   static final String ATTENTION_SHAPE_REJECTED = "INT8 does not support this attention shape";
   static final String FFN_SHAPE_REJECTED = "INT8 does not support this FFN shape";
-  static final String BLOCKS_LINE = "using INT8 for transformer blocks";
+  static final String BLOCKS_LINE = ": using INT8 for transformer blocks";
   static final String NOT_USED = "not using INT8, since ";
   static final String BUILD_WITHOUT_INT8 = "ignoring cudaUseInt8 = true";
   static final String CALIBRATION_FAILED = "INT8 calibration failed: ";
@@ -350,9 +352,6 @@ public final class CudaInt8Support {
     boolean success =
         finished && exitCode == 0 && throughput && !parserFailure && failureLine.isEmpty();
     if (success) {
-      if (text.contains(CALIBRATION_FAILED)) {
-        return outcome(ProbeVerdict.FAILED, expectGraphs, graphs, lineWith(text, CALIBRATION_FAILED));
-      }
       // Each NN server thread logs its own line, so one that does not use INT8 decides.
       String notUsed = lineWith(text, NOT_USED);
       if (notUsed.isEmpty()) notUsed = lineWith(text, BUILD_WITHOUT_INT8);
@@ -415,14 +414,16 @@ public final class CudaInt8Support {
     RUNTIME_CUDA_ERROR,
     RUNTIME_NONFINITE,
     RUNTIME_IMPLAUSIBLE_VALUE,
+    CALIBRATION_FAILED,
     PROBE_FAILED,
     BENCHMARK_FAILED
   }
 
   /**
    * Classifies one engine output line of a run that KG-next started with INT8. The first rule
-   * that matches decides: the INT8 startup rejection, a CUDA error, a non-finite network output,
-   * then any other NN server thread failure.
+   * that matches decides: the INT8 startup rejection, a CUDA error, a non-finite network output, an
+   * INT8 calibration that failed for another reason (the engine goes on in FP16), then any other NN
+   * server thread failure.
    */
   public static Optional<FailureReason> classifyFailureLine(String line) {
     if (line == null || line.isEmpty()) return Optional.empty();
@@ -431,6 +432,7 @@ public final class CudaInt8Support {
       return Optional.of(FailureReason.RUNTIME_CUDA_ERROR);
     }
     if (line.contains("Got nonfinite for")) return Optional.of(FailureReason.RUNTIME_NONFINITE);
+    if (line.contains(CALIBRATION_FAILED)) return Optional.of(FailureReason.CALIBRATION_FAILED);
     if (line.contains("ERROR: NN server thread failed")) {
       return Optional.of(FailureReason.RUNTIME_CUDA_ERROR);
     }
