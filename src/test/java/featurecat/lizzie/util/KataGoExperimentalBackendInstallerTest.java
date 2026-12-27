@@ -14,6 +14,7 @@ import java.nio.file.Path;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -29,8 +30,8 @@ class KataGoExperimentalBackendInstallerTest {
   }
 
   @Test
-  void archiveInstallPreservesBackendDirectoryTreeAndWritesAuditMetadata() throws Exception {
-    Path root = Files.createTempDirectory("katago-experimental-install");
+  void archiveInstallPreservesBackendDirectoryTreeAndWritesAuditMetadata(@TempDir Path root)
+      throws Exception {
     Path archive = root.resolve("backend.zip");
     createArchive(
         archive,
@@ -58,8 +59,8 @@ class KataGoExperimentalBackendInstallerTest {
   /** What an earlier install left aside goes away, but not the folder a link leads to. */
   @ParameterizedTest
   @ValueSource(strings = {"dangling link", "link", "folder"})
-  void archiveInstallReplacesWhatAnEarlierInstallLeft(String kind) throws Exception {
-    Path root = Files.createTempDirectory("katago-experimental-previous");
+  void archiveInstallReplacesWhatAnEarlierInstallLeft(String kind, @TempDir Path root)
+      throws Exception {
     Path archive = root.resolve("backend.zip");
     createArchive(archive, new FixtureEntry("bundle/katago.exe", "engine"));
     Path target = Files.createDirectories(root.resolve("runtime/windows-x64-directml"));
@@ -86,8 +87,8 @@ class KataGoExperimentalBackendInstallerTest {
   }
 
   @Test
-  void archiveInstallRejectsPathTraversalWithoutWritingOutsideTarget() throws Exception {
-    Path root = Files.createTempDirectory("katago-experimental-zip-slip");
+  void archiveInstallRejectsPathTraversalWithoutWritingOutsideTarget(@TempDir Path root)
+      throws Exception {
     Path archive = root.resolve("unsafe.zip");
     createArchive(
         archive,
@@ -108,8 +109,7 @@ class KataGoExperimentalBackendInstallerTest {
   }
 
   @Test
-  void commandOverridesMatchOfficialOnnxProviderRequirements() throws Exception {
-    Path root = Files.createTempDirectory("katago-experimental-overrides");
+  void commandOverridesMatchOfficialOnnxProviderRequirements(@TempDir Path root) throws Exception {
     Path directMl = engineWithMarker(root.resolve("directml"), "directml");
     Path openVinoGpu = engineWithMarker(root.resolve("openvino-gpu"), "openvino");
     Path openVinoNpu = engineWithMarker(root.resolve("openvino-npu"), "openvino-npu");
