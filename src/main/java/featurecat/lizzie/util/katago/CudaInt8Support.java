@@ -77,7 +77,9 @@ public final class CudaInt8Support {
   static final String BLOCKS_LINE = ": using INT8 for transformer blocks";
   static final String NOT_USED = "not using INT8, since ";
   static final String BUILD_WITHOUT_INT8 = "ignoring cudaUseInt8 = true";
-  static final String CALIBRATION_FAILED = "INT8 calibration failed: ";
+  // From the end of the log's time stamp on: the engine also logs text the user typed, such as the
+  // answer to "version".
+  static final String CALIBRATION_FAILED = ": WARNING: Cuda backend: INT8 calibration failed: ";
 
   private static final Pattern WINDOWS_DRIVER = Pattern.compile("^(\\d+)\\.(\\d+)$");
   private static final Pattern COMPUTE_CAPABILITY = Pattern.compile("^\\d+\\.\\d+$");
@@ -421,18 +423,18 @@ public final class CudaInt8Support {
 
   /**
    * Classifies one engine output line of a run that KG-next started with INT8. The first rule
-   * that matches decides: the INT8 startup rejection, a CUDA error, a non-finite network output, an
-   * INT8 calibration that failed for another reason (the engine goes on in FP16), then any other NN
+   * that matches decides: the INT8 startup rejection, an INT8 calibration that failed for any reason
+   * (the engine goes on in FP16), a CUDA error, a non-finite network output, then any other NN
    * server thread failure.
    */
   public static Optional<FailureReason> classifyFailureLine(String line) {
     if (line == null || line.isEmpty()) return Optional.empty();
     if (line.contains("cudaUseInt8=true but")) return Optional.of(FailureReason.STARTUP_REJECTED);
+    if (line.contains(CALIBRATION_FAILED)) return Optional.of(FailureReason.CALIBRATION_FAILED);
     if (line.contains("CUDA Error, for") || line.contains("illegal memory access")) {
       return Optional.of(FailureReason.RUNTIME_CUDA_ERROR);
     }
     if (line.contains("Got nonfinite for")) return Optional.of(FailureReason.RUNTIME_NONFINITE);
-    if (line.contains(CALIBRATION_FAILED)) return Optional.of(FailureReason.CALIBRATION_FAILED);
     if (line.contains("ERROR: NN server thread failed")) {
       return Optional.of(FailureReason.RUNTIME_CUDA_ERROR);
     }
@@ -514,7 +516,8 @@ public final class CudaInt8Support {
    * The key of a probe result: the engine, the model, every configuration file KataGo reads (the
    * {@code -config} files in order and the files they include), the driver and GPUs, and the
    * {@code -override-config} values the probe ran with, as the launch passes them. A change to any
-   * of them runs the probe again.
+   * of them runs the probe again. So does a new version at its start, which goes up when {@link
+   * #classifyProbe} reads the same output differently; {@link #disableSignature} has its own.
    */
   public static String probeSignature(
       Path engine,
@@ -523,7 +526,7 @@ public final class CudaInt8Support {
       String normalizedDriver,
       Hardware hardware,
       List<String> overrides) {
-    StringBuilder signature = new StringBuilder("v2");
+    StringBuilder signature = new StringBuilder("v3");
     appendFile(signature, "engine", engine);
     appendFile(signature, "model", model);
     appendFile(signature, "config", configFiles.isEmpty() ? null : configFiles.get(0));

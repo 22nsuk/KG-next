@@ -58,6 +58,8 @@ class LeelazCudaInt8RecoveryTest {
   private String previousOsName;
   private String previousDriver;
   private String previousCapabilities;
+  private static final String CALIBRATION_FAILED =
+      "2026-12-27 12:00:00+0900: WARNING: Cuda backend: INT8 calibration failed: ";
   private Path enginePath;
   private Path modelPath;
 
@@ -428,6 +430,63 @@ class LeelazCudaInt8RecoveryTest {
     assertEquals(1, process.destroyCount, "the engine is stopped once; its exit restarts it");
   }
 
+  /** The first launch is the control: no warning came before the value. */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "",
+        CALIBRATION_FAILED + "bad allocation",
+        CALIBRATION_FAILED + "CUDA Error, for cudaMemcpy file x.cpp, error out of memory"
+      })
+  void implausibleValueRestartsTheEngineOnceWhateverTheCalibrationSaid(String warning)
+      throws Exception {
+    RecordingInt8Leelaz engine = new RecordingInt8Leelaz();
+    setField(engine, "isKatago", true);
+    Lizzie.board = restoreBoard();
+    Lizzie.leelaz = engine;
+    Lizzie.leelaz2 = null;
+    ExitedProcess process = new ExitedProcess(0, "");
+    Object binding = bindInt8Launch(engine, process);
+    engine.started = true;
+    engine.isLoaded = true;
+
+    observe(engine, binding, warning);
+    assertEquals(0, process.destroyCount, "the engine goes on in FP16");
+    for (int i = 0; i < 2; i++) {
+      assertThrows(
+          InvocationTargetException.class,
+          () -> invoke(engine, "parseAnalysisInfoPayload", CORRUPT));
+    }
+
+    assertEquals(1, process.destroyCount, "the engine is stopped once; its exit restarts it");
+    assertEquals(1, CudaInt8Support.disableMarkers().size());
+    assertTrue(invokeRecovery(engine, binding));
+    assertFalse(invokeRecovery(engine, binding), "only one automatic restart per launch");
+    assertTrue(
+        engine.recoverySettled.await(5, TimeUnit.SECONDS),
+        "the restart must settle before the fixture restores global state");
+    assertEquals(1, engine.restartCount);
+    Lizzie.engineStartupStatus.ready();
+  }
+
+  @Test
+  void exitAfterAFailedCalibrationIsNotAnInt8Failure() throws Exception {
+    RecordingInt8Leelaz engine = new RecordingInt8Leelaz();
+    Object binding = bindInt8Launch(engine, new ExitedProcess(1, ""));
+
+    observe(engine, binding, CALIBRATION_FAILED + "bad allocation");
+
+    assertEquals(
+        CudaInt8Support.FailureReason.CALIBRATION_FAILED,
+        CudaInt8Support.disableMarkers().get(0).reason());
+    assertFalse(invokeRecovery(engine, binding), "the engine had gone on without INT8");
+    // Control: a failure the engine cannot go on from is one.
+    observe(engine, binding, "ERROR: NN server thread failed: Got nonfinite for policy");
+    assertEquals(
+        CudaInt8Support.FailureReason.RUNTIME_NONFINITE,
+        ((AtomicReference<?>) getField(engine, "cudaInt8Failure")).get());
+  }
+
   @Test
   void valueCheckOnlyWatchesInt8Launches() throws Exception {
     RecordingInt8Leelaz engine = new RecordingInt8Leelaz();
@@ -498,9 +557,7 @@ class LeelazCudaInt8RecoveryTest {
   }
 
   private static void awaitPublishedFailure(Leelaz engine) throws Exception {
-    Field field = Leelaz.class.getDeclaredField("cudaInt8Failure");
-    field.setAccessible(true);
-    AtomicReference<?> failure = (AtomicReference<?>) field.get(engine);
+    AtomicReference<?> failure = (AtomicReference<?>) getField(engine, "cudaInt8Failure");
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
     while (failure.get() == null) {
       assertTrue(System.nanoTime() < deadline, "the stderr reader did not publish the failure");
@@ -547,6 +604,12 @@ class LeelazCudaInt8RecoveryTest {
     method.setAccessible(true);
     method.invoke(
         engine, process.getInputStream(), process.getOutputStream(), process.getErrorStream());
+  }
+
+  private static Object getField(Leelaz engine, String name) throws Exception {
+    Field field = Leelaz.class.getDeclaredField(name);
+    field.setAccessible(true);
+    return field.get(engine);
   }
 
   private static void setField(Leelaz engine, String name, Object value) throws Exception {
