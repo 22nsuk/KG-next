@@ -37,7 +37,8 @@ public final class ExactSnapshotRestoreProtocolFixture {
 
   /**
    * All boards share the worker that sends them, so a test that leaves it waiting for an engine that
-   * does not reply holds up the ones that run next. Fails that test instead.
+   * does not reply holds up the ones that run next. Fails here instead, also when an earlier test
+   * left the worker waiting.
    */
   public static void awaitRestoreWorker() throws Exception {
     Field field = Board.class.getDeclaredField("HISTORY_RESTORE_EXECUTOR");
@@ -46,7 +47,8 @@ public final class ExactSnapshotRestoreProtocolFixture {
       // Less than the time that a restore waits for an engine that does not reply.
       ((ExecutorService) field.get(null)).submit(() -> {}).get(5, TimeUnit.SECONDS);
     } catch (TimeoutException stillWaiting) {
-      throw new AssertionError("a restore of this test still waits for its engine", stillWaiting);
+      throw new AssertionError(
+          "a restore by this test or an earlier one still waits for its engine", stillWaiting);
     }
   }
 
