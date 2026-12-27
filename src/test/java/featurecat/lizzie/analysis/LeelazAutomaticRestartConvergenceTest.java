@@ -1793,14 +1793,16 @@ class LeelazAutomaticRestartConvergenceTest {
       CountDownLatch completed = new CountDownLatch(1);
       AtomicBoolean admissionOpenInCompletion = new AtomicBoolean(false);
       attempt.restartClosedEngine(() -> {
-            admissionOpenInCompletion.set(
-                engineModeAdmissionOpen(engine) && engineModeAdmissionOpen(mirror));
+            // Only looks: a reservation of the mirror would refuse the restore that begins now.
+            admissionOpenInCompletion.set(engine.isLifecycleFree() && mirror.isLifecycleFree());
             completed.countDown();
           });
 
       assertTrue(completed.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       assertFalse(engine.isLoaded());
       assertMirrorConfirmsTheBoardAlone(mirror, 2);
+      assertTrue(engineModeAdmissionOpen(engine));
+      assertTrue(engineModeAdmissionOpen(mirror));
       assertTrue(
           admissionOpenInCompletion.get(),
           "a synchronous fence start failure must release the claim before completion");
