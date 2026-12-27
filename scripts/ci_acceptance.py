@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Select CI execution on the PR diff and reject missing execution evidence."""
+"""Select CI execution on the PR diff or the merge, and reject missing execution evidence."""
 
 from __future__ import annotations
 
 import argparse
+from fnmatch import fnmatchcase
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -19,6 +20,16 @@ EXECUTION_JOBS = (
     "desktop-smoke", "engine-process",
     "fox-search", "b11-speed-notice", "native-windows", "sgf-cpu-acceptance",
 )
+# Pull requests read the caches of main, so a change to a file in a cache key, to its line endings, or to
+# a workflow that names one runs every job on main. So does a change to this file, which writes the record.
+# In lower case, as hashFiles ignores the case on Windows.
+MAIN_RUN_PATHS = (
+    "pom.xml", "mvnw", "mvnw.cmd", ".mvn/*", ".github/*", "*.gitattributes",
+    "scripts/build_katago*.py", "scripts/katago_windows_dependencies.json", "scripts/katago_source_targets.py",
+    "scripts/ci_acceptance.py",
+)
+# ci-required names an artifact after the tree that every execution job passed on.
+PASSED_TREE = "ci-passed-tree-"
 
 
 def documentation_only(paths: Sequence[str]) -> bool:
@@ -73,9 +84,62 @@ def require_main_recovery(event: Mapping[str, Any], repository: Path) -> None:
         raise ValueError("Manual CI checkout differs from expected_sha")
 
 
+def passed_on_tree(tree: str) -> bool:
+    """Ask GitHub for a successful CI run in which every job passed on this tree.
+
+    The record names the tree that was checked out, but the code of a pull request writes it. So GitHub
+    is asked too which tree the run was for and how each of its jobs ended.
+    """
+    def get(path: str) -> Any:
+        return json.loads(subprocess.run(
+            ["gh", "api", f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/{path}"], check=True,
+            capture_output=True, text=True, encoding="utf-8", timeout=60).stdout)
+
+    name = PASSED_TREE + tree
+    runs = {artifact["workflow_run"]["id"] for artifact in get(f"artifacts?name={name}&per_page=100")["artifacts"]
+            if artifact["name"] == name}
+    for number in sorted(runs):
+        run = get(f"runs/{number}")
+        if (run["conclusion"] != "success" or run["path"] != ".github/workflows/ci.yml"
+                or run["head_commit"]["tree_id"] != tree):
+            continue
+        jobs = get(f"runs/{number}/jobs?per_page=100")
+        if (0 < jobs["total_count"] == len(jobs["jobs"])
+                and all(job["conclusion"] == "success" for job in jobs["jobs"])):
+            return True
+    return False
+
+
+def untested_push(event: Mapping[str, Any], repository: Path) -> str:
+    """Say why a push to main needs every job, or nothing when all of them passed on its tree before."""
+    def git(*args: str) -> str:
+        return subprocess.run(["git", *args], cwd=repository, check=True, capture_output=True,
+                              text=True, encoding="utf-8", errors="surrogateescape", timeout=60).stdout
+
+    try:
+        head = git("rev-parse", "--verify", "HEAD").strip()
+        if (os.environ.get("GITHUB_REF") != "refs/heads/main" or os.environ.get("GITHUB_SHA") != head
+                or event["after"] != head):
+            return "the checkout is not the commit pushed to main"
+        paths = git("diff", "--no-ext-diff", "--no-textconv", "--name-only", "--no-renames", "-z",
+                    event["before"], head, "--").split("\0")
+        if any(fnmatchcase(path.lower(), pattern) for path in paths for pattern in MAIN_RUN_PATHS):
+            return "the build or the workflows changed, and pull requests use the caches of main"
+        if not passed_on_tree(git("rev-parse", f"{head}^{{tree}}").strip()):
+            return "no CI run is known in which every job passed on this tree"
+    except (KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError) as failure:
+        return f"it is not known whether CI passed on this tree: {failure!r}"
+    return ""
+
+
 def acceptance_required(event_name: str, event: Mapping[str, Any], repository: Path) -> bool:
-    if event_name in {"push", "merge_group"}:
+    if event_name == "merge_group":
         return True
+    if event_name == "push":
+        reason = untested_push(event, repository)
+        print(f"Every job runs: {reason}" if reason else
+              "Not repeated: every job passed on this tree before. A release needs a manual full run.")
+        return bool(reason)
     if event_name == "workflow_dispatch":
         require_main_recovery(event, repository)
         return True
@@ -84,7 +148,8 @@ def acceptance_required(event_name: str, event: Mapping[str, Any], repository: P
     return not documentation_only(changed_paths(event, repository))
 
 
-def require_acceptance(needs: Mapping[str, Any]) -> None:
+def require_acceptance(needs: Mapping[str, Any]) -> bool:
+    """Fail unless the selected jobs passed, and tell whether every execution job was selected."""
     expected = {"repository-checks", *EXECUTION_JOBS}
     if set(needs) != expected:
         raise ValueError(
@@ -107,6 +172,18 @@ def require_acceptance(needs: Mapping[str, Any]) -> None:
             failures.append(f"{job}={result!r}")
     if failures:
         raise ValueError("Selected CI execution did not pass: " + ", ".join(failures))
+    return required == "true"
+
+
+def name_passed_tree() -> None:
+    """Name the record for the workflow. It only saves a repeat, so CI does not fail without it."""
+    try:
+        tree = subprocess.run(["git", "rev-parse", "HEAD^{tree}"], check=True, capture_output=True,
+                              text=True, timeout=60).stdout.strip()
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8", newline="\n") as output:
+            output.write(f"passed_tree={tree}\n")
+    except (KeyError, OSError, subprocess.SubprocessError) as failure:
+        print(f"This tree is not recorded, so main repeats its jobs: {failure!r}", file=sys.stderr)
 
 
 def main() -> int:
@@ -125,7 +202,8 @@ def main() -> int:
             needs = json.loads(os.environ["NEEDS_JSON"])
             if not isinstance(needs, dict):
                 raise ValueError("CI dependency results must be an object")
-            require_acceptance(needs)
+            if require_acceptance(needs):
+                name_passed_tree()
             print("CI execution matches the successful repository checks and selection")
     except (KeyError, OSError, ValueError, subprocess.SubprocessError) as failure:
         print(f"CI acceptance gate failed: {failure}", file=sys.stderr)
