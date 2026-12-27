@@ -8921,7 +8921,8 @@ class EngineManagerLifecycleReservationTest {
       boolean primary = restarted.equals("A");
       restartBesideAnother(game, board, primary, () -> failTheBoard(game, engine, how), how);
       awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.FAILED);
-      assertFalse(engine.isLoaded(), game::toString);
+      // The phase can be there a little before that.
+      awaitCondition(() -> !engine.isLoaded(), () -> "still in use, " + game, 15);
       awaitCondition(() -> !game.pair.manager.failuresTold.isEmpty(), game::toString);
       assertEquals(restarted, game.pair.manager.failuresTold.get(0));
       Files.deleteIfExists(GameGtpFixture.hold(game.directory, restarted));
