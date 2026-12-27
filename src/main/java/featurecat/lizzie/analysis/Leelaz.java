@@ -358,6 +358,8 @@ public class Leelaz {
   private boolean exclusiveGtpLifecycleQueueGate;
   private Object exclusiveGtpLifecycleOwner;
   private int exclusiveGtpLifecycleDepth;
+  /** How much of that depth are actions of the user interface; see hasOwnerThatAsks. */
+  private int engineModeReservations;
   private final Object foregroundRestoreLifecycleOwner = new Object();
   /**
    * Shared across engine instances so a successful later occupancy claim drops a delayed exclusive
@@ -2984,7 +2986,8 @@ public class Leelaz {
   public boolean runAfterRestores(Runnable action) {
     synchronized (engineArbitrationLock()) {
       synchronized (commandQueue()) {
-        if (!isBeingRestoredLocked()) return false;
+        // One that a cleared board has replaced still sends the rest of its own.
+        if (!isBeingRestoredLocked() && restoreWaiters == null) return false;
         if (restoreWaiters == null) restoreWaiters = new ArrayList<>();
         restoreWaiters.add(action);
         return true;
@@ -3007,6 +3010,16 @@ public class Leelaz {
     AwaitedEngineMove.boardWasSent(this);
   }
 
+  /** Whether this engine is still to get the board that is shown. */
+  private boolean lacksTheBoard() {
+    synchronized (engineArbitrationLock()) {
+      synchronized (commandQueue()) {
+        return isBeingRestoredLocked()
+            || (this == Lizzie.leelaz && Lizzie.board != null && Lizzie.board.isOnItsWay());
+      }
+    }
+  }
+
   /** Only the last restore counts: it has taken the place of those that began before it. */
   private boolean isBeingRestoredLocked() {
     return readerStreamBinding != null
@@ -3017,6 +3030,7 @@ public class Leelaz {
   public boolean isReadyForHandicap() {
     return !owesHandicapStones()
         && !isGettingItsParametersBack()
+        && !lacksTheBoard()
         && AwaitedEngineMove.isAtTheBoard(this);
   }
 
@@ -3063,6 +3077,20 @@ public class Leelaz {
   private boolean isLifecycleFreeExceptFor(LifecycleCompletionClaim own) {
     synchronized (engineArbitrationLock()) {
       return isLifecycleFreeLocked(own);
+    }
+  }
+
+  /**
+   * Whether somebody holds this engine who asks for the missing move at the end, such as a change
+   * of the engines. An action of the user interface only keeps others out, and does not ask.
+   */
+  private boolean hasOwnerThatAsks() {
+    synchronized (engineArbitrationLock()) {
+      return !isLifecycleFreeLocked()
+          && (isWebTrialEngineBusy()
+              || exclusiveGtpSession != null
+              || hasLifecycleCompletionLocked()
+              || exclusiveGtpLifecycleDepth > engineModeReservations);
     }
   }
 
@@ -17489,7 +17517,16 @@ public class Leelaz {
       if (!beginExclusiveGtpLifecycleTransition(owner)) {
         return null;
       }
-      return new EngineModeReservation(this, owner);
+      engineModeReservations++;
+      EngineModeReservation reservation = new EngineModeReservation(this, owner);
+      reservation.isCounted = true;
+      return reservation;
+    }
+  }
+
+  private void endEngineModeReservation() {
+    synchronized (engineArbitrationLock()) {
+      engineModeReservations--;
     }
   }
 
@@ -19641,6 +19678,7 @@ public class Leelaz {
   public static class EngineModeReservation implements AutoCloseable {
     private Leelaz engine;
     private boolean webTrialEntry;
+    private boolean isCounted;
     private final Object owner;
 
     private EngineModeReservation(Leelaz engine, Object owner) {
@@ -19665,6 +19703,7 @@ public class Leelaz {
         try {
           reservedEngine.endExclusiveGtpLifecycleTransition(owner);
         } finally {
+          if (isCounted) reservedEngine.endEngineModeReservation();
           if (webTrialEntry) releaseWebTrialEntry();
         }
       }
@@ -22680,6 +22719,8 @@ public class Leelaz {
                 this, color, GtpCommandText.parse(command).isAnalyzeStyleGenmove());
     // The user asks for it by going on with the game.
     if (awaited != null && isGamePaused) return false;
+    // The end of that restore asks again.
+    if (awaited != null && lacksTheBoard()) return false;
     if (owesHandicapStones() || !AwaitedEngineMove.mayAsk(this)) return false;
     if (rejectGeneratedMoveForPendingSearchLimitRestore()) return false;
     if (webTrialOwnsGeneratedMoveEndpoint() || rejectNewExclusiveWorkDuringGtpLease()) return false;
@@ -24977,6 +25018,7 @@ public class Leelaz {
 
     private void finishConfirmation(Runnable onSuccess) {
       if (!finished.compareAndSet(false, true)) return;
+      boolean ownerAsks = authority.engine.hasOwnerThatAsks();
       authority.lineage.finishRestoreOwner();
       if (mirror != null) mirror.lineage.finishRestoreOwner();
       try {
@@ -24988,6 +25030,12 @@ public class Leelaz {
         } finally {
           authority.engine.restoreEnded();
           if (mirror != null) mirror.engine.restoreEnded();
+          // Whoever has taken the engine, or still brings it the board, asks at the end of that.
+          // One that has failed half-way does not, but one given up before has changed nothing.
+          if (!ownerAsks
+              && (authority.lineage.isFailed()
+                  ? !authority.hasSent
+                  : !authority.engine.lacksTheBoard())) askForAwaitedMove();
         }
       }
     }

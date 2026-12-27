@@ -3514,7 +3514,7 @@ public class LizzieFrame extends JFrame {
     if (!chosenForThisGame) return;
     int[] size = Lizzie.board.reopenOnlyBoardIfEmpty(engine.oriWidth, engine.oriHeight);
     // Not Board.reopen, which would also start an analysis before the game.
-    if (engine.width != size[0] || engine.height != size[1]) {
+    if (!Lizzie.board.isOnItsWay() && (engine.width != size[0] || engine.height != size[1])) {
       engine.boardSizeForEngine(size[0], size[1]);
     }
   }
@@ -6205,7 +6205,7 @@ public class LizzieFrame extends JFrame {
                   return KifuEngineSyncCoordinator.AttemptResult.RETRY;
                 }
                 Board.FrozenPrimaryPosition position = frozen.get();
-                if (position.execute() && position.matchesCurrentBoardAndPrimary()) {
+                if (position.execute(this::isCurrent) && position.matchesCurrentBoardAndPrimary()) {
                   synchronizedPosition = position;
                   return KifuEngineSyncCoordinator.AttemptResult.COMPLETE;
                 }
@@ -6299,6 +6299,7 @@ public class LizzieFrame extends JFrame {
       Leelaz mirror,
       RuntimeException failure) {
     if (!isCurrentKifuRulesRequest(root, rulesTarget, primary, primaryGeneration, mirror)) return;
+    Lizzie.board.leaveEngineAlignment();
     pendingKifuEngineSyncRoot = null;
     pendingManualAnalysisResumeRoot = null;
     pendingKifuRulesConsent = null;
@@ -6498,6 +6499,11 @@ public class LizzieFrame extends JFrame {
           if (pendingKifuEngineSyncRoot != root
               || !isCurrentKifuRulesPrimary(root, rulesTarget, primary, primaryGeneration)
               || !primary.isCurrentEngineIncarnationToken(primaryIncarnation)) {
+            // One that was started again by itself has got the board, and may be asked for a move.
+            if (pendingKifuEngineSyncRoot == root) {
+              Lizzie.board.leaveEngineAlignment();
+              Leelaz.askForAwaitedMove();
+            }
             return;
           }
           Leelaz mirror = primary.activeComparisonEngine();
@@ -6655,6 +6661,7 @@ public class LizzieFrame extends JFrame {
         || !exactEngineIncarnationsRemainCurrent(primary, primaryIncarnation, null, null)) return;
     if (choice != JOptionPane.YES_OPTION) {
       Lizzie.board.getHistory().revokeAnalysisOverride(rulesTarget);
+      Lizzie.board.leaveEngineAlignment();
       userAnalysisPaused = true;
       failBatchKifuLoad(root);
       return;
@@ -6885,7 +6892,7 @@ public class LizzieFrame extends JFrame {
                   return KifuEngineSyncCoordinator.AttemptResult.RETRY;
                 }
                 Board.FrozenPrimaryPosition position = frozen.get();
-                if (position.execute() && position.matchesCurrentBoardAndPrimary()) {
+                if (position.execute(this::isCurrent) && position.matchesCurrentBoardAndPrimary()) {
                   synchronizedPosition = position;
                   return KifuEngineSyncCoordinator.AttemptResult.COMPLETE;
                 }
@@ -19798,6 +19805,8 @@ public class LizzieFrame extends JFrame {
     } finally {
       if (reservation != null) {
         reservation.close();
+        // The engine may have got the board of a game in the meantime, as nothing was started.
+        if (!isContributing && Lizzie.board != null) Lizzie.board.askForTheAwaitedMove();
       }
     }
   }
