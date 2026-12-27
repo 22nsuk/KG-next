@@ -2635,6 +2635,15 @@ public class Board {
   }
 
   /**
+   * The pass that the user asks for. The engines of an engine game are not told of it, and the game
+   * would wait for ever for a move that no longer fits the board, so it is not taken then. Nor is it
+   * while such a game starts, which fails if the board changes.
+   */
+  public void passOfTheUser() {
+    if (!Lizzie.engineGame.current().startingOrPlaying()) pass();
+  }
+
+  /**
    * Places a stone onto the board representation. Thread safe
    *
    * @param x x coordinate
@@ -7948,6 +7957,11 @@ public class Board {
     } else {
       this.pass();
     }
+  }
+
+  /** In an engine game the engines alone decide whose turn it is, as in {@link #passOfTheUser}. */
+  public void changeNextTurnForTheUser() {
+    if (!Lizzie.engineGame.current().startingOrPlaying()) changeNextTurn();
   }
 
   public final int MINIMUM_LADDER_LENGTH_FOR_AUTO_CONTINUATION = 5;
