@@ -48,6 +48,9 @@ public final class GameGtpFixture {
   private boolean goesOn;
   private String breadth = "0.04";
   private String advantage = "0";
+  private String rules =
+      "{\"ko\":\"POSITIONAL\",\"scoring\":\"AREA\",\"tax\":\"NONE\",\"suicide\":true"
+          + ",\"hasButton\":false,\"whiteHandicapBonus\":\"0\",\"friendlyPassOk\":false}";
 
   private GameGtpFixture(Path directory, String name, String program) {
     this.directory = directory;
@@ -228,6 +231,7 @@ public final class GameGtpFixture {
           for (String point : handicapStones().split(" ")) play(point, "B");
         }
         case "loadsgf" -> load(Files.readString(Path.of(command.substring(8).trim())));
+        case "kata-set-rules" -> rules = command.substring("kata-set-rules ".length());
         default -> {}
       }
       writePosition();
@@ -245,6 +249,7 @@ public final class GameGtpFixture {
               String value = words[1].equals("analysisWideRootNoise") ? breadth : advantage;
               yield " {\"value\":" + value + ",\"configuredValue\":\"" + value + "\"}";
             }
+            case "kata-get-rules" -> " " + rules;
             case "fixed_handicap", "place_free_handicap" -> " " + handicapStones();
             case "list_commands" ->
                 " "

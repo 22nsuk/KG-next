@@ -6366,6 +6366,74 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /**
+   * A running engine that is chosen names itself again. The commands that follow its name ask for
+   * its rules, or set the preferred ones, so they have to come before the rules of the board.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "asks for the rules, while the board sets them",
+    "asks for the rules, after the board set them",
+    "sets the preferred rules, while the board sets them",
+    "sets the preferred rules, after the board set them"
+  })
+  void aRunningEngineTakesTheRulesOfTheBoardWhenItIsChosen(
+      String afterItsName, String late, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    List<String> listed = new ArrayList<>(GameGtpFixture.BASIC_COMMANDS);
+    listed.addAll(
+        List.of("kata-get-param", "kata-get-rules", "kata-set-param", "kata-set-rules", "stop"));
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      Files.write(GameGtpFixture.commands(game.directory, "C"), listed);
+      Lizzie.frame.isPlayingAgainstLeelaz = false;
+      game.pair.choose("C", true);
+      game.pair.choose("A", true);
+      Lizzie.config.autoLoadKataRules = afterItsName.startsWith("sets");
+      Lizzie.config.kataRules = KataGoRules.parse("japanese").orElseThrow().toGtpArgument();
+      Lizzie.board.getHistory().publishExternalRules("Chinese");
+      int before = game.told("C", "kata-set-rules").size();
+      Path hold = GameGtpFixture.hold(game.directory, "C");
+      boolean during = late.startsWith("while");
+      if (during) Files.writeString(hold, "kata-set-rules");
+      CountDownLatch sent = new CountDownLatch(1);
+      game.created.get("C").aroundCommandsAfterName =
+          commands -> {
+            // The switch must wait for these commands, so this wait ends without the board's.
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(500);
+            while (System.nanoTime() < deadline
+                && (during
+                    ? game.told("C", "kata-set-rules").size() == before
+                    : phase(game, true) != EngineManager.EngineSwitchUiPhase.ACTIVE)) {
+              java.util.concurrent.locks.LockSupport.parkNanos(5_000_000L);
+            }
+            try {
+              commands.run();
+            } finally {
+              sent.countDown();
+            }
+          };
+
+      game.pair.request("C", true);
+      assertTrue(sent.await(20, TimeUnit.SECONDS));
+      if (during) Files.delete(hold);
+
+      awaitCondition(
+          () -> phase(game, true) != EngineManager.EngineSwitchUiPhase.SWITCHING,
+          game::toString,
+          15);
+      assertEquals(0, ((PairGameFrame) Lizzie.frame).rulesQuestions, "asked about its own query");
+      game.pair.awaitChosen("C", true);
+      game.toldBeforeNow("C", "name");
+      List<String> rules = game.told("C", "kata-set-rules");
+      assertTrue(
+          KataGoRules.parse(rules.get(rules.size() - 1).substring("kata-set-rules ".length()))
+              .orElseThrow()
+              .semanticallyEquals(KataGoRules.parse("chinese").orElseThrow()),
+          rules::toString);
+      assertTrue(SessionRulesSynchronizer.permitsOrdinaryAnalysis(Lizzie.leelaz));
+    }
+  }
+
   /** "Analyze with the current rules". */
   private static void acceptRules(BoardHistoryList.SessionRulesTarget rules, Leelaz secondary) {
     Lizzie.board
@@ -20849,6 +20917,16 @@ class EngineManagerLifecycleReservationTest {
 
     private OrderedStartLeelaz(String command) throws IOException {
       super(command);
+    }
+
+    /** Once, on the thread that sends the commands that follow the next name. */
+    private volatile Consumer<Runnable> aroundCommandsAfterName;
+
+    @Override
+    void dispatchStartupPostActionWorker(Runnable worker) {
+      Consumer<Runnable> once = aroundCommandsAfterName;
+      aroundCommandsAfterName = null;
+      super.dispatchStartupPostActionWorker(once == null ? worker : () -> once.accept(worker));
     }
 
     /** Once, when the event thread has seen this process alive, before it goes on. */

@@ -3183,12 +3183,15 @@ public class Leelaz {
 
   /**
    * Whether the board may follow: the engine has named itself, and its start has queued the last of
-   * its own commands. One that came later would clear the board, or never be sent.
+   * its own commands. One that came later would clear the board, or never be sent. A running engine
+   * that names itself again gets the commands that follow its name again. These ask for its rules or
+   * set the preferred ones, which would replace the rules of the board.
    */
   boolean isReadyForBoard(Object incarnation) {
     return isLoaded()
         && !isCheckingName
-        && !(incarnation instanceof ReaderStreamBinding binding && binding.startupCommandsPending);
+        && !(incarnation instanceof ReaderStreamBinding binding
+            && (binding.startupCommandsPending || binding.hasCommandsAfterNamePending()));
   }
 
   void restoreClosedEngineBoardState(boolean resumePonder) {
@@ -5985,6 +5988,7 @@ public class Leelaz {
     boolean finishTerminalCleanup = false;
     synchronized (engineArbitrationLock()) {
       binding.linesInProgress--;
+      if (binding.linesInProgress == 0) binding.nameReplyInProgress = false;
       if (binding.linesInProgress == 0
           && binding.startupPostActionsInProgress == 0
           && binding.terminated
@@ -6205,7 +6209,16 @@ public class Leelaz {
         new AtomicReference<>();
     private volatile AnalysisStateLineage analysisStateLineage = new AnalysisStateLineage();
     private int linesInProgress;
-    private int startupPostActionsInProgress;
+    private volatile int startupPostActionsInProgress;
+
+    /** From the reply to {@code name} until the action that follows it is in progress. */
+    private volatile boolean nameReplyInProgress;
+
+    /** To be asked after {@code isCheckingName}. The order leaves no gap between the two. */
+    private boolean hasCommandsAfterNamePending() {
+      return nameReplyInProgress || startupPostActionsInProgress > 0;
+    }
+
     private final List<StartupCommandDelivery> startupCommandDeliveries = new ArrayList<>();
     private int runtimeUiPresentationsInProgress;
     private AnalysisStateLineage queuedAnalysisStateLineage;
@@ -7546,6 +7559,7 @@ public class Leelaz {
         isSayuri = true;
         canAddPlayer = true;
       }
+      binding.nameReplyInProgress = true;
       isCheckingName = false;
       try {
         EngineObservation.markStartupStage(
