@@ -4,14 +4,18 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.abort;
 
 import featurecat.lizzie.util.KataGoExperimentalBackendInstaller.Backend;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class KataGoExperimentalBackendInstallerTest {
   @Test
@@ -49,6 +53,36 @@ class KataGoExperimentalBackendInstallerTest {
         Files.readString(target.resolve("lizzieyzy-next-katago-engine-manifest.txt"));
     assertTrue(manifest.contains("KataGo release: " + KataGoAssetCatalog.get().katagoReleaseTag()));
     assertTrue(manifest.contains("Asset SHA-256: " + Backend.ROCM_GFX103X.asset().sha256()));
+  }
+
+  /** What an earlier install left aside goes away, but not the folder a link leads to. */
+  @ParameterizedTest
+  @ValueSource(strings = {"dangling link", "link", "folder"})
+  void archiveInstallReplacesWhatAnEarlierInstallLeft(String kind) throws Exception {
+    Path root = Files.createTempDirectory("katago-experimental-previous");
+    Path archive = root.resolve("backend.zip");
+    createArchive(archive, new FixtureEntry("bundle/katago.exe", "engine"));
+    Path target = Files.createDirectories(root.resolve("runtime/windows-x64-directml"));
+    Files.writeString(target.resolve("katago.exe"), "old engine");
+    Path elsewhere = Files.createDirectories(root.resolve("elsewhere"));
+    Files.writeString(elsewhere.resolve("mine.txt"), "mine");
+    Path previous = target.resolveSibling("windows-x64-directml.previous");
+    if (kind.equals("folder")) {
+      Files.createDirectories(previous.resolve("older"));
+    } else {
+      try {
+        Files.createSymbolicLink(
+            previous, kind.equals("link") ? elsewhere : root.resolve("gone"));
+      } catch (IOException | UnsupportedOperationException noSymbolicLinks) {
+        abort("Symbolic links are not available: " + noSymbolicLinks);
+      }
+    }
+
+    KataGoExperimentalBackendInstaller.installArchive(archive, Backend.DIRECTML, target);
+
+    assertEquals("engine", Files.readString(target.resolve("katago.exe")));
+    assertFalse(Files.exists(previous, LinkOption.NOFOLLOW_LINKS));
+    assertEquals("mine", Files.readString(elsewhere.resolve("mine.txt")));
   }
 
   @Test
