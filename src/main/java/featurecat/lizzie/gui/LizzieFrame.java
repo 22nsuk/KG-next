@@ -6200,7 +6200,7 @@ public class LizzieFrame extends JFrame {
                   return KifuEngineSyncCoordinator.AttemptResult.RETRY;
                 }
                 Board.FrozenPrimaryPosition position = frozen.get();
-                if (position.execute() && position.matchesCurrentBoardAndPrimary()) {
+                if (position.execute(this::isCurrent) && position.matchesCurrentBoardAndPrimary()) {
                   synchronizedPosition = position;
                   return KifuEngineSyncCoordinator.AttemptResult.COMPLETE;
                 }
@@ -6880,7 +6880,7 @@ public class LizzieFrame extends JFrame {
                   return KifuEngineSyncCoordinator.AttemptResult.RETRY;
                 }
                 Board.FrozenPrimaryPosition position = frozen.get();
-                if (position.execute() && position.matchesCurrentBoardAndPrimary()) {
+                if (position.execute(this::isCurrent) && position.matchesCurrentBoardAndPrimary()) {
                   synchronizedPosition = position;
                   return KifuEngineSyncCoordinator.AttemptResult.COMPLETE;
                 }

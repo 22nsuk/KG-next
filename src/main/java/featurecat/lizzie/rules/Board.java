@@ -35,6 +35,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -220,6 +221,7 @@ public class Board {
     if (Lizzie.leelaz != null && Lizzie.leelaz.runAfterRestores(again)) return null;
     // Stones that a game without captures left without liberties cannot be sent.
     if (history.getData().retainsUncapturedStones() || !shouldRestoreAfterNavigation(false)) {
+      leftAlignment = pendingAlignment;
       return null;
     }
     // The end of the game has stopped the analysis. It only goes on for a user who has moved on.
@@ -244,8 +246,33 @@ public class Board {
         && history.getStart() == root
         && history.getCurrentHistoryNode() == node
         && contextRevision == revision) {
-      pendingAlignment = null;
+      engineHasTheBoard();
     }
+  }
+
+  /** The move of a game that came while the engine lacked the board is asked for only now. */
+  private void engineHasTheBoard() {
+    pendingAlignment = null;
+    Leelaz.askForAwaitedMove();
+  }
+
+  /** Whether the engine in front is still to get this board, which it is not if that has failed. */
+  public boolean isOnItsWay() {
+    PendingAlignment pending = pendingAlignment;
+    return pending != null && pending.history() == history
+        && pending != leftAlignment && pending.rejectedAnchor() == null;
+  }
+
+  /**
+   * To be called when the board has changed, before the engine is told. What it is told while it
+   * still gets an earlier board ends up in the middle of that one, so it gets the board afterwards.
+   */
+  private synchronized boolean followsAnEarlierBoard(boolean isNewRecord) {
+    BoardHistoryList now = history;
+    if (Lizzie.board != this || Lizzie.leelaz == null
+        || !Lizzie.leelaz.runAfterRestores(() -> sendLackedBoard(now, isNewRecord))) return false;
+    engineLacksTheBoard(now, isNewRecord ? capturePonderForHistoryReplacement() : null);
+    return true;
   }
 
   /** Test seam: after history-overwrite mutation, before engine forwarding. */
@@ -2216,6 +2243,11 @@ public class Board {
 
     /** Captures admission after companion close, then executes a strict ACK-backed restore. */
     public boolean execute() {
+      return execute(() -> true);
+    }
+
+    /** {@code isWanted} is asked once the engine counts as being restored; see clear. */
+    public boolean execute(BooleanSupplier isWanted) {
       if (Lizzie.board != owner
           || Lizzie.capturePrimaryEngineGeneration(engine) != primaryGeneration
           || engine.activeComparisonEngine() != mirror) {
@@ -2228,7 +2260,8 @@ public class Board {
       Leelaz.PositionRestore confirmation = engine.capturePositionRestore(mirror);
       if (Lizzie.board != owner
           || Lizzie.capturePrimaryEngineGeneration(engine) != primaryGeneration
-          || engine.activeComparisonEngine() != mirror) {
+          || engine.activeComparisonEngine() != mirror
+          || !isWanted.getAsBoolean()) {
         prepared.discard();
         confirmation.cancel();
         return false;
@@ -2963,8 +2996,9 @@ public class Board {
 
   private boolean canForwardRecordedMove() {
     if (Lizzie.leelaz == null) return false;
+    boolean follows = Lizzie.frame.isPlayingAgainstLeelaz && followsAnEarlierBoard(false);
     if (isEngineAlignmentPending()) {
-      if (!engineGamePlaying() && !Lizzie.leelaz.isInputCommand
+      if (!follows && !engineGamePlaying() && !Lizzie.leelaz.isInputCommand
           && shouldRestoreAfterNavigation(false)) {
         runHistoryNavigationRestore(prepareHistoryNavigationRestore(false));
       }
@@ -3673,7 +3707,7 @@ public class Board {
     }
 
     private void discardPendingPonder() {
-      if (alignment == null || successfulDisposition == null) return;
+      if (alignment == null) return;
       synchronized (owner) {
         if (owner.pendingAlignment == alignment) {
           owner.leftAlignment =
@@ -3699,7 +3733,7 @@ public class Board {
             return false;
           }
           // Keep the resume intent available to a step arriving before the ponder handback.
-          if (successfulDisposition == null) owner.pendingAlignment = null;
+          if (successfulDisposition == null) owner.engineHasTheBoard();
         }
       }
       return true;
@@ -3721,7 +3755,7 @@ public class Board {
             discardPendingPonder();
             return;
           }
-          owner.pendingAlignment = null;
+          owner.engineHasTheBoard();
         }
         if (Lizzie.frame != null && Lizzie.frame.isUserAnalysisPaused()) return;
         if (primaryEngineGeneration >= 0) {
@@ -5815,6 +5849,7 @@ public class Board {
     EngineForwardingPlan forwarding;
     synchronized (this) {
       forwarding = clearBoardState(isEngineGame);
+      if (!isEngineGame) followsAnEarlierBoard(true);
     }
     // Engine forwarding runs outside the board monitor (no board -> engine lock nesting).
     forwarding.forward();

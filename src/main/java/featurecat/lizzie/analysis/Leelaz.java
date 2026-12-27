@@ -2955,7 +2955,8 @@ public class Leelaz {
   public boolean runAfterRestores(Runnable action) {
     synchronized (engineArbitrationLock()) {
       synchronized (commandQueue()) {
-        if (!isBeingRestoredLocked()) return false;
+        // One that a cleared board has replaced still sends the rest of its own.
+        if (!isBeingRestoredLocked() && restoreWaiters == null) return false;
         if (restoreWaiters == null) restoreWaiters = new ArrayList<>();
         restoreWaiters.add(action);
         return true;
@@ -2978,6 +2979,16 @@ public class Leelaz {
     AwaitedEngineMove.boardWasSent(this);
   }
 
+  /** Whether this engine is still to get the board that is shown. */
+  private boolean lacksTheBoard() {
+    synchronized (engineArbitrationLock()) {
+      synchronized (commandQueue()) {
+        return isBeingRestoredLocked()
+            || (this == Lizzie.leelaz && Lizzie.board != null && Lizzie.board.isOnItsWay());
+      }
+    }
+  }
+
   /** Only the last restore counts: it has taken the place of those that began before it. */
   private boolean isBeingRestoredLocked() {
     return readerStreamBinding != null
@@ -2988,6 +2999,7 @@ public class Leelaz {
   public boolean isReadyForHandicap() {
     return !owesHandicapStones()
         && !isGettingItsParametersBack()
+        && !lacksTheBoard()
         && AwaitedEngineMove.isAtTheBoard(this);
   }
 
@@ -22462,6 +22474,8 @@ public class Leelaz {
             ? null
             : AwaitedEngineMove.begin(
                 this, color, GtpCommandText.parse(command).isAnalyzeStyleGenmove());
+    // The end of that restore asks again.
+    if (awaited != null && lacksTheBoard()) return false;
     if (owesHandicapStones() || !AwaitedEngineMove.mayAsk(this)) return false;
     if (rejectGeneratedMoveForPendingSearchLimitRestore()) return false;
     if (webTrialOwnsGeneratedMoveEndpoint() || rejectNewExclusiveWorkDuringGtpLease()) return false;
@@ -24681,6 +24695,8 @@ public class Leelaz {
         } finally {
           authority.engine.restoreEnded();
           if (mirror != null) mirror.engine.restoreEnded();
+          // Not if it has failed half-way. One that was given up before has changed nothing.
+          if (!authority.lineage.isFailed() || !authority.hasSent) askForAwaitedMove();
         }
       }
     }
