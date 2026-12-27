@@ -7819,7 +7819,7 @@ public class Menu extends JMenuBar {
       doubleMenuNewGame.addActionListener(
           new ActionListener() {
             public void actionPerformed(ActionEvent e) {
-              if (EngineGameDesktop.batchActive()) {
+              if (EngineGameDesktop.ownsGameButtons()) {
                 EngineGameDesktop.stop();
                 return;
               }
@@ -8813,15 +8813,7 @@ public class Menu extends JMenuBar {
     doubleMenuNewGame.addActionListener(
         new ActionListener() {
           public void actionPerformed(ActionEvent e) {
-            if (EngineGameDesktop.batchActive()) {
-              EngineGameDesktop.stop();
-              return;
-            }
-            if (Lizzie.frame.isPlayingAgainstLeelaz || Lizzie.frame.isAnaPlayingAgainstLeelaz) {
-              Lizzie.frame.togglePonderMannul();
-              if (Lizzie.config.isChinese) doubleMenu(false);
-              return;
-            }
+            if (stopGame()) return;
             newGamePopup.show(
                 Lizzie.frame.topPanel,
                 doubleMenuNewGame.getX(),
@@ -8864,15 +8856,7 @@ public class Menu extends JMenuBar {
     doubleMenuStopGame.addActionListener(
         new ActionListener() {
           public void actionPerformed(ActionEvent e) {
-            if (EngineGameDesktop.batchActive()) {
-              EngineGameDesktop.stop();
-              return;
-            }
-            if (Lizzie.frame.isPlayingAgainstLeelaz || Lizzie.frame.isAnaPlayingAgainstLeelaz) {
-              Lizzie.frame.togglePonderMannul();
-              if (Lizzie.config.isChinese) doubleMenu(false);
-              return;
-            }
+            stopGame();
           }
         });
 
@@ -9275,9 +9259,23 @@ public class Menu extends JMenuBar {
     combined.setSelected(mode == MoveRankEvaluationMode.COMBINED);
   }
 
+  /** Returns whether there was a game to stop. */
+  private boolean stopGame() {
+    if (EngineGameDesktop.ownsGameButtons()) {
+      EngineGameDesktop.stop();
+      return true;
+    }
+    if (!Lizzie.frame.isPlayingAgainstLeelaz && !Lizzie.frame.isAnaPlayingAgainstLeelaz) {
+      return false;
+    }
+    Lizzie.frame.togglePonderMannul();
+    if (Lizzie.config.isChinese) doubleMenu(false);
+    return true;
+  }
+
   private void pauseGame() {
-    // TODO Auto-generated method stub
-    if (EngineGameDesktop.batchActive()) {
+    // The button says that it saves the engine game again, also during a game with the user.
+    if (EngineGamePresentation.current().saveFailed() || EngineGameDesktop.ownsGameButtons()) {
       EngineGameDesktop.togglePause();
       return;
     }
@@ -9299,6 +9297,7 @@ public class Menu extends JMenuBar {
       }
       if (Lizzie.frame.isPlayingAgainstLeelaz) {
         Lizzie.leelaz.isGamePaused = !Lizzie.leelaz.isGamePaused;
+        if (!Lizzie.leelaz.isGamePaused) Lizzie.board.askForTheAwaitedMove();
       }
       if (Lizzie.leelaz.isGamePaused)
         doubleMenuPauseGame.setText(resourceBundle.getString("Menu.continueGameBtn"));

@@ -2985,7 +2985,7 @@ public class Board {
   }
 
   /** A move of the game that came while the engine lacked the board has not been answered. */
-  private void askForTheAwaitedMove() {
+  public void askForTheAwaitedMove() {
     if (!isEngineAlignmentPending()) Leelaz.askForAwaitedMove();
   }
 

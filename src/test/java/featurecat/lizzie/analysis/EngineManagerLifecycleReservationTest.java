@@ -23,6 +23,7 @@ import featurecat.lizzie.gui.BoardRenderer;
 import featurecat.lizzie.gui.BottomToolbar;
 import featurecat.lizzie.gui.EngineData;
 import featurecat.lizzie.gui.GtpConsolePane;
+import featurecat.lizzie.gui.JFontButton;
 import featurecat.lizzie.gui.JFontLabel;
 import featurecat.lizzie.gui.JFontMenu;
 import featurecat.lizzie.gui.LizzieFrame;
@@ -2068,6 +2069,113 @@ class EngineManagerLifecycleReservationTest {
       theEnginesAnswer(game, player, 1);
       assertEquals("{K10=B, R4=W}", PairGame.shown());
       assertEquals(0, ((PairGameFrame) Lizzie.frame).restoreFailures);
+    }
+  }
+
+  /** The user has moved, and pauses the game before the engine can be asked. */
+  @ParameterizedTest
+  @CsvSource({
+    "the parameters are restored, goes on afterwards, 1",
+    "the parameters are restored, goes on before, 1",
+    "the board is sent, goes on afterwards, 1", "the board is sent, goes on before, 1",
+    "the board is sent, takes back and goes on, 0"
+  })
+  void theEngineIsNotAskedWhileTheGameIsPaused(
+      String when, String user, int asked, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      AtomicBoolean fails = new AtomicBoolean(true);
+      playsAGameThatIsNotSaved(game, fails);
+      Leelaz front = Lizzie.leelaz;
+      String name = front.oriEnginename;
+      game.startsAgain(0, true, false);
+      awaitCondition(() -> Lizzie.frame.allowPlaceStone, () -> "not begun, " + game, 15);
+      game.awaitEverywhere("{}");
+      Path hold = holdsTheParameters(game, fails);
+      if (when.equals("the board is sent")) {
+        Files.writeString(hold, "name");
+        awaitCondition(
+            () -> front.isLifecycleFree() && game.lastTold(front).equals("name"),
+            game::toString,
+            15);
+      }
+      game.userPlays(9, 9);
+      game.presses("pauseGame");
+      assertTrue(front.isGamePaused);
+      if (user.equals("goes on before")) game.presses("pauseGame");
+      Files.delete(hold);
+      game.awaitNoEngineGame();
+      awaitCondition(
+          () -> !Lizzie.board.isEngineAlignmentPending(), () -> "the mark stays, " + game, 15);
+      if (!user.equals("goes on before")) {
+        game.awaitEverywhere("{K10=B}");
+        Thread.sleep(300L);
+        assertEquals(0, game.timesAsked(name), "asked during the pause");
+        assertFalse(front.isThinking);
+        if (user.startsWith("takes back")) takeBack(1);
+        game.presses("pauseGame");
+      }
+      assertFalse(front.isGamePaused);
+
+      game.awaitAsked(name, asked);
+      if (asked == 1) theEnginesAnswer(game, "none", 1);
+      else {
+        game.awaitEverywhere("{}");
+        Thread.sleep(300L);
+        assertEquals(0, game.timesAsked(name));
+      }
+      assertEquals(0, ((PairGameFrame) Lizzie.frame).restoreFailures);
+    }
+  }
+
+  /**
+   * The engine game has ended and is not saved. Its button to save it stays, but the one that stops
+   * a game now means the game with the user.
+   */
+  @Test
+  void theGameWithTheUserIsStoppedWhileTheParametersAreRestored(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      AtomicBoolean fails = new AtomicBoolean(true);
+      playsAGameThatIsNotSaved(game, fails);
+      Leelaz front = Lizzie.leelaz;
+      game.startsAgain(0, true, false);
+      awaitCondition(() -> Lizzie.frame.allowPlaceStone, () -> "not begun, " + game, 15);
+      game.awaitEverywhere("{}");
+      Path hold = GameGtpFixture.hold(game.directory, front.oriEnginename);
+      Files.writeString(hold, "kata-set-params");
+      fails.set(false);
+      game.presses("pauseGame");
+      assertFalse(front.isGamePaused);
+      awaitCondition(
+          () -> game.lastTold(front).startsWith("kata-set-params"), game::toString, 15);
+      assertFalse(front.isLifecycleFree());
+      game.userPlays(9, 9);
+      game.presses("stopGame");
+      assertFalse(Lizzie.frame.isPlayingAgainstLeelaz);
+      Files.delete(hold);
+
+      game.awaitNoEngineGame();
+      awaitCondition(
+          () -> !Lizzie.board.isEngineAlignmentPending(), () -> "the mark stays, " + game, 15);
+      game.awaitEverywhere("{K10=B}");
+      Thread.sleep(300L);
+      assertEquals(0, game.timesAsked(front.oriEnginename));
+      assertFalse(front.isThinking);
+    }
+  }
+
+  @Test
+  void theButtonsMeanAnEngineGameThatIsPlayed(@org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      game.startsAnEngineGame(false);
+      game.enginesPlay(List.of("C17", "Q16"), 0, () -> null);
+      game.presses("pauseGame");
+      awaitCondition(() -> Lizzie.engineGame.current().paused(), game::toString, 15);
+      assertFalse(Lizzie.leelaz.isGamePaused);
+      game.presses("stopGame");
+      game.awaitNoEngineGame();
     }
   }
 
@@ -4858,6 +4966,28 @@ class EngineManagerLifecycleReservationTest {
       Leelaz engine = pair.manager.engineList.get(entry);
       return new featurecat.lizzie.enginegame.EngineParticipantIdentity(
           engine.oriEngineCommand, engine.oriEnginename);
+    }
+
+    /** What the button in the menu does. */
+    private void presses(String button) throws Exception {
+      for (String name : List.of("doubleMenuPauseGame", "resourceBundle")) {
+        Field field = featurecat.lizzie.gui.Menu.class.getDeclaredField(name);
+        field.setAccessible(true);
+        if (field.get(LizzieFrame.menu) != null) continue;
+        field.set(
+            LizzieFrame.menu,
+            name.equals("resourceBundle") ? Lizzie.resourceBundle : new JFontButton());
+      }
+      Method press = featurecat.lizzie.gui.Menu.class.getDeclaredMethod(button);
+      press.setAccessible(true);
+      SwingUtilities.invokeAndWait(
+          () -> {
+            try {
+              press.invoke(LizzieFrame.menu);
+            } catch (ReflectiveOperationException failure) {
+              throw new AssertionError(failure);
+            }
+          });
     }
 
     private void userPlays(int x, int y) throws Exception {
