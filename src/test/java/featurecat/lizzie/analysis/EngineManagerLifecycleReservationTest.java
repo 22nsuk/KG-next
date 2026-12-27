@@ -2910,6 +2910,65 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /**
+   * The secondary still thinks for the last game, and refuses to take that move back. It then gets
+   * the record alone, which says nothing about the primary.
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aSecondaryThatGetsTheRecordAloneDoesNotHaveThePrimaryAskedWithoutIt(
+      boolean acceptsRules, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      Lizzie.config.autoQuickAnalyzeOnLoad = false;
+      Lizzie.config.genmoveGameNoTime = true;
+      playUntilThePairThinks(game);
+      List<String> known = new ArrayList<>(GameGtpFixture.BASIC_COMMANDS);
+      known.remove("undo");
+      known.addAll(
+          List.of("kata-genmove_analyze", "kata-get-rules", "kata-set-rules", "loadsgf", "stop"));
+      Files.write(GameGtpFixture.commands(game.directory, "B"), known);
+      game.replies("A", "R4");
+      awaitCondition(() -> PairGame.shown().contains("R4=W"), game::toString, 15);
+      SwingUtilities.invokeAndWait(() -> Lizzie.frame.stopAiPlayingAndPolicy());
+
+      PairGameFrame frame = (PairGameFrame) Lizzie.frame;
+      frame.acceptsRules = acceptsRules;
+      theUser(game, "opens a record with unknown rules");
+      awaitCondition(() -> frame.rulesQuestions == 1, game::toString, 15);
+      SwingUtilities.invokeAndWait(() -> Lizzie.frame.continueAiPlaying(true, false, true, false));
+      game.userPlays(2, 2);
+      int asked = game.timesAsked("A");
+      game.replies("B", "S5");
+      String record = "{C17=B, K10=B, L11=W}";
+      if (acceptsRules) game.awaitAsked("A", asked + 1);
+      else awaitCondition(() -> game.known("B").equals(record), game::toString, 15);
+      assertEquals(acceptsRules ? record : "{}", game.known("A"));
+      assertEquals(record, PairGame.shown());
+      assertEquals(!acceptsRules, Lizzie.board.isEngineAlignmentPending());
+      if (acceptsRules) {
+        // The secondary is asked as well, and its restore may wait for that reply.
+        for (String engine : List.of("A", "B")) game.replies(engine, "R4");
+        awaitCondition(() -> PairGame.shown().contains("R4=W"), game::toString, 15);
+      }
+
+      // Both engines read nothing else once they are asked for one more move.
+      int expected = asked + (acceptsRules ? 1 : 0);
+      // This reply comes after the one that ends the restore, however late that is.
+      CountDownLatch restored = new CountDownLatch(1);
+      game.created.get("B").sendCommandWithResponseForTest("version", restored::countDown);
+      awaitCondition(
+          () -> restored.getCount() == 0 || game.timesAsked("A") > expected, game::toString, 15);
+      // The end of the restore has the primary asked on this thread.
+      SwingUtilities.invokeAndWait(() -> {});
+      game.created.get("A").sendCommand("known_command");
+      awaitCondition(
+          () -> !game.told("A", "known_command").isEmpty() || game.timesAsked("A") > expected,
+          game::toString,
+          15);
+      assertEquals(expected, game.timesAsked("A"), game::toString);
+    }
+  }
+
   /** The next game begins before the engines of the last one have their own parameters back. */
   @Test
   void theNextEngineGameKeepsItsBoardWhenTheParametersAreRestored(

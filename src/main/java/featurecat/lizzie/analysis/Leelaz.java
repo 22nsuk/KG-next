@@ -25065,9 +25065,22 @@ public class Leelaz {
           if (!ownerAsks
               && (authority.lineage.isFailed()
                   ? !authority.hasSent
-                  : !authority.engine.lacksTheBoard())) askForAwaitedMove();
+                  : !authority.engine.lacksTheBoard())
+              && !leavesTheFrontWithoutTheRecord()) askForAwaitedMove();
         }
       }
+    }
+
+    /**
+     * What another engine has confirmed says nothing about the one in front, which is asked. It may
+     * lack the record, as when the user has refused the rules. Takes no lock, as the end of a
+     * restore can come on any thread.
+     */
+    private boolean leavesTheFrontWithoutTheRecord() {
+      Board board = Lizzie.board;
+      return authority.engine != Lizzie.leelaz
+          && board != null
+          && board.isEngineAlignmentPendingForHistory(board.getHistory());
     }
 
     private void failLineages() {
