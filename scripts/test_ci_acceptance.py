@@ -280,7 +280,8 @@ class GitDiffTest(unittest.TestCase):
         for path in ("pom.xml", "mvnw", "mvnw.cmd", ".mvn/wrapper/maven-wrapper.properties",
                      ".github/workflows/ci.yml", ".github/actions/maven-setup/action.yml",
                      "scripts/build_katago_windows.py", "scripts/katago_windows_dependencies.json",
-                     "scripts/katago_source_targets.py"):
+                     "scripts/katago_source_targets.py", "scripts/build_KataGo_extra.py",
+                     ".gitattributes", "scripts/.gitattributes", "scripts/ci_acceptance.py"):
             with self.subTest(path=path):
                 self.git("reset", "-q", "--hard", self.base)
                 self.write(path, "changed\n")
@@ -300,21 +301,34 @@ class GitDiffTest(unittest.TestCase):
     def test_only_the_record_of_a_successful_ci_run_counts(self):
         tree = self.tree()
         record = {"name": ci.PASSED_TREE + tree, "workflow_run": {"id": 7}}
-        run = {"conclusion": "success", "path": ".github/workflows/ci.yml"}
-        for artifacts, answer, passed in (
-            ([record], run, True), ([], run, False), ([record | {"name": ci.PASSED_TREE + "0" * 40}], run, False),
-            ([record], run | {"conclusion": "failure"}, False), ([record], run | {"conclusion": None}, False),
-            ([record], run | {"path": ".github/workflows/other.yml"}, False),
+        run = {"conclusion": "success", "path": ".github/workflows/ci.yml", "head_commit": {"tree_id": tree}}
+        ran, skipped = {"conclusion": "success"}, {"conclusion": "skipped"}
+        for artifacts, answer, jobs, passed in (
+            ([record], run, [ran, ran], True), ([], run, [ran], False),
+            ([record | {"name": ci.PASSED_TREE + "0" * 40}], run, [ran], False),
+            ([record], run | {"conclusion": "failure"}, [ran], False),
+            ([record], run | {"conclusion": None}, [ran], False),
+            ([record], run | {"path": ".github/workflows/other.yml"}, [ran], False),
+            # A record that its pull request wrote wrongly.
+            ([record], run | {"head_commit": {"tree_id": "0" * 40}}, [ran], False),
+            ([record], run, [ran, skipped], False), ([record], run, [], False),
         ):
             def gh(command, **_):
                 path = command[2].removeprefix("repos/owner/project/actions/")
                 answers = {f"artifacts?name={ci.PASSED_TREE}{tree}&per_page=100": {"artifacts": artifacts},
-                           "runs/7": answer}
+                           "runs/7": answer,
+                           "runs/7/jobs?per_page=100": {"total_count": len(jobs), "jobs": jobs}}
                 return mock.Mock(stdout=json.dumps(answers[path]))
-            with self.subTest(artifacts=artifacts, run=answer), \
+            with self.subTest(artifacts=artifacts, run=answer, jobs=jobs), \
                     mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "owner/project"}), \
                     mock.patch.object(ci.subprocess, "run", side_effect=gh):
                 self.assertEqual(ci.passed_on_tree(tree), passed)
+        # Jobs beyond the first page are not known to have passed.
+        answers = iter(({"artifacts": [record]}, run, {"total_count": 101, "jobs": [ran] * 100}))
+        with mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "owner/project"}), \
+                mock.patch.object(ci.subprocess, "run",
+                                  side_effect=lambda *_, **__: mock.Mock(stdout=json.dumps(next(answers)))):
+            self.assertFalse(ci.passed_on_tree(tree))
 
     def test_documentation_commit_skips(self):
         self.write("docs/한국어 문서.md", "documentation\n")
@@ -401,6 +415,10 @@ class CliTest(unittest.TestCase):
                 with self.subTest(payload=payload):
                     self.assertEqual(check(json.dumps(payload)), (False, ""))
             self.assertEqual(check("not json"), (False, ""))
+            # The record only saves a repeat on main: without it the check still tells how the jobs ended.
+            for needs, code in ((results(), 0), (results("true", "failure"), 1)):
+                run = self.run_cli("check", NEEDS_JSON=json.dumps(needs), GITHUB_OUTPUT=directory)
+                self.assertEqual(run.returncode, code, run.stderr)
 
     def test_plan_writes_one_boolean_output(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -183,10 +183,11 @@ main CI가 실패한 11번은 같은 내용이 PR에서는 통과했다. main CI
 써서, 겹치면 PR이 2~5분 더 걸렸다. 그래서 이미 시험한 내용의 main push는 실행 job을 건너뛴다.
 
 - 근거: 모든 실행 job이 성공하면 `ci-required`가 시험한 트리(파일 내용 전체의 Git 해시)를 이름에 넣은 artifact
-  `ci-passed-tree-<트리>`를 14일 동안 남긴다. main push는 자기 트리의 기록이 있고 그 `ci.yml` 실행이 성공으로
-  끝났을 때만 건너뛴다. PR의 head SHA나 성공 표시는 근거로 쓰지 않는다. PR의 CI는 head가 아니라 base에 합친
+  `ci-passed-tree-<트리>`를 14일 동안 남긴다. main push는 자기 트리의 기록이 있을 때만 건너뛴다.
+  기록은 PR의 코드가 쓰므로, 그 `ci.yml` 실행이 이 트리를 대상으로 했고 모든 job이 성공했는지를 GitHub에도 확인한다. PR의 head SHA나 성공 표시는 근거로 쓰지 않는다. PR의 CI는 head가 아니라 base에 합친
   결과를 시험하고, 문서만 바꾼 PR은 실행 job 없이 성공하기 때문이다.
-- 예외: `MAIN_RUN_PATHS`(`pom.xml`, Maven wrapper, `.github/`, 네이티브 엔진 빌드 스크립트)가 바뀐 push는 기록이 있어도
+- 예외: `MAIN_RUN_PATHS`(`pom.xml`, Maven wrapper, `.github/`, `.gitattributes`, 네이티브 엔진 빌드 스크립트,
+  이 판정을 하는 `scripts/ci_acceptance.py`)가 바뀐 push는 기록이 있어도
   전체를 실행한다. PR이 저장한 캐시는 다른 PR이 읽지 못하므로, 캐시의 키가 바뀌는 병합은 main에서 저장해야 한다.
   실패한 job은 캐시를 저장하지 않고 다음 push도 대신하지 않으므로, 이 실행에서 실패한 job은 다시 돌린다.
 - 기록이 없거나 git·API 조회가 실패하면 전체를 실행한다. 이유는 `repository-checks`의 "Select required CI
