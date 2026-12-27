@@ -3346,6 +3346,17 @@ public class Leelaz {
     }
   }
 
+  /** This process has not confirmed its board, and takes none until it is started again. */
+  public boolean isOutOfUse() {
+    ReaderStreamBinding binding = readerStreamBinding;
+    return binding != null
+        && binding.wasLoaded
+        && !isLoaded
+        && !binding.terminated
+        && !binding.readerShutdownRequested
+        && isLifecycleFree();
+  }
+
   /** Meanwhile it drops what a new game sends, such as the clock and the request for a move. */
   public boolean isGettingItsParametersBack() {
     return parametersBeingRestored() != null;
@@ -5744,6 +5755,7 @@ public class Leelaz {
       throw new IllegalStateException("Engine became ready after its startup deadline");
     }
     isLoaded = true;
+    if (loadedBinding != null) loadedBinding.wasLoaded = true;
     isTuning = false;
     if (loadedBinding != null && loadedBinding.startupDiagnostic != null)
       loadedBinding.startupDiagnostic.ready();
@@ -6256,6 +6268,7 @@ public class Leelaz {
     private AnalysisStateLineage queuedAnalysisStateLineage;
     /** Whether the user knows that this process did not get the board, and is no longer in use. */
     private final AtomicBoolean lostItsBoard = new AtomicBoolean();
+    private volatile boolean wasLoaded;
     private Throwable terminalFailure;
     private volatile boolean stdoutEnded;
     private volatile String unsupportedEngineReason;
@@ -26826,6 +26839,7 @@ public class Leelaz {
   public void analyzeAvoid(
       String type, String coordList, int untilMove, boolean addPlayer, boolean blackToPlay) {
     if (shouldRejectCommandDuringLifecycleCompletion()) return;
+    analysisGoesOn();
     if (!isPondering && !resumingIdlePonder()) {
       isPondering = true;
       startPonderTime = System.currentTimeMillis();
@@ -26855,6 +26869,7 @@ public class Leelaz {
 
   public void analyzeAvoid(String parameters) {
     if (shouldRejectCommandDuringLifecycleCompletion()) return;
+    analysisGoesOn();
     if (!isPondering) {
       isPondering = true;
       startPonderTime = System.currentTimeMillis();
@@ -26884,6 +26899,7 @@ public class Leelaz {
   }
 
   public void ponder(boolean addPlayer, boolean blackToPlay) {
+    analysisGoesOn();
     if (currentScoringConflict(readerStreamBinding) != null) {
       notPondering();
       return;
@@ -27206,7 +27222,15 @@ public class Leelaz {
   }
 
   public void Pondering() {
+    analysisGoesOn();
     isPondering = true;
+  }
+
+  /** An earlier pause of the user is over in a game by analysis, however the analysis goes on. */
+  private void analysisGoesOn() {
+    if (this == Lizzie.leelaz && Lizzie.frame != null && Lizzie.frame.isGameByAnalysis()) {
+      Lizzie.frame.letAnalysisGoOn();
+    }
   }
 
   public void notPondering() {
@@ -28342,7 +28366,7 @@ public class Leelaz {
     resetHeatmapData();
     if (isheatmap) {
       sendHeatCommand();
-      isPondering = true;
+      Pondering();
     } else {
       Lizzie.board.clearBestHeatMove();
       if (isPondering) {

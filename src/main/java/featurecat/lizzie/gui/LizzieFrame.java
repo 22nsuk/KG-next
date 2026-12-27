@@ -376,7 +376,7 @@ public class LizzieFrame extends JFrame {
   private java.util.function.Consumer<Runnable> pendingKifuRulesConsent;
   private Runnable failedKifuPositionRetry;
 
-  /** Whether a move was made since the last game against the engine has gone on from the board. */
+  /** Whether a move was made since the last game against the engine has begun. */
   private boolean gameHasMoves;
   private AutomaticQuickAnalysisTask automaticQuickAnalysisTask;
   private BoardHistoryNode automaticQuickAnalysisRoot;
@@ -3025,7 +3025,7 @@ public class LizzieFrame extends JFrame {
         && !userAnalysisPaused;
   }
 
-  /** For a user who begins a game by analysis or resumes it. An earlier pause is over. */
+  /** To be called when the analysis of a game goes on. An earlier pause of the user is over. */
   public void letAnalysisGoOn() {
     userAnalysisPaused = false;
   }
@@ -3163,7 +3163,7 @@ public class LizzieFrame extends JFrame {
     private void await() {
       gameAfterSwitch = this;
       // No other mode may take the engine meanwhile.
-      isPlayingAgainstLeelaz = true;
+      beginGame(false);
       allowPlaceStone = false;
       check();
     }
@@ -3230,7 +3230,7 @@ public class LizzieFrame extends JFrame {
 
     void start() {
       pendingHumanGame = this;
-      isPlayingAgainstLeelaz = true;
+      beginGame(false);
       allowPlaceStone = false;
       if (newGame) waitForEngine();
       else prepare();
@@ -6364,8 +6364,9 @@ public class LizzieFrame extends JFrame {
 
   /**
    * To be called when a restore has failed, such as that of a step through the record. The game
-   * ends if it waits for the engine. If it is the turn of the user, the next move sends the board
-   * again, and an engine that has ended gets it when it is started again.
+   * ends if it waits for the engine, but not if the user only looks at a position that cannot be
+   * sent. If it is the turn of the user, the next move sends the board again, and an engine that
+   * has ended gets it when it is started again.
    */
   public void endGameThatHasLostItsBoard() {
     if (!isPlayingAgainstLeelaz && !isGameByAnalysis()) return;
@@ -6377,13 +6378,23 @@ public class LizzieFrame extends JFrame {
         && Leelaz.isGameWaitingForEngine()) endGameWithoutTheBoard();
   }
 
+  /** Every game against the engine begins here. The moves that were made before are not its own. */
+  void beginGame(boolean byAnalysis) {
+    gameHasMoves = false;
+    if (byAnalysis) isAnaPlayingAgainstLeelaz = true;
+    else isPlayingAgainstLeelaz = true;
+  }
+
   /** A move is put on the board, by whomever. */
   public void moveWasMade() {
     gameHasMoves = true;
   }
 
   protected void showPositionSyncFailure(RuntimeException failure) {
-    EngineFollowController.presentPositionRestoreFailure(failure);
+    if (EngineFollowController.presentPositionRestoreFailure(failure)) return;
+    if (Lizzie.resourceBundle != null && isDisplayable()) {
+      Utils.showMsg(Lizzie.resourceBundle.getString("Leelaz.engineFailed"));
+    }
   }
 
   /** Called only by the admitted local restart owner, before publishing its new primary. */
@@ -14262,8 +14273,6 @@ public class LizzieFrame extends JFrame {
         newgame.requestedSwitch(),
         () -> {
           if (newgame.goesOnFromTheBoard() && !bringsTheMissingBoard()) return;
-          gameHasMoves = false;
-          letAnalysisGoOn();
           newgame.startGame();
         });
   }
@@ -14275,7 +14284,8 @@ public class LizzieFrame extends JFrame {
    * one. The game begins at once, as with a record that has just been opened: the engine is asked
    * when it has confirmed the board, and the game ends if it does not take it.
    *
-   * @return whether the game may begin, which it may not if the user has refused the rules again
+   * @return whether the game may begin, which it may not if the user has refused the rules again,
+   *     or if the engine takes no board until it is started again
    */
   private boolean bringsTheMissingBoard() {
     Board board = Lizzie.board;
@@ -14285,6 +14295,10 @@ public class LizzieFrame extends JFrame {
         || !board.isEngineAlignmentPending()) return true;
     boolean asksAboutTheRules =
         pendingKifuRulesConsent != null && pendingKifuEngineSyncRoot == currentHistoryRoot();
+    if (Lizzie.leelaz != null && Lizzie.leelaz.isOutOfUse()) {
+      showPositionSyncFailure(null);
+      return false;
+    }
     if (!asksAboutTheRules && board.isOnItsWay()) return true;
     BoardHistoryList record = board.getHistory();
     // Whoever tells the engine the rules that the user has just chosen brings the board after them.
@@ -14330,7 +14344,6 @@ public class LizzieFrame extends JFrame {
         || (humanSlGame != null && !humanSlGame.isFinished())) {
       stopAiPlayingAndPolicy(gameHasMoves);
     }
-    gameHasMoves = false;
     // Before the start, which may ask the engine at once.
     Leelaz.isGamePaused = false;
     if (isGenmove) {
@@ -14343,7 +14356,15 @@ public class LizzieFrame extends JFrame {
                 () -> {
                   leaveRoomForGame();
                   boolean blackToPlay = Lizzie.board.getData().blackToPlay;
-                  if (blackToPlay != playerIsBlack) engine.genmove(blackToPlay ? "B" : "W");
+                  if (blackToPlay == playerIsBlack) return;
+                  String color = blackToPlay ? "B" : "W";
+                  if (!Lizzie.board.isEngineAlignmentPending() || Lizzie.board.isOnItsWay()) {
+                    engine.genmove(color);
+                    return;
+                  }
+                  // Nobody waited for the engine yet when it failed to get the board of the step.
+                  engine.awaitMoveWithoutAsking(color);
+                  endGameThatHasLostItsBoard();
                 })
             .start();
       }
@@ -14402,10 +14423,9 @@ public class LizzieFrame extends JFrame {
       }
       toolbar.chkAutoPlay.setSelected(true);
       leaveRoomForGame();
-      isAnaPlayingAgainstLeelaz = true;
+      beginGame(true);
       toolbar.isAutoPlay = true;
       Lizzie.leelaz.anaGameResignCount = 0;
-      letAnalysisGoOn();
       Lizzie.leelaz.startSearchOfAnalysisGame();
     }
     LizzieFrame.menu.toggleDoubleMenuGameStatus();

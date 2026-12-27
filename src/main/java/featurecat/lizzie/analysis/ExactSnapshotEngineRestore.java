@@ -86,6 +86,12 @@ public final class ExactSnapshotEngineRestore {
             || exactFailure.category() == FailureCategory.UNSUPPORTED_REMOTE_POSITION);
   }
 
+  /** The engine has answered with an error, which it may do only once. */
+  public static boolean isRefusalOfTheEngine(Throwable failure) {
+    return failure instanceof Failure exactFailure
+        && exactFailure.category() == FailureCategory.GTP_ERROR;
+  }
+
   static boolean canRetryPositionRestoreManually(Throwable failure) {
     return !isPermanentPositionRestoreFailure(failure)
         || (failure instanceof Failure exactFailure

@@ -89,7 +89,16 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
    * end of the next restore, and asks for none itself. A game by analysis is analyzed again.
    */
   static void primaryConfirmedTheBoard() {
-    confirmedTheBoard(Lizzie.leelaz);
+    Leelaz primary = Lizzie.leelaz;
+    confirmedTheBoard(primary);
+    // Not here, where the locks of the engines may be held.
+    if (primary != null && isTheRecordMissing()) {
+      Object process = primary.engineIncarnationSnapshot();
+      SwingUtilities.invokeLater(
+          () -> {
+            if (Lizzie.board != null) Lizzie.board.engineHasTheBoardAgain(process);
+          });
+    }
     askAgainIfUnanswered();
   }
 
@@ -296,14 +305,17 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
 
   /**
    * Whether the game waits for a move here. That the board was sent again, or that the user has
-   * looked at another move, only makes an earlier reply useless.
+   * looked at another move, only makes an earlier reply useless. A move is placed for the side
+   * whose turn it is, so nothing waits for one after the user has changed the turn.
    */
   private boolean isWanted() {
     if (this != current || board != Lizzie.board || !isGameRunning()) return false;
     // The user may have taken over this side in a new game from the same position.
-    if (Lizzie.frame.playerIsBlack == color.equalsIgnoreCase("b")) return false;
+    boolean isBlack = color.equalsIgnoreCase("b");
+    if (Lizzie.frame.playerIsBlack == isBlack) return false;
     synchronized (board) {
-      return node == board.getHistory().getCurrentHistoryNode();
+      return node == board.getHistory().getCurrentHistoryNode()
+          && isBlack == board.getHistory().isBlacksTurn();
     }
   }
 
