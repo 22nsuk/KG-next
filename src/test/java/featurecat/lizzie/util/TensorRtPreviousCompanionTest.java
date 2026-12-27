@@ -14,6 +14,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.HexFormat;
+import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -62,11 +63,10 @@ public class TensorRtPreviousCompanionTest {
     Path model = Files.writeString(fixture.root.resolve("human.bin.gz"), "model");
     String command = fixture.humanSlCommand(model);
 
-    // The update pins a newer companion. Without the previous pin both starts are blocked.
+    // The update pins a newer companion. Without the previous pin only AI Coach is blocked.
     KataGoRuntimeHelper.setHumanSlCompanionSha256ForTests(NEWER_PIN);
     KataGoRuntimeHelper.setPreviousHumanSlCompanionSha256ForTests("d".repeat(64));
-    assertNotNull(
-        KataGoRuntimeHelper.inspectTensorRtStartupFailure(fixture.tensorRtEngine, command));
+    assertNull(KataGoRuntimeHelper.inspectTensorRtStartupFailure(fixture.tensorRtEngine, command));
     assertNotNull(KataGoRuntimeHelper.inspectHumanSlTensorRtStartupFailure(command));
 
     KataGoRuntimeHelper.setPreviousHumanSlCompanionSha256ForTests(installed);
@@ -116,15 +116,17 @@ public class TensorRtPreviousCompanionTest {
     assertNotNull(KataGoRuntimeHelper.inspectHumanSlTensorRtStartupFailure(command));
     assertFalse(KataGoRuntimeHelper.inspectNvidiaRuntime(fixture.companion, "").verifiedStaticZlib);
 
-    // A manifest that records neither pin makes the TensorRT engine itself out of date.
+    // A manifest that records neither pin still describes a current TensorRT engine.
     Files.writeString(
         manifest,
         Files.readString(manifest)
             .replace(
                 "HumanSL companion SHA-256: " + NEWER_PIN,
                 "HumanSL companion SHA-256: " + "e".repeat(64)));
-    assertNotNull(
-        KataGoRuntimeHelper.inspectTensorRtStartupFailure(fixture.tensorRtEngine, command));
+    assertNull(KataGoRuntimeHelper.inspectTensorRtStartupFailure(fixture.tensorRtEngine, command));
+    assertEquals(
+        List.of(TensorRtInstallStatus.MISSING_COMPANION),
+        KataGoRuntimeHelper.inspectHumanSlTensorRtStartupFailure(command).missingItems);
 
     // A changed companion is neither pin, whatever the manifest records.
     fixture.writeManifest(true);

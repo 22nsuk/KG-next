@@ -12,6 +12,7 @@ import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.TestTempFolders;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.DownloadCancelledException;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.DownloadSession;
+import featurecat.lizzie.util.KataGoAutoSetupHelper.ProgressListener;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.SetupSnapshot;
 import featurecat.lizzie.util.KataGoRuntimeHelper.TensorRtActivationException;
 import featurecat.lizzie.util.KataGoRuntimeHelper.TensorRtInstallStatus;
@@ -71,8 +72,8 @@ public class TensorRtComponentRepairTest {
     KataGoRuntimeHelper.setHumanSlCompanionSha256ForTests(null);
     KataGoRuntimeHelper.setPreviousHumanSlCompanionSha256ForTests(null);
     KataGoRuntimeHelper.setKatagoExecutableSha256ForTests(null);
-    KataGoRuntimeHelper.setTensorRtDirectoryMoveForTests(null);
-    KataGoRuntimeHelper.setTensorRtDirectoryCopyForTests(null);
+    KataGoRuntimeHelper.setTensorRtFileMoveForTests(null);
+    KataGoRuntimeHelper.setTensorRtFileCopyForTests(null);
     System.clearProperty("lizzie.tensorrt.runtimeSearchPath");
   }
 
@@ -424,17 +425,17 @@ public class TensorRtComponentRepairTest {
   }
 
   @Test
-  void failedRuntimeStagingCopyKeepsTheOldEngineAndAllRuntimeFiles() throws Exception {
-    assertPackagedRuntimeSurvivesFailedUpgrade("copy");
+  void failedBackupMoveRestoresTheOldEngineAndEveryOtherFile() throws Exception {
+    assertPackagedRuntimeSurvivesFailedUpgrade("backup");
   }
 
   @Test
-  void failedEnginePromotionRestoresTheOldEngineAndAllRuntimeFiles() throws Exception {
+  void failedEnginePromotionRestoresTheOldEngineAndEveryOtherFile() throws Exception {
     assertPackagedRuntimeSurvivesFailedUpgrade("promotion");
   }
 
   @Test
-  void cancelledRuntimeStagingKeepsTheOldEngineAndAllRuntimeFiles() throws Exception {
+  void cancelledUpgradeKeepsTheOldEngineAndEveryOtherFile() throws Exception {
     assertPackagedRuntimeSurvivesFailedUpgrade("cancel");
   }
 
@@ -467,6 +468,10 @@ public class TensorRtComponentRepairTest {
           Path license = engineDir.resolve("licenses/nvidia-runtime/TensorRT.txt");
           Files.createDirectories(license.getParent());
           Files.writeString(license, "original-license");
+          Files.writeString(engineDir.resolve("gtp.cfg"), "my gtp");
+          Path model = engineDir.resolve("weights/mine.bin.gz");
+          Files.createDirectories(model.getParent());
+          Files.writeString(model, "my model");
 
           withRepairFixtures(
               fixtures,
@@ -477,49 +482,41 @@ public class TensorRtComponentRepairTest {
                       () -> {
                         seedDirectMlProfiles(snapshot);
                         String profilesBefore = profileFingerprint();
-                        AtomicInteger stagedEntries = new AtomicInteger();
+                        AtomicInteger moves = new AtomicInteger();
                         DownloadSession session = new DownloadSession();
-                        KataGoRuntimeHelper.setTensorRtDirectoryCopyForTests(
+                        KataGoRuntimeHelper.setTensorRtFileMoveForTests(
                             (source, target) -> {
-                              copyFixtureTree(source, target);
-                              if (stagedEntries.incrementAndGet() == 2) {
-                                if (failureMode.equals("copy")) {
-                                  throw new IOException("injected runtime staging failure");
-                                }
-                                if (failureMode.equals("cancel")) session.cancel();
-                              }
-                            });
-                        KataGoRuntimeHelper.setTensorRtDirectoryMoveForTests(
-                            (source, target) -> {
-                              if (source.getFileName().toString().contains(".installing-")) {
-                                for (String dll : RUNTIME_DLLS) {
-                                  assertTrue(Files.isRegularFile(source.resolve(dll)), dll);
-                                }
-                                assertEquals(
-                                    "original-license",
-                                    Files.readString(
-                                        source.resolve(engineDir.relativize(license))));
-                                throw new IOException("injected engine promotion failure");
+                              boolean failing =
+                                  failureMode.equals("backup")
+                                      ? source.getParent().equals(engineDir)
+                                      : isIn(source, ".installing-");
+                              // The second move fails, so the first one has to be undone.
+                              if (failing && moves.incrementAndGet() == 2) {
+                                throw new IOException("injected " + failureMode + " failure");
                               }
                               Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
                             });
+                        ProgressListener listener =
+                            (statusText, downloadedBytes, totalBytes) -> {
+                              // The engine archive is complete and about to be extracted.
+                              if (failureMode.equals("cancel") && downloadedBytes == totalBytes) {
+                                session.cancel();
+                              }
+                            };
                         IOException failure =
                             assertThrows(
                                 IOException.class,
                                 () ->
                                     KataGoRuntimeHelper.repairTensorRtComponents(
-                                        snapshot, null, session));
+                                        snapshot, listener, session));
 
                         if (failureMode.equals("cancel")) {
                           assertTrue(failure instanceof DownloadCancelledException);
                         } else {
                           assertEquals(
-                              failureMode.equals("promotion")
-                                  ? "injected engine promotion failure"
-                                  : "injected runtime staging failure",
-                              failure.getMessage());
+                              "injected " + failureMode + " failure", failure.getMessage());
+                          assertTrue(moves.get() >= 2, "the failure follows a completed move");
                         }
-                        assertTrue(stagedEntries.get() >= 2, "the failure follows partial staging");
                         assertEquals(
                             "last-known-good-engine",
                             Files.readString(engineDir.resolve("katago.exe")));
@@ -532,6 +529,8 @@ public class TensorRtComponentRepairTest {
                         }
                         assertEquals(runtimeManifestBefore, Files.readString(runtimeManifest));
                         assertEquals("original-license", Files.readString(license));
+                        assertEquals("my gtp", Files.readString(engineDir.resolve("gtp.cfg")));
+                        assertEquals("my model", Files.readString(model));
                         assertEquals(profilesBefore, profileFingerprint());
                         try (var children = Files.list(engineDir.getParent())) {
                           assertEquals(List.of(engineDir), children.toList(), "no partial install");
@@ -540,17 +539,9 @@ public class TensorRtComponentRepairTest {
         });
   }
 
-  private static void copyFixtureTree(Path source, Path target) throws IOException {
-    try (var paths = Files.walk(source)) {
-      for (Path entry : (Iterable<Path>) paths::iterator) {
-        Path destination = target.resolve(source.relativize(entry));
-        if (Files.isDirectory(entry)) {
-          Files.createDirectories(destination);
-        } else {
-          Files.copy(entry, destination, StandardCopyOption.REPLACE_EXISTING);
-        }
-      }
-    }
+  /** Whether a moved file sits in the staging or the backup folder of an engine replacement. */
+  private static boolean isIn(Path file, String folderMark) {
+    return file.getParent().getFileName().toString().contains(folderMark);
   }
 
   @Test
@@ -712,13 +703,12 @@ public class TensorRtComponentRepairTest {
                             engineDir.resolve("lizzieyzy-next-katago-engine-manifest.txt"),
                             "KataGo release: v1.0.0\nAsset SHA-256: " + EMPTY_FILE_SHA256 + "\n");
 
-                        KataGoRuntimeHelper.setTensorRtDirectoryMoveForTests(
+                        KataGoRuntimeHelper.setTensorRtFileMoveForTests(
                             (source, target) -> {
-                              String sourceName = source.getFileName().toString();
-                              if (sourceName.contains(".installing-")) {
+                              if (isIn(source, ".installing-")) {
                                 throw new IOException("injected TensorRT promotion failure");
                               }
-                              if (sourceName.contains(".backup-")) {
+                              if (isIn(source, ".backup-")) {
                                 if (failAfterRestoreMove) {
                                   Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
                                 }
@@ -733,7 +723,7 @@ public class TensorRtComponentRepairTest {
                                   KataGoRuntimeHelper.repairTensorRtComponents(
                                       snapshot, null, new DownloadSession()));
                         } finally {
-                          KataGoRuntimeHelper.setTensorRtDirectoryMoveForTests(null);
+                          KataGoRuntimeHelper.setTensorRtFileMoveForTests(null);
                         }
 
                         Path recoveredBackup = null;
@@ -805,26 +795,22 @@ public class TensorRtComponentRepairTest {
                             engineDir.resolve("lizzieyzy-next-katago-engine-manifest.txt"),
                             "KataGo release: v1.0.0\nAsset SHA-256: " + EMPTY_FILE_SHA256 + "\n");
 
-                        KataGoRuntimeHelper.setTensorRtDirectoryMoveForTests(
+                        KataGoRuntimeHelper.setTensorRtFileMoveForTests(
                             (source, target) -> {
-                              String sourceName = source.getFileName().toString();
-                              if (sourceName.contains(".installing-")) {
+                              if (isIn(source, ".installing-")) {
                                 throw new IOException("injected TensorRT promotion failure");
                               }
-                              if (sourceName.contains(".backup-")) {
+                              if (isIn(source, ".backup-")) {
                                 throw new IOException("injected TensorRT restore failure");
                               }
                               Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
                             });
-                        KataGoRuntimeHelper.setTensorRtDirectoryCopyForTests(
+                        KataGoRuntimeHelper.setTensorRtFileCopyForTests(
                             (source, target) -> {
-                              Files.createDirectories(target);
-                              Files.copy(
-                                  source.resolve("katago.exe"),
-                                  target.resolve("katago.exe"),
-                                  StandardCopyOption.REPLACE_EXISTING);
+                              Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING);
                               Files.writeString(
-                                  target.resolve("partial-restore.marker"), "copied-then-failed");
+                                  target.resolveSibling("partial-restore.marker"),
+                                  "copied-then-failed");
                               throw new IOException("injected TensorRT copy fallback failure");
                             });
                         IOException failure;
@@ -836,8 +822,8 @@ public class TensorRtComponentRepairTest {
                                       KataGoRuntimeHelper.repairTensorRtComponents(
                                           snapshot, null, new DownloadSession()));
                         } finally {
-                          KataGoRuntimeHelper.setTensorRtDirectoryMoveForTests(null);
-                          KataGoRuntimeHelper.setTensorRtDirectoryCopyForTests(null);
+                          KataGoRuntimeHelper.setTensorRtFileMoveForTests(null);
+                          KataGoRuntimeHelper.setTensorRtFileCopyForTests(null);
                         }
 
                         assertEquals(
@@ -931,10 +917,10 @@ public class TensorRtComponentRepairTest {
                                 + EMPTY_FILE_SHA256
                                 + "\n");
 
-                        KataGoRuntimeHelper.setTensorRtDirectoryMoveForTests(
+                        KataGoRuntimeHelper.setTensorRtFileMoveForTests(
                             (source, target) -> {
                               Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
-                              if (source.equals(engineDir)) {
+                              if (source.equals(engine)) {
                                 throw new IOException(
                                     "injected completed TensorRT initial backup move failure");
                               }
@@ -948,7 +934,7 @@ public class TensorRtComponentRepairTest {
                                       KataGoRuntimeHelper.repairTensorRtComponents(
                                           snapshot, null, new DownloadSession()));
                         } finally {
-                          KataGoRuntimeHelper.setTensorRtDirectoryMoveForTests(null);
+                          KataGoRuntimeHelper.setTensorRtFileMoveForTests(null);
                         }
 
                         assertEquals(
