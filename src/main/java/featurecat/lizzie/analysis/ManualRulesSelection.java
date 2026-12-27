@@ -389,7 +389,7 @@ public final class ManualRulesSelection {
   private void finish() {
     history.finishManualRulesIntent(intent);
     primary.manualRulesCacheOwner.compareAndSet(this, null);
-    if (Lizzie.frame != null) Lizzie.frame.sendRecordLeftByManualRules(history);
+    if (!applied && Lizzie.frame != null) Lizzie.frame.leaveRecordAfterManualRules(history);
   }
 
   // This predicate also runs under the protocol lock; it must use only nonblocking snapshots.

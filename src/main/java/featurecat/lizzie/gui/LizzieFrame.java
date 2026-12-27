@@ -6881,12 +6881,14 @@ public class LizzieFrame extends JFrame {
   }
 
   /**
-   * To be called when a choice of rules is over. It has put an end to the import that was bringing
-   * the record. If the engine has not taken the rules, nobody else brings that record any more.
+   * To be called when the engine has not taken the chosen rules. The choice has put an end to the
+   * import that was bringing the record, so nobody brings it until the user goes on or analyzes. A
+   * game that already waits for it would do so for ever, so the record is sent again for that one,
+   * as the same alignment: the move that the game waits for belongs to it.
    */
-  public void sendRecordLeftByManualRules(BoardHistoryList history) {
+  public void leaveRecordAfterManualRules(BoardHistoryList history) {
     if (!SwingUtilities.isEventDispatchThread()) {
-      SwingUtilities.invokeLater(() -> sendRecordLeftByManualRules(history));
+      SwingUtilities.invokeLater(() -> leaveRecordAfterManualRules(history));
       return;
     }
     BoardHistoryNode root = currentHistoryRoot();
@@ -6895,6 +6897,10 @@ public class LizzieFrame extends JFrame {
         || pendingKifuEngineSyncRoot != null
         || history.hasPendingManualRulesIntent()
         || !Lizzie.board.isRecordOnItsWay()) return;
+    if (!isPlayingAgainstLeelaz && !isAnaPlayingAgainstLeelaz) {
+      Lizzie.board.leaveEngineAlignment();
+      return;
+    }
     canGoAfterload = false;
     pendingKifuEngineSyncRoot = root;
     Leelaz primary = Lizzie.leelaz;
@@ -6905,7 +6911,7 @@ public class LizzieFrame extends JFrame {
         Lizzie.capturePrimaryEngineGeneration(primary),
         primary == null ? null : primary.activeComparisonEngine(),
         0,
-        this::resumeAnalysisAfterConfirmedLoad);
+        () -> {});
   }
 
   /** Converges the current active engine pair after one exact manual-rules completion. */

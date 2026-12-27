@@ -3265,7 +3265,10 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
-  /** The choice has put an end to the import that was bringing the record to the engine. */
+  /**
+   * The choice has put an end to the import that was bringing the record to the engine. A game that
+   * waits for the record gets it all the same. Without one it is sent when the user goes on.
+   */
   @ParameterizedTest
   @CsvSource({
     "opens a record, true", "opens a record, false", "goes on, true", "goes on, false"
@@ -3295,11 +3298,16 @@ class EngineManagerLifecycleReservationTest {
       Files.delete(hold);
       awaitCondition(selection::isDone, game::toString, 15);
       assertFalse(selection.applied());
+      if (!playsBefore) {
+        SwingUtilities.invokeAndWait(() -> {});
+        assertTrue(Lizzie.board.isEngineAlignmentPending());
+        assertFalse(Lizzie.board.isOnItsWay(), "nobody brings the record");
+        assertTrue(goesOnWithTheGame(game, "genmove", true));
+      }
       awaitCondition(
           () -> !Lizzie.board.isEngineAlignmentPending(),
           () -> "nobody brings the record, " + game,
           15);
-      if (!playsBefore) goesOnWithTheGame(game, "genmove", true);
       theEngineGoesOn(game, "genmove", null);
     }
   }
