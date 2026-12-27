@@ -131,6 +131,14 @@ class EngineManagerEngineGameStateMachineTest {
   @AfterEach
   void restoreStateMachineFixture() throws Exception {
     EngineManager.resetEngineGameTransactionStateForTest();
+    try {
+      ExactSnapshotRestoreProtocolFixture.awaitRestoreWorker();
+    } finally {
+      restoreGlobals();
+    }
+  }
+
+  private void restoreGlobals() throws Exception {
     // Stop this test's engines now, not while a later test class is reading the engine log.
     Runnable watchdog;
     while ((watchdog = PENDING_WATCHDOGS.poll()) != null) watchdog.run();
@@ -650,6 +658,7 @@ class EngineManagerEngineGameStateMachineTest {
 
       EngineManager.resetEngineGameTransactionStateForTest();
       session.restoreOnce();
+      kata.awaitBoardConfirmed();
       assertEquals(0.3, kata.of(black));
       assertEquals(0.3, black.wrn);
       assertEquals(0.25, black.pda);
@@ -1014,6 +1023,7 @@ class EngineManagerEngineGameStateMachineTest {
       awaitOperationsReleased(owner);
       awaitCondition(() -> !session.hasUnrestoredParameters());
       awaitCondition(owner::retirementFinishedForTest);
+      kata.awaitBoardConfirmed();
       assertTrue(white.isLoaded(), "restoration must preserve the original process");
       assertEquals(0.7, kata.of(white));
       assertEquals(-0.75, kata.pda(white));
@@ -1375,6 +1385,7 @@ class EngineManagerEngineGameStateMachineTest {
       }
       EngineManager.resetEngineGameTransactionStateForTest();
       session.restoreOnce();
+      kata.awaitBoardConfirmed();
       assertNull(kata.configured.get(black).get(PDA), "automatic PDA needs the key absent again");
       assertEquals("0.0", kata.configured.get(white).get(PDA), "explicit zero must remain explicit");
       assertEquals(0.0, black.pda);
@@ -1444,6 +1455,7 @@ class EngineManagerEngineGameStateMachineTest {
       Lizzie.engineGame.reportParameterRestoreFailure(null);
       String whiteBefore = white.commandText();
       session.restoreOnce();
+      kata.awaitBoardConfirmed();
       assertEquals(0.3, kata.of(black));
       assertTrue(black.isLoaded());
       if (failure.equals("replacement")) {
@@ -1514,6 +1526,7 @@ class EngineManagerEngineGameStateMachineTest {
       String failure;
       if (restoring) {
         session.restoreOnce();
+        kata.awaitBoardConfirmed();
         failure = Lizzie.engineGame.parameterRestoreFailure();
       } else {
         assertEquals(
@@ -1732,6 +1745,11 @@ class EngineManagerEngineGameStateMachineTest {
 
     private double pda(StateMachineLeelaz engine) {
       return values.get(engine).get(PDA);
+    }
+
+    /** Once the game is over, the engine in front gets its parameters back, and then the board. */
+    private void awaitBoardConfirmed() throws InterruptedException {
+      awaitCondition(() -> !Lizzie.board.isEngineAlignmentPending());
     }
 
     private void hold() {
