@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from fnmatch import fnmatchcase
 from functools import partial
 from unittest.mock import patch
 
@@ -162,7 +163,7 @@ class RunLocalCiTest(unittest.TestCase):
                 options = dict(arg[2:].split("=", 1) for arg in step.command if arg.startswith("-D"))
                 includes = options.get("surefire.includes")
                 excludes = options.get("surefire.excludes")
-                self.assertFalse(includes is None and excludes is None)
+                self.assertNotEqual("test" in options, includes is not None or excludes is not None)
                 ran[part] = {
                     name for name in classes - integration
                     if (includes is None or matches(name, includes.split(",")))
@@ -170,12 +171,43 @@ class RunLocalCiTest(unittest.TestCase):
                 }
                 if excludes is not None:
                     self.assertIn("**/*$*", excludes.split(","), "keep Surefire's default exclude")
+                if part in run_local_ci.JAVA_LIFECYCLE_PARTS:
+                    # -Dtest replaces both patterns; the next test looks at the methods it names.
+                    self.assertTrue(includes is None and excludes is None)
+                    ran[part] = {options["test"].split("#")[0].split(",")[0]}
                 if options["skipITs"] == "false":
                     ran[part] |= integration
                 self.assertTrue(ran[part])
-                self.assertEqual({name for name in classes if run_local_ci.java_part(name) == part}, ran[part])
+                self.assertEqual({name for name in classes if part in run_local_ci.java_parts(name)}, ran[part])
             self.assertEqual(classes, set().union(*ran.values()))
-            self.assertEqual(len(classes), sum(map(len, ran.values())))
+            # Only the longest class is in two parts.
+            self.assertEqual(len(classes) + 1, sum(map(len, ran.values())))
+
+    def test_two_java_parts_share_the_methods_of_the_longest_class(self):
+        name = run_local_ci.JAVA_LIFECYCLE_CLASS
+        source = run_local_ci.REPO_ROOT / "src" / "test" / "java" / (name.replace(".", "/") + ".java")
+        text = source.read_text(encoding="utf-8")
+        methods = run_local_ci.java_test_methods(text)
+        self.assertEqual(len(run_local_ci.JUNIT_TEST_ANNOTATION.findall(text)), len(methods))
+
+        def selected(part):
+            """What -Dtest names: "Class#*a+*b", or "Class" and, after "!", what it leaves out."""
+            option, = (arg for arg in run_local_ci.java_part_arguments(part) if arg.startswith("-Dtest="))
+            chosen, _, dropped = option.removeprefix("-Dtest=").partition(",!")
+            def matching(selector):
+                classname, _, patterns = selector.partition("#")
+                self.assertEqual(name, classname)
+                return {method for method in methods
+                        if not patterns or any(fnmatchcase(method, pattern) for pattern in patterns.split("+"))}
+            return matching(chosen) - (matching(dropped) if dropped else set())
+
+        first, second = map(selected, run_local_ci.JAVA_LIFECYCLE_PARTS)
+        self.assertEqual(methods, first | second)
+        self.assertFalse(first & second)
+        # A job that is much longer than the other brings back the wait that the parts are for.
+        self.assertGreater(min(len(first), len(second)), len(methods) // 3)
+        for part, chosen in zip(run_local_ci.JAVA_LIFECYCLE_PARTS, (first, second)):
+            self.assertEqual({method for method in methods if run_local_ci.java_lifecycle_part(method) == part}, chosen)
 
     def test_java_part_reports_must_match_the_part(self):
         engine, other = "featurecat.lizzie.analysis.OneTest", "featurecat.lizzie.gui.TwoTest"
@@ -195,9 +227,9 @@ class RunLocalCiTest(unittest.TestCase):
                 ("engine", [], "without a report: " + re.escape(engine)),
                 ("engine", [engine, other], "of another part: " + re.escape(other)),
                 ("engine", [engine, lifecycle], "of another part: " + re.escape(lifecycle)),
-                ("lifecycle", [lifecycle], None),
-                ("lifecycle", [], "without a report: " + re.escape(lifecycle)),
-                ("lifecycle", [lifecycle, engine], "of another part: " + re.escape(engine)),
+                ("lifecycle-1", [], "classes without a report: " + re.escape(lifecycle)),
+                ("lifecycle-2", [], "classes without a report: " + re.escape(lifecycle)),
+                ("lifecycle-2", [lifecycle, engine], "of another part: " + re.escape(engine)),
                 ("rest", [other, acceptance], None),
                 ("rest", [other], "without a report: " + re.escape(acceptance)),
                 ("rest", [acceptance], "without a report: " + re.escape(other)),
@@ -214,6 +246,35 @@ class RunLocalCiTest(unittest.TestCase):
                     else:
                         with self.assertRaisesRegex(RuntimeError, message):
                             run_local_ci.require_java_part_reports(part, target, tests)
+
+    def test_reports_of_the_longest_class_must_match_the_methods_of_the_part(self):
+        name = run_local_ci.JAVA_LIFECYCLE_CLASS
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "tests" / (name.replace(".", "/") + ".java")
+            source.parent.mkdir(parents=True)
+            source.write_text(
+                "class X {\n  @Test\n  void one() {}\n\n  /** A comment with a call(). */\n  @ParameterizedTest\n"
+                "  @MethodSource(\"rows\")\n  void three(boolean on, Path root) throws Exception {}\n\n"
+                "  @Test\n  void two() {}\n\n  void helper() {}\n}\n", encoding="utf-8")
+            report = root / "target/surefire-reports" / f"TEST-{name}.xml"
+            report.parent.mkdir(parents=True)
+            for part, cases, message in (
+                ("lifecycle-1", ["one", "three(boolean, Path)[1]", "three(boolean, Path)[2]"], None),
+                ("lifecycle-2", ["two"], None),
+                ("lifecycle-1", ["one"], "methods without a report: three$"),
+                ("lifecycle-2", [], "methods without a report: two$"),
+                ("lifecycle-2", ["two", "one"], "methods of another part: one$"),
+                ("lifecycle-1", ["one", "three(boolean, Path)[1]", "two"], "methods of another part: two$"),
+            ):
+                with self.subTest(part=part, cases=cases):
+                    report.write_text("<testsuite>" + "".join(f'<testcase name="{case}"/>' for case in cases)
+                                      + "</testsuite>", encoding="utf-8")
+                    if message is None:
+                        run_local_ci.require_java_part_reports(part, root / "target", root / "tests")
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, message):
+                            run_local_ci.require_java_part_reports(part, root / "target", root / "tests")
 
     def test_a_java_part_fails_when_one_of_its_classes_did_not_run(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -252,8 +313,9 @@ class RunLocalCiTest(unittest.TestCase):
             self.assertEqual("engine", summary["part"])
 
     def test_required_java_cases_belong_to_one_part_each(self):
-        self.assertEqual(["rest"], [run_local_ci.java_part(name) for name, _ in run_local_ci.JAVA_REQUIRED_TESTS])
-        self.assertEqual(["engine"], [run_local_ci.java_part(name) for name, _ in run_local_ci.WINDOWS_JAVA_REQUIRED_TESTS])
+        self.assertEqual([("rest",)], [run_local_ci.java_parts(name) for name, _ in run_local_ci.JAVA_REQUIRED_TESTS])
+        self.assertEqual([("engine",)],
+                         [run_local_ci.java_parts(name) for name, _ in run_local_ci.WINDOWS_JAVA_REQUIRED_TESTS])
 
     def test_desktop_parts_split_the_registered_classes(self):
         races, rest = (run_local_ci.desktop_part_tests(part) for part in run_local_ci.GROUP_PARTS["desktop"])
@@ -266,8 +328,14 @@ class RunLocalCiTest(unittest.TestCase):
             step, = run_local_ci.build_steps("portable", "mvn", None, None, "desktop", part)
             self.assertIn(f"-Dtest={run_local_ci.surefire_test_selection(selections)}", step.command)
 
+    def test_the_powershell_wrapper_takes_every_part(self):
+        wrapper = (run_local_ci.REPO_ROOT / "scripts" / "run_local_ci.ps1").read_text(encoding="utf-8")
+        values = re.search(r"\[ValidateSet\(([^)]*)\)\]\s+\[string\]\$Part = 'All'", wrapper)[1]
+        parts = dict.fromkeys(part for parts in run_local_ci.GROUP_PARTS.values() for part in parts)
+        self.assertEqual(["all", *parts], [value.strip(" '").lower() for value in values.split(",")])
+
     def test_a_part_of_another_group_is_rejected(self):
-        for group, part in (("scripts", "rest"), ("java", "races"), ("desktop", "engine"), ("desktop", "lifecycle"), ("desktop-races", "races")):
+        for group, part in (("scripts", "rest"), ("java", "races"), ("desktop", "engine"), ("desktop", "lifecycle-1"), ("desktop-races", "races")):
             with self.subTest(group=group, part=part), patch("sys.stderr"), self.assertRaises(SystemExit):
                 run_local_ci.parse_args(["--group", group, "--part", part])
 
