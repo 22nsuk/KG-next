@@ -2540,6 +2540,8 @@ public final class KataGoRuntimeHelper {
    * Adds only the options an ONNX engine cannot start without, for a launch that must not get the
    * other changes of {@link #prepareBundledLaunchCommand}. Any other engine keeps its command.
    *
+   * @param enginePath the file that the launch starts; null when that is not certain, which keeps
+   *     the command
    * @param directory where the engine runs and so opens a relative config; null for the directory
    *     of KG-next itself, as in {@link ProcessBuilder#directory()}
    */

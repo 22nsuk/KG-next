@@ -9,6 +9,7 @@ import featurecat.lizzie.Config;
 import featurecat.lizzie.ConfigTestHelper;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.gtpconfig.GtpConfigurationProbe;
+import featurecat.lizzie.logging.LoggingChildProcess;
 import featurecat.lizzie.util.KataGoRuntimeHelper;
 import java.io.File;
 import java.io.IOException;
@@ -19,6 +20,8 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -134,6 +137,53 @@ class OnnxOptionsOfDirectLaunchesTest {
       assertTrue(received(launch, engine, "-config " + name).contains("onnxProvider=directml"));
     } finally {
       Files.deleteIfExists(opened);
+    }
+  }
+
+  /** The marker of a file that the system skips on the PATH says nothing about the engine. */
+  @ParameterizedTest
+  @EnumSource(Launch.class)
+  @EnabledOnOs({OS.LINUX, OS.MAC})
+  void aBareNameIgnoresAnEngineThatCannotRun(Launch launch) throws Exception {
+    runBareName(launch, false);
+  }
+
+  @ParameterizedTest
+  @EnumSource(Launch.class)
+  @EnabledOnOs({OS.LINUX, OS.MAC})
+  void aBareNameOfAnOnnxEngineGetsItsProvider(Launch launch) throws Exception {
+    runBareName(launch, true);
+  }
+
+  /** The PATH holds a DirectML engine, and after it a plain one unless the first can run. */
+  private void runBareName(Launch launch, boolean onnxEngineRuns) throws Exception {
+    Path onnx = engine("directml");
+    assertTrue(onnx.toFile().setExecutable(onnxEngineRuns));
+    Path started = onnxEngineRuns ? onnx : engine(null);
+    LoggingChildProcess.Result result =
+        LoggingChildProcess.runWithTimeout(
+            root,
+            60_000,
+            root,
+            env -> env.put("PATH", onnx.getParent() + ":" + started.getParent() + ":/usr/bin:/bin"),
+            BareNameProbe.class,
+            launch.name(),
+            config.toString());
+    assertEquals(0, result.exitCode(), result.output());
+    String expected = launch.subcommand + " -config " + config;
+    if (onnxEngineRuns) {
+      expected += " -override-config onnxProvider=directml";
+    }
+    assertEquals(expected, Files.readString(started.resolveSibling("arguments.txt")).trim());
+  }
+
+  /** Runs in its own process, because the PATH of this one cannot change. */
+  public static final class BareNameProbe {
+    public static void main(String[] args) throws Exception {
+      Lizzie.config = ConfigTestHelper.createForTests(Path.of(args[0]).resolve("run"));
+      Launch launch = Launch.valueOf(args[1]);
+      launch.run("katago " + launch.subcommand + " -config \"" + args[2] + "\"");
+      System.exit(0);
     }
   }
 
