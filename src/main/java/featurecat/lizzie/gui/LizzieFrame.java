@@ -3041,6 +3041,7 @@ public class LizzieFrame extends JFrame {
     cancelPendingHumanGame();
     isPlayingAgainstLeelaz = false;
     Menu.requestBreadthAdmissionRefresh();
+    if (menu != null) menu.toggleDoubleMenuGameStatus();
     showGameNotStarted();
   }
 
@@ -3224,6 +3225,10 @@ public class LizzieFrame extends JFrame {
 
     private void waitForEngine() {
       if (!current()) return;
+      if (engine.hasEndedForGood()) {
+        giveUpPendingHumanGame();
+        return;
+      }
       boolean ready = isEngineReady();
       Object incarnation = engine.engineIncarnationSnapshot();
       javax.swing.Timer delay =
@@ -3540,7 +3545,6 @@ public class LizzieFrame extends JFrame {
               String me = Lizzie.resourceBundle.getString("NewAnaGameDialog.me");
               gameInfo.setPlayerBlack(playerIsBlack ? me : engine.oriEnginename);
               gameInfo.setPlayerWhite(playerIsBlack ? engine.oriEnginename : me);
-              engine.isGamePaused = false;
               Lizzie.board.isGameBoard = true;
               menu.toggleDoubleMenuGameStatus();
               updateTitle();
@@ -14701,6 +14705,7 @@ public class LizzieFrame extends JFrame {
       deferUntilHumanSlExit(this::stopAiPlayingAndPolicy);
       return true;
     }
+    Leelaz.isGamePaused = false;
     boolean switching = gameAfterSwitch != null;
     // A game that has not begun is not saved: the board is empty, shows another record, or has the
     // moves to go on from. Those of a game were saved when it was stopped to go on.
@@ -14724,7 +14729,6 @@ public class LizzieFrame extends JFrame {
       }
       return false;
     }
-    Lizzie.leelaz.isGamePaused = false;
     boolean isGaming =
         wasHumanSlGame
             || Lizzie.frame.isPlayingAgainstLeelaz

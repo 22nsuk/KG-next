@@ -3097,6 +3097,7 @@ public class EngineManager {
     LizzieFrame.winrateGraph.resetMaxScoreLead();
     Lizzie.frame.isPlayingAgainstLeelaz = false;
     Lizzie.frame.isAnaPlayingAgainstLeelaz = false;
+    Leelaz.isGamePaused = false;
     Lizzie.config.isAutoAna = false;
     Lizzie.board.isPkBoard = true;
     if (plan != null && plan.genmove()) {

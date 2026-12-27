@@ -624,7 +624,11 @@ public class Leelaz {
 
   public ArrayList<Double> heatPolicy = new ArrayList<Double>();
   public ArrayList<Double> heatOwnership = new ArrayList<Double>();
-  public boolean isGamePaused = false;
+  /**
+   * Whether the user has paused the game. That belongs to the game and not to an engine: it lasts
+   * when another engine takes over, and while the game waits for its engine to begin.
+   */
+  public static volatile boolean isGamePaused = false;
   // public boolean isReadyForGenmoveGame=false;
   // private boolean isModifying=false;
   // private int ignoreCmdNumber=0;
@@ -3258,6 +3262,16 @@ public class Leelaz {
    */
   LifecycleCompletionClaim tryBeginLifecycleCompletion(Object owner, Leelaz frozenMirror) {
     return LifecycleCompletionClaim.tryAcquire(this, owner, frozenMirror);
+  }
+
+  /**
+   * Whether this engine was ended on purpose, as after a failure to get its parameters back, and is
+   * not being started again. One that ended by itself may still be.
+   */
+  public boolean hasEndedForGood() {
+    synchronized (engineArbitrationLock()) {
+      return isNormalEnd && !started && isLifecycleFreeLocked();
+    }
   }
 
   /** Meanwhile it drops what a new game sends, such as the clock and the request for a move. */
@@ -22547,6 +22561,8 @@ public class Leelaz {
             ? null
             : AwaitedEngineMove.begin(
                 this, color, GtpCommandText.parse(command).isAnalyzeStyleGenmove());
+    // The user asks for it by going on with the game.
+    if (awaited != null && isGamePaused) return false;
     if (owesHandicapStones() || !AwaitedEngineMove.mayAsk(this)) return false;
     if (rejectGeneratedMoveForPendingSearchLimitRestore()) return false;
     if (webTrialOwnsGeneratedMoveEndpoint() || rejectNewExclusiveWorkDuringGtpLease()) return false;

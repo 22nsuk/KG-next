@@ -108,8 +108,6 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
           AwaitedEngineMove move = current;
           Leelaz front = Lizzie.leelaz;
           if (move == null || front == null || !front.isLoaded() || !move.isWanted()) return;
-          // The user asks again by going on with the game.
-          if (front.isGamePaused) return;
           if (move.engine == front && front.isCurrentLiveEngineIncarnation(move.answering)) return;
           // A failed switch restores the pair once more, and a restore of a process that is gone
           // ends only later.
