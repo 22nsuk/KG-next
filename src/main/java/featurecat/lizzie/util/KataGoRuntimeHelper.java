@@ -7912,8 +7912,8 @@ public final class KataGoRuntimeHelper {
    * Replaces only the files the staged package brings. Everything else in the engine folder stays
    * where it is: the NVIDIA runtime beside the engine, and configs and weights the user keeps
    * there. The replaced files wait in {@code backupDir} until every new file is in place, so a
-   * failure puts them back. The engine manifest leaves first and arrives last: an interrupted
-   * replacement has no manifest and is offered for repair again.
+   * failure puts them back. The engine manifest leaves first and arrives last, so an
+   * interrupted replacement is not taken for a current engine.
    */
   private static void replaceTensorRtEngineFiles(
       Path stagingDir, Path targetEngineDir, Path backupDir) throws IOException {
