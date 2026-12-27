@@ -206,7 +206,7 @@ public final class HandicapRequest implements Runnable, Leelaz.CommandSendFailur
   }
 
   /** Not a refusal then: the change of either engine sends the board to it, or replaces it. */
-  private static boolean isInAChange(Leelaz secondary) {
+  static boolean isInAChange(Leelaz secondary) {
     return secondary.isHeldByAnEngineChange() || isSwitching(false);
   }
 
