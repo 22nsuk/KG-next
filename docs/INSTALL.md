@@ -62,7 +62,7 @@ Windows 完整包同时内置 **ReadBoard 3.2.0** 和独立的 .NET 运行环境
 
 | 实验包 | 适合谁 |
 | --- | --- |
-| `KG-next-<date>.<N>-windows-x64-experimental-openvino-portable.zip` | Intel CPU、核显或受支持的 Intel NPU |
+| `KG-next-<date>.<N>-windows-x64-experimental-openvino-portable.zip` | Intel GPU（核显或独显）或受支持的 Intel NPU |
 | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx103x-portable.zip` | AMD RDNA2 |
 | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx110x-portable.zip` | AMD RDNA3 桌面显卡 |
 | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx1151-portable.zip` | AMD RDNA3.5 |
