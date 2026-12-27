@@ -30,6 +30,8 @@ public final class EngineStartupProgress {
   private final long preparationNanos;
   private long budgetNanos;
   private Stage stage = Stage.WAITING_RESPONSE;
+  private long loadedNanos;
+  private long readyNanos;
 
   EngineStartupProgress(long startedNanos, long initialMillis, long preparationMillis) {
     this.startedNanos = startedNanos;
@@ -70,6 +72,7 @@ public final class EngineStartupProgress {
   synchronized boolean loaded(long now) {
     if (expired(now)) return false;
     stage = Stage.SYNCHRONIZING;
+    loadedNanos = now;
     return true;
   }
 
@@ -82,8 +85,14 @@ public final class EngineStartupProgress {
     return false;
   }
 
-  synchronized void retire() {
+  synchronized void retire(long now) {
+    if (stage == Stage.SYNCHRONIZING) readyNanos = now - loadedNanos;
     stage = Stage.RETIRED;
+  }
+
+  /** Whether this incarnation has ended, and had been ready for that long when it did. */
+  synchronized boolean endedAfterReadyFor(long millis) {
+    return stage == Stage.RETIRED && readyNanos >= TimeUnit.MILLISECONDS.toNanos(millis);
   }
 
   synchronized long deadlineNanos() {
