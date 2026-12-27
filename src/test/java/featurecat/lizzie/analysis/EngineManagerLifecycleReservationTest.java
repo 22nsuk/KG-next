@@ -1994,6 +1994,55 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** With a button of another window, before or after the engines have the new record. */
+  @ParameterizedTest
+  @CsvSource({
+    "stops, none, during", "stops, another, during", "stops and goes on, none, during",
+    "stops, none, after"
+  })
+  void theAnalysisOfANewRecordThatTheUserHasStoppedDoesNotGoOn(
+      String user, String beside, String when, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      AtomicBoolean fails = new AtomicBoolean(true);
+      playsAGameThatIsNotSaved(game, fails);
+      Leelaz front = Lizzie.leelaz;
+      if (!beside.equals("none")) game.pair.choose("B", false);
+      takeBack(2);
+      game.awaitEverywhere("{C17=B, D16=B, Q16=W}");
+      SwingUtilities.invokeAndWait(front::ponder);
+      Path hold = holdsTheParameters(game, fails);
+      theUser(game, "clears it");
+      if (when.equals("after")) {
+        Files.delete(hold);
+        awaitCondition(
+            () -> !Lizzie.board.isEngineAlignmentPending()
+                && game.lastTold(front).contains("analyze"),
+            game::toString,
+            15);
+      }
+      assertTrue(front.isPondering());
+      SwingUtilities.invokeAndWait(Lizzie.frame::togglePonderAlone);
+      assertFalse(front.isPondering());
+      boolean goesOn = user.endsWith("goes on");
+      if (goesOn) SwingUtilities.invokeAndWait(Lizzie.frame::togglePonderAlone);
+      Files.deleteIfExists(hold);
+
+      game.awaitNoEngineGame();
+      awaitCondition(
+          () -> !Lizzie.board.isEngineAlignmentPending(), () -> "the mark stays, " + game, 15);
+      game.awaitEverywhere("{}");
+      if (goesOn) {
+        awaitCondition(() -> game.lastTold(front).contains("analyze"), game::toString, 15);
+      } else {
+        Thread.sleep(300L);
+        assertFalse(game.lastTold(front).contains("analyze"), () -> "analyses again, " + game);
+      }
+      assertEquals(goesOn, front.isPondering());
+      assertEquals(0, ((PairGameFrame) Lizzie.frame).restoreFailures);
+    }
+  }
+
   /**
    * The game that could not be saved is still there, but its board is gone. It is stopped before it
    * is wound up, or afterwards.

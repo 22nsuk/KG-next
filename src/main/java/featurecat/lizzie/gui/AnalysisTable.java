@@ -61,7 +61,7 @@ public class AnalysisTable {
     stopGo.addActionListener(
         new ActionListener() {
           public void actionPerformed(ActionEvent e) {
-            Lizzie.leelaz.togglePonder();
+            Lizzie.frame.togglePonderAlone();
           }
         });
 
