@@ -4,6 +4,7 @@ import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.EngineFollowController;
 import featurecat.lizzie.analysis.EngineManager;
 import featurecat.lizzie.analysis.Leelaz;
+import featurecat.lizzie.gui.EngineGameDesktop;
 import featurecat.lizzie.gui.Menu;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardData;
@@ -616,7 +617,7 @@ public class WebBoardManager {
             ? TrialEnterResult.IDEMPOTENT
             : TrialEnterResult.inUse(activeSession.ownerClientId);
       }
-      if (desktopPlayingProbe.getAsBoolean()) {
+      if (isDesktopPlaying()) {
         return TrialEnterResult.ENGINE_BUSY;
       }
       capturedEngine = Lizzie.leelaz;
@@ -641,7 +642,7 @@ public class WebBoardManager {
                 ? TrialEnterResult.IDEMPOTENT
                 : TrialEnterResult.inUse(activeSession.ownerClientId);
           }
-          if (desktopPlayingProbe.getAsBoolean()
+          if (isDesktopPlaying()
               || Lizzie.leelaz != capturedEngine
               || (capturedServer != null && !currentConnection(capturedServer, capturedConnection))
               || (capturedBoard != null
@@ -680,6 +681,15 @@ public class WebBoardManager {
         reservation.close();
       }
     }
+  }
+
+  /**
+   * Whether the desktop has the engines for a game. One of the engines against each other has them
+   * from its start until it is saved and they have their own parameters back. It cannot begin while
+   * the entry of a trial has the first engine reserved.
+   */
+  private boolean isDesktopPlaying() {
+    return desktopPlayingProbe.getAsBoolean() || EngineGameDesktop.batchActive();
   }
 
   private static boolean sameTrialOwner(
