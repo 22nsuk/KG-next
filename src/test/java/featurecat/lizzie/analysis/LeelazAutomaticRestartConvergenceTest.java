@@ -49,7 +49,9 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -803,7 +805,7 @@ class LeelazAutomaticRestartConvergenceTest {
       assertEquals(1, failureCount.get());
       assertEquals(1, completionCount.get());
       assertFalse(engine.isLoaded());
-      assertFalse(mirror.isLoaded());
+      assertMirrorConfirmsTheBoardAlone(mirror, 2);
       setField(engine, "engineStateUnrestored", false);
       assertTrue(engineModeAdmissionOpen(engine));
       assertTrue(engineModeAdmissionOpen(mirror));
@@ -987,7 +989,7 @@ class LeelazAutomaticRestartConvergenceTest {
           completed.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "a failed catch-up must release the reservation and settle the callback");
       assertFalse(engine.isLoaded(), "the failed catch-up target must remain unavailable");
-      assertFalse(mirror.isLoaded(), "the captured mirror must fail closed with the authority");
+      assertMirrorConfirmsTheBoardAlone(mirror, 2);
       assertEquals(0, engine.analyzeCount.get(), "no analyze after catch-up failure");
       assertEquals(0, engine.resumeCount.get(), "no ponder resume after catch-up failure");
       assertEquals(
@@ -1056,7 +1058,7 @@ class LeelazAutomaticRestartConvergenceTest {
   }
 
   @Test
-  void readinessFailureFailsCapturedMirrorClosedAndReleasesCompletionClaim() throws Exception {
+  void readinessFailureLeavesTheMirrorInUseAndReleasesCompletionClaim() throws Exception {
     try (RestartTestEnvironment env = RestartTestEnvironment.open()) {
       ConvergingRestartLeelaz engine = new ConvergingRestartLeelaz();
       ConvergingRestartLeelaz mirror = new ConvergingRestartLeelaz();
@@ -1076,14 +1078,46 @@ class LeelazAutomaticRestartConvergenceTest {
 
       assertTrue(completed.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       assertFalse(engine.isLoaded(), "the authority must fail closed after readiness timeout");
-      assertFalse(
-          mirror.isLoaded(), "the captured mirror must fail closed after readiness timeout");
+      assertMirrorConfirmsTheBoardAlone(mirror, 1);
       Leelaz.EngineModeReservation afterFailure = engine.beginEngineModeReservation();
       assertNotNull(afterFailure, "readiness failure must release the completion claim");
       afterFailure.close();
       assertOrdinaryForwardingReopened(engine);
       assertOrdinaryForwardingReopened(mirror);
       assertAutomaticRestartRetryAvailable(engine);
+    }
+  }
+
+  /** No board is sent then, so nobody brings the mirror what it has missed. */
+  @Test
+  void readinessFailureDuringABenchmarkTakesTheMirrorOutOfUse() throws Exception {
+    try (RestartTestEnvironment env = RestartTestEnvironment.open()) {
+      try {
+        ConvergingRestartLeelaz engine = new ConvergingRestartLeelaz();
+        ConvergingRestartLeelaz mirror = new ConvergingRestartLeelaz();
+        engine.delayReadyAfterStart = true;
+        engine.shortStartupTimeout = true;
+        env.publish(engine, boardWithHistory(snapshotHistoryWithTail(false)));
+        assertTrue(KataGoRuntimeHelper.pauseCurrentAnalysisForBenchmark().accepted());
+        Lizzie.leelaz2 = mirror;
+        Lizzie.config.extraMode = ExtraMode.Double_Engine;
+        mirror.started = true;
+        mirror.isLoaded = true;
+
+        Leelaz.AutomaticRestartAttempt attempt = engine.beginAutomaticEngineRestartAttempt();
+        assertNotNull(attempt);
+        CountDownLatch completed = new CountDownLatch(1);
+        attempt.restartClosedEngine(completed::countDown);
+
+        assertTrue(completed.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
+        assertFalse(engine.isLoaded());
+        assertFalse(mirror.isLoaded(), "the mirror may lack moves");
+        assertFalse(mirror.awaitsMissedMoves());
+      } finally {
+        if (KataGoRuntimeHelper.isBenchmarkEngineSyncSuppressed()) {
+          KataGoRuntimeHelper.restoreAnalysisAfterBenchmark(false);
+        }
+      }
     }
   }
 
@@ -1134,7 +1168,7 @@ class LeelazAutomaticRestartConvergenceTest {
           engine.loadSgfCount.get(),
           "only the frozen route executes before the rejected reacquire");
       assertFalse(engine.isLoaded(), "the rejected reacquire must fail closed");
-      assertFalse(mirror.isLoaded(), "a rejected reacquire must fail the captured mirror closed");
+      assertMirrorConfirmsTheBoardAlone(mirror, 2);
       assertEquals(0, engine.readyCount.get(), "no ready after a rejected reacquire");
       assertEquals(0, engine.resumeCount.get(), "no ponder resume after a rejected reacquire");
       assertEquals(0, engine.analyzeCount.get(), "no analysis after a rejected reacquire");
@@ -1683,7 +1717,7 @@ class LeelazAutomaticRestartConvergenceTest {
   }
 
   @Test
-  void authoritySynchronousFenceErrorSendsNoMirrorFence() throws Exception {
+  void authoritySynchronousFenceErrorLeavesTheMirrorToConfirmTheBoardAlone() throws Exception {
     try (RestartTestEnvironment env = RestartTestEnvironment.open()) {
       ConvergingRestartLeelaz engine = new ConvergingRestartLeelaz();
       ConvergingRestartLeelaz mirror = new ConvergingRestartLeelaz();
@@ -1725,18 +1759,11 @@ class LeelazAutomaticRestartConvergenceTest {
       assertTrue(
           completed.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "a synchronous authority fence error must settle the completion callback");
-      assertFalse(
-          waitForNumberedRawCommandPrefix(
-              mirror.transport, "name", ABSENCE_WINDOW_MILLIS, TimeUnit.MILLISECONDS),
-          "a synchronous authority fence error must not dispatch a mirror fence: "
-              + mirror.transport.rawCommands());
+      assertMirrorConfirmsTheBoardAlone(mirror, 3);
       assertEquals(0, engine.readyCount.get(), "no ready after an authority fence error");
       assertEquals(0, engine.resumeCount.get(), "no ponder resume after an authority fence error");
       assertEquals(0, engine.analyzeCount.get(), "no analysis after an authority fence error");
       assertFalse(engine.isLoaded(), "the authority must be unavailable after its fence error");
-      assertFalse(
-          mirror.isLoaded(),
-          "the unconfirmed captured mirror must fail closed with the authority");
       Leelaz.EngineModeReservation afterFailure = engine.beginEngineModeReservation();
       assertNotNull(
           afterFailure,
@@ -1749,7 +1776,7 @@ class LeelazAutomaticRestartConvergenceTest {
   }
 
   @Test
-  void synchronousFenceStartFailureReleasesClaimAndFailsBothEndpointsClosed() throws Exception {
+  void synchronousFenceStartFailureReleasesClaimAndLeavesTheMirrorInUse() throws Exception {
     try (RestartTestEnvironment env = RestartTestEnvironment.open()) {
       ConvergingRestartLeelaz engine = new ConvergingRestartLeelaz();
       ConvergingRestartLeelaz mirror = new ConvergingRestartLeelaz();
@@ -1766,14 +1793,16 @@ class LeelazAutomaticRestartConvergenceTest {
       CountDownLatch completed = new CountDownLatch(1);
       AtomicBoolean admissionOpenInCompletion = new AtomicBoolean(false);
       attempt.restartClosedEngine(() -> {
-            admissionOpenInCompletion.set(
-                engineModeAdmissionOpen(engine) && engineModeAdmissionOpen(mirror));
+            // Only looks: a reservation of the mirror would refuse the restore that begins now.
+            admissionOpenInCompletion.set(engine.isLifecycleFree() && mirror.isLifecycleFree());
             completed.countDown();
           });
 
       assertTrue(completed.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       assertFalse(engine.isLoaded());
-      assertFalse(mirror.isLoaded());
+      assertMirrorConfirmsTheBoardAlone(mirror, 2);
+      assertTrue(engineModeAdmissionOpen(engine));
+      assertTrue(engineModeAdmissionOpen(mirror));
       assertTrue(
           admissionOpenInCompletion.get(),
           "a synchronous fence start failure must release the claim before completion");
@@ -1892,6 +1921,36 @@ class LeelazAutomaticRestartConvergenceTest {
   private static void invokeFenceResponse(ConvergingRestartLeelaz engine) throws Exception {
     String response = numberedResponseFor(engine.transport.rawCommands(), "name");
     engine.processCommandResponseLineForTest(response);
+  }
+
+  /** Replies like an engine that takes the board, for which the restore worker waits until then. */
+  private static void assertMirrorConfirmsTheBoardAlone(ConvergingRestartLeelaz mirror, int restore)
+      throws Exception {
+    assertTrue(mirror.isLoaded(), "the mirror has not failed");
+    assertTrue(
+        waitForLoadSgfCount(mirror, restore, ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
+        "the mirror must get the board alone");
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(ASYNC_STEP_SECONDS);
+    List<String> commands = mirror.transport.commands();
+    while (commands.lastIndexOf("name") < lastRestoreIn(commands)) {
+      assertTrue(System.nanoTime() < deadline, "the mirror must be asked to confirm: " + commands);
+      Thread.sleep(10L);
+      commands = mirror.transport.commands();
+    }
+    invokeFenceResponse(mirror);
+    while (mirror.awaitsMissedMoves()) {
+      assertTrue(System.nanoTime() < deadline, "the reply must end the restore of the mirror");
+      Thread.sleep(10L);
+    }
+    assertTrue(mirror.isLoaded(), "the mirror has the board");
+  }
+
+  private static int lastRestoreIn(List<String> commands) {
+    for (int index = commands.size() - 1; index >= 0; index--) {
+      String command = commands.get(index);
+      if (command.startsWith("loadsgf ") || command.startsWith("set_position")) return index;
+    }
+    return -1;
   }
 
   private static void invokeCheckEngineAlive(EngineManager manager) throws Exception {
@@ -2627,7 +2686,27 @@ class LeelazAutomaticRestartConvergenceTest {
     }
 
     @Override
-    public void close() {
+    public void close() throws Exception {
+      try {
+        awaitRestoreWorker();
+      } finally {
+        restoreGlobals();
+      }
+    }
+
+    /** All boards share the worker, so one that still waits for an engine holds up later tests. */
+    private static void awaitRestoreWorker() throws Exception {
+      Field field = Board.class.getDeclaredField("HISTORY_RESTORE_EXECUTOR");
+      field.setAccessible(true);
+      try {
+        // Less than the time that a restore waits for an engine that does not reply.
+        ((ExecutorService) field.get(null)).submit(() -> {}).get(5, TimeUnit.SECONDS);
+      } catch (TimeoutException stillWaiting) {
+        throw new AssertionError("a restore of this test still waits for its engine", stillWaiting);
+      }
+    }
+
+    private void restoreGlobals() {
       Lizzie.config = previousConfig;
       Lizzie.frame = previousFrame;
       Lizzie.gtpConsole = previousConsole;
