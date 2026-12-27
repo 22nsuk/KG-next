@@ -415,7 +415,7 @@ public class GtpConsolePane extends JDialog {
     String[] moveParams = command.split("\\s+");
     String commandName = moveParams[0].toLowerCase(Locale.ROOT);
 
-    if (EngineGamePresentation.current().playing()) {
+    if (EngineGamePresentation.current().startingOrPlaying()) {
       this.setDocs(
           resourceBundle.getString("GtpConsolePane.isEngineGame") + "\r\n",
           new Color(255, 255, 0),

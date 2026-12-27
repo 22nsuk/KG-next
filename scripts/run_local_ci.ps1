@@ -3,7 +3,7 @@ param(
   [string]$Profile = 'All',
   [ValidateSet('All', 'Repository', 'Scripts', 'Java', 'Desktop', 'DesktopRaces', 'EngineProcess', 'TensorRtUi')]
   [string]$Group = 'All',
-  [ValidateSet('All', 'Engine', 'Lifecycle', 'Races', 'Rest')]
+  [ValidateSet('All', 'Engine', 'Lifecycle-1', 'Lifecycle-2', 'Rest', 'Races')]
   [string]$Part = 'All',
   [switch]$DryRun,
   [switch]$RequireClean,
