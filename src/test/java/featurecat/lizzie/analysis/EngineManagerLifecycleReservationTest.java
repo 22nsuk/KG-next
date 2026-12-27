@@ -3014,9 +3014,13 @@ class EngineManagerLifecycleReservationTest {
     assertNotAskedAgain(game, "A", asked);
   }
 
-  /** What was to ask has run before. A request goes out on this thread, ahead of the last command. */
+  /**
+   * A restore ends on a thread of its own, and what it asks for goes out on the event thread. The
+   * engine reads the last command after that. During a restore it would not be taken.
+   */
   private static void assertNotAskedAgain(PairGame game, String engine, int asked)
       throws Exception {
+    RunningPair.restoreQueue().submit(() -> {}).get(15, TimeUnit.SECONDS);
     SwingUtilities.invokeAndWait(() -> {});
     int known = game.told(engine, "known_command").size();
     game.created.get(engine).sendCommand("known_command");
@@ -3122,12 +3126,9 @@ class EngineManagerLifecycleReservationTest {
 
       // Both engines read nothing else once they are asked for one more move.
       int expected = asked + (acceptsRules ? 1 : 0);
-      // This reply comes after the one that ends the restore, however late that is.
-      CountDownLatch restored = new CountDownLatch(1);
-      game.created.get("B").sendCommandWithResponseForTest("version", restored::countDown);
-      awaitCondition(
-          () -> restored.getCount() == 0 || game.timesAsked("A") > expected, game::toString, 15);
-      // The end of the restore has the primary asked on this thread.
+      // The thread that waits for the last reply also ends the restore, and only then has the
+      // primary asked, in an event of its own.
+      RunningPair.restoreQueue().submit(() -> {}).get(15, TimeUnit.SECONDS);
       SwingUtilities.invokeAndWait(() -> {});
       game.created.get("A").sendCommand("known_command");
       awaitCondition(
@@ -3239,7 +3240,19 @@ class EngineManagerLifecycleReservationTest {
         });
   }
 
+  /** A change has failed before its thread lets go of the engines and brings back the pair. */
   private static void awaitTheEndOfMissedMoveRestores(PairGame game) throws Exception {
+    awaitTheReturnToTheEngineBefore(game.pair.manager);
+    java.util.Set<String> changes =
+        java.util.Set.of(
+            "change of the engines", "lizzie-engine-switch-synchronization",
+            "lizzie-automatic-engine-restart");
+    awaitCondition(
+        () ->
+            Thread.getAllStackTraces().keySet().stream()
+                .noneMatch(thread -> thread.isAlive() && changes.contains(thread.getName())),
+        game::toString,
+        15);
     awaitCondition(
         () -> {
           try {
