@@ -390,24 +390,60 @@ class PositionConfirmedAnalysisTest {
   }
 
   @Test
-  void capturedMirrorFailureFailsWholeRestore() throws Exception {
+  void aRestoreGoesOnWithoutTheCapturedMirrorThatRefusesIt() throws Exception {
     try (Fixture fixture = new Fixture(true)) {
-      AtomicBoolean success = new AtomicBoolean();
-      AtomicBoolean failure = new AtomicBoolean();
+      CountDownLatch success = new CountDownLatch(1);
       Leelaz.PositionRestore restore = fixture.engine.capturePositionRestore(fixture.mirror);
       restore.execute(
           () -> {
             fixture.engine.sendCommandNoLeelaz2("clear_board");
             fixture.mirror.sendCommandNoLeelaz2("clear_board");
           });
-      restore.confirm(() -> success.set(true), detail -> failure.set(true));
+      restore.confirm(success::countDown, detail -> fail("the engine has the board: " + detail));
 
       fixture.respond(0, "=");
       fixture.respond(1, "=");
       fixture.respondMirror(0, "?");
 
-      assertFalse(success.get());
-      assertTrue(failure.get());
+      assertFalse(fixture.mirror.isLoaded());
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+      while (fixture.transport.commands().size() < 3 && System.nanoTime() < deadline) {
+        Thread.sleep(1L);
+      }
+      assertEquals(List.of("clear_board", "name", "name"), fixture.transport.commands());
+      assertEquals(1, success.getCount(), "it has not confirmed the board on its own yet");
+      fixture.respond(2, "=");
+      assertTrue(success.await(5, TimeUnit.SECONDS));
+      assertTrue(fixture.engine.isLoaded());
+    }
+  }
+
+  /** Only the owner of another restore is late then, and no engine is to blame. */
+  @Test
+  void enginesThatHaveTheBoardStayInUseWhenTheTimeIsUp() throws Exception {
+    ShortTimeoutLeelaz engine = new ShortTimeoutLeelaz();
+    engine.timeoutMillis.set(500L);
+    try (Fixture fixture = new Fixture(engine, true)) {
+      Leelaz.PositionRestore open = engine.capturePositionRestore(fixture.mirror);
+      open.execute(
+          () -> {
+            engine.sendCommandNoLeelaz2("clear_board");
+            fixture.mirror.sendCommandNoLeelaz2("clear_board");
+          });
+      CountDownLatch failure = new CountDownLatch(1);
+      engine.confirmUnchangedEngines(
+          fixture.mirror,
+          () -> fail("the other restore is still open"),
+          detail -> failure.countDown());
+      for (int index = 0; index < 2; index++) {
+        fixture.respond(index, "=");
+        fixture.respondMirror(index, "=");
+      }
+
+      assertTrue(failure.await(5, TimeUnit.SECONDS));
+      assertTrue(engine.isLoaded());
+      assertTrue(fixture.mirror.isLoaded());
+      open.cancel();
     }
   }
 

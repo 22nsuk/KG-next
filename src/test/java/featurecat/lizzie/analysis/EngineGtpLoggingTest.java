@@ -21,6 +21,7 @@ import featurecat.lizzie.logging.LoggingChildProcess;
 import featurecat.lizzie.logging.LoggingLimits;
 import featurecat.lizzie.logging.LoggingRuntime;
 import featurecat.lizzie.logging.LoggingSettings;
+import featurecat.lizzie.logging.SharedDiagnosticLogs;
 import featurecat.lizzie.logging.TraceScope;
 import featurecat.lizzie.logging.WorkDirectoryResolution;
 import featurecat.lizzie.rules.Board;
@@ -702,7 +703,10 @@ class EngineGtpLoggingTest {
 
   private String readApp() throws Exception {
     Path file = tempDir.resolve("logs/app.log");
-    return Files.isRegularFile(file) ? Files.readString(file, StandardCharsets.UTF_8) : "";
+    // The random proof of a record can spell a short private name by chance.
+    return Files.isRegularFile(file)
+        ? SharedDiagnosticLogs.withoutRecordProofs(Files.readString(file, StandardCharsets.UTF_8))
+        : "";
   }
 
   private String privateLaunchCommand() throws Exception {
