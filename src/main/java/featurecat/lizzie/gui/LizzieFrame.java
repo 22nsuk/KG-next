@@ -6380,6 +6380,7 @@ public class LizzieFrame extends JFrame {
 
   /** Every game against the engine begins here. The moves that were made before are not its own. */
   void beginGame(boolean byAnalysis) {
+    Leelaz.forgetMoveOfEarlierGame();
     gameHasMoves = false;
     if (byAnalysis) isAnaPlayingAgainstLeelaz = true;
     else isPlayingAgainstLeelaz = true;

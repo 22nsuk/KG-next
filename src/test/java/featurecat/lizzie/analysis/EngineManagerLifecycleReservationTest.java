@@ -3953,6 +3953,92 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** The move is there, made by the user after the game has ended while the engine was thinking. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aGameDoesNotAskForTheMoveThatAnEarlierOneHasLeft(
+      boolean repliesBefore, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      theEngineThinks(game, true, "none");
+      BoardHistoryNode node = Lizzie.board.getHistory().getCurrentHistoryNode();
+      SwingUtilities.invokeAndWait(() -> Lizzie.frame.stopAiPlayingAndPolicy());
+      if (repliesBefore) {
+        game.replies("A", "R4");
+        game.awaitEverywhere(PairGame.shown());
+      }
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.place(15, 15, Stone.WHITE));
+      goesOnWithTheGame(game, "genmove", false);
+      if (!repliesBefore) game.replies("A", "R4");
+      game.awaitEverywhere(PairGame.shown());
+      takeBack(2);
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.nextMove(true));
+      assertSame(node, Lizzie.board.getHistory().getCurrentHistoryNode());
+      game.awaitEverywhere(PairGame.shown());
+      assertNotAskedAgain(game, "A", 1);
+      assertEquals(1, node.numberOfChildren());
+
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.nextMove(true));
+      game.userPlays(2, 5);
+      game.awaitAsked("A", 2);
+      theEnginesAnswer(game, "none", 2);
+    }
+  }
+
+  /** It still thinks about the same position, and a second request would have it play twice. */
+  @Test
+  void anEngineThinksOnWhenTheGameEndsAndGoesOnFromTheSamePosition(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      theEngineThinks(game, true, "none");
+      SwingUtilities.invokeAndWait(() -> Lizzie.frame.stopAiPlayingAndPolicy());
+      goesOnWithTheGame(game, "genmove", true);
+      SwingUtilities.invokeAndWait(() -> {});
+      theEnginesAnswer(game, "none", 1);
+    }
+  }
+
+  /** The engine is asked again for the same move, which costs its share of the clock once. */
+  @ParameterizedTest
+  @CsvSource({
+    "steps, time_settings 0 30 5, W 30 4, W 30 3",
+    "steps, kata-time_settings fischer 60 5, W 65.00 0, W 70.00 0",
+    "moves again, time_settings 0 30 5, W 30 4, W 30 3",
+    "moves again, kata-time_settings fischer 60 5, W 65.00 0, W 70.00 0"
+  })
+  void anEngineGetsTheSameTimeWhenTheUserComesBack(
+      String way, String clock, String first, String second,
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      featurecat.lizzie.rules.EngineCountDown countDown =
+          new featurecat.lizzie.rules.EngineCountDown();
+      assertTrue(countDown.setEngineCountDown(clock, Lizzie.leelaz));
+      countDown.initialize(false);
+      game.pair.manager.playingAgainstHumanEngineCountDown = countDown;
+      game.userPlays(2, 2);
+      List<String> times = new ArrayList<>(List.of("time_left " + first));
+      for (int asked = 1; asked < 4; asked++) {
+        game.awaitAsked("A", asked);
+        for (int tick = 0; tick < 300; tick++) countDown.countDownCentiseconds();
+        takeBack(1);
+        game.replies("A", "R4");
+        game.awaitEverywhere("{}");
+        if (way.equals("steps")) SwingUtilities.invokeAndWait(() -> Lizzie.board.nextMove(true));
+        else game.userPlays(2, 2);
+        times.add("time_left " + first);
+      }
+      game.awaitAsked("A", 4);
+      assertEquals(times, game.told("A", "time_left"));
+      game.replies("A", "Q16");
+      game.awaitEverywhere("{C17=B, Q16=W}");
+      game.userPlays(3, 3);
+      game.awaitAsked("A", 5);
+      times.add("time_left " + second);
+      assertEquals(times, game.told("A", "time_left"));
+      game.replies("A", "R4");
+      game.awaitEverywhere("{C17=B, D16=B, Q16=W, R4=W}");
+    }
+  }
+
   /** The engine is asked for the move after C17. */
   private static void theEngineThinks(PairGame game, boolean clock, String beside)
       throws Exception {
