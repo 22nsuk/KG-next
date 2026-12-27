@@ -5597,6 +5597,40 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** The secondary was chosen for a copy of the analysis, and ends before both are queued. */
+  @ParameterizedTest
+  @CsvSource({"has just died", "dies"})
+  void anAnalysisGoesOutAloneWhenItsPartnerEndsBeforeItGetsTheCopy(
+      String how, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      OrderedStartLeelaz gone = game.created.get("B");
+      SwingUtilities.invokeAndWait(() -> Lizzie.frame.isPlayingAgainstLeelaz = false);
+      game.userPlays(2, 2);
+      game.awaitEverywhere("{C17=B}");
+      assertEquals(List.of(), game.told("A", "kata-analyze"));
+      CountDownLatch ended = new CountDownLatch(1);
+      gone.onAnalysisCopy =
+          () -> {
+            try {
+              // One that ends while the board is sent would fail the restore of both.
+              awaitCondition(() -> !hasPendingRestore(Lizzie.leelaz) && !hasPendingRestore(gone));
+              end(game, gone, how);
+            } catch (Exception failure) {
+              throw new AssertionError(failure);
+            }
+            ended.countDown();
+          };
+      SwingUtilities.invokeAndWait(EngineManagerLifecycleReservationTest::theUserAnalyzes);
+      assertTrue(ended.await(15, TimeUnit.SECONDS), game::toString);
+      awaitCondition(
+          () -> !game.told("A", "kata-analyze").isEmpty(), () -> "no analysis, " + game, 8);
+      awaitQuiet(game, "A");
+      assertEquals(1, game.told("A", "kata-analyze").size(), game::toString);
+      assertEquals(List.of(), game.told("B", "kata-analyze"));
+      assertTrue(Lizzie.leelaz.isLoaded());
+    }
+  }
+
   /** The same for a change of the engines, whether another one is beside it or not. */
   @ParameterizedTest
   @CsvSource({
@@ -5846,6 +5880,16 @@ class EngineManagerLifecycleReservationTest {
   private static void theUserAnalyzes() {
     Lizzie.leelaz.notPondering();
     Lizzie.frame.togglePonderMannul();
+  }
+
+  /** From the moment that a restore is captured until it has ended. */
+  private static boolean hasPendingRestore(Leelaz engine) {
+    try {
+      Object lineage = lineageOf(engine);
+      return lineage != null && ((AtomicInteger) getField(lineage, "pendingRestoreOwners")).get() > 0;
+    } catch (ReflectiveOperationException failure) {
+      throw new AssertionError(failure);
+    }
   }
 
   private static boolean awaitsRestore(Leelaz engine) {
@@ -16797,6 +16841,24 @@ class EngineManagerLifecycleReservationTest {
     @Override
     public boolean canSetAnalysisWideRootNoise() {
       return !refusesParameters && super.canSetAnalysisWideRootNoise();
+    }
+
+    /** Once, when this engine was chosen for a copy of an analysis, before that is queued. */
+    private volatile Runnable onAnalysisCopy;
+
+    @Override
+    public boolean supportsRootTreeReuse() {
+      Runnable once = onAnalysisCopy;
+      if (once != null
+          && StackWalker.getInstance()
+              .walk(
+                  frames ->
+                      frames.anyMatch(
+                          frame -> frame.getMethodName().equals("prepareDefaultMirroredCommand")))) {
+        onAnalysisCopy = null;
+        once.run();
+      }
+      return super.supportsRootTreeReuse();
     }
 
     /** Once, when a start has read the board for the last time. */

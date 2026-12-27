@@ -13138,6 +13138,27 @@ public class Leelaz {
                   readBoardGmaResponseBinding,
                   defaultMirrorMustRemainAbsent,
                   admittedPda);
+      // The other one may have ended since it was chosen, and nobody would send this again. An
+      // analysis leaves the board alone, so that of this engine does without the other one.
+      if (!enqueued
+          && atomicallyMirrored
+          && mirroredEngine.hasEnded()
+          && isOrdinaryPositionAnalysisCommand(command)) {
+        mirroredEngine = null;
+        enqueued =
+            enqueueOrdinaryCommand(
+                command,
+                onResponse,
+                onSendFailure,
+                failOnSendError || foregroundRestoreCommandSession.get() != null,
+                settlement,
+                rejectForExclusiveWinner,
+                true,
+                false,
+                readBoardGmaResponseBinding,
+                true,
+                admittedPda);
+      }
     } else {
       synchronized (engineRulesLock) {
         if (!isCurrentEngineRulesOperationLocked(rulesOperation)
