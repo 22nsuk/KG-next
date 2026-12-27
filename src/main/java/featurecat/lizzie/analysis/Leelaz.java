@@ -621,7 +621,7 @@ public class Leelaz {
   private volatile AwaitedEngineMove awaitedMoveReply;
   private static final Object WEB_TRIAL_GENMOVE_ADMISSION = new Object();
   // Only new desktop requests consult this claim, never commands already admitted to the queue.
-  private static Leelaz enteringWebTrialEngine;
+  private static volatile Leelaz enteringWebTrialEngine;
   private volatile boolean admittingDesktopGenmove;
 
   public ArrayList<Double> heatPolicy = new ArrayList<Double>();
@@ -2928,12 +2928,16 @@ public class Leelaz {
   void runWhenLifecycleIsFree(Runnable action) {
     synchronized (engineArbitrationLock()) {
       if (!isLifecycleFreeLocked()) {
-        if (lifecycleWaiters == null) lifecycleWaiters = new ArrayList<>();
-        lifecycleWaiters.add(action);
+        awaitLifecycleLocked(action);
         return;
       }
     }
     action.run();
+  }
+
+  private void awaitLifecycleLocked(Runnable action) {
+    if (lifecycleWaiters == null) lifecycleWaiters = new ArrayList<>();
+    lifecycleWaiters.add(action);
   }
 
   /**
@@ -3112,7 +3116,10 @@ public class Leelaz {
           Leelaz primary = Lizzie.leelaz;
           if (primary != null) primary.runLifecycleWaiters();
           EngineManager manager = Lizzie.engineManager;
-          if (manager != null) manager.stopRemovedEngines();
+          if (manager == null) return;
+          List<Leelaz> engines = manager.engineList;
+          if (engines != null) engines.forEach(Leelaz::runLifecycleWaiters);
+          manager.stopRemovedEngines();
         });
   }
 
@@ -3304,6 +3311,46 @@ public class Leelaz {
    */
   LifecycleCompletionClaim tryBeginLifecycleCompletion(Object owner, Leelaz frozenMirror) {
     return LifecycleCompletionClaim.tryAcquire(this, owner, frozenMirror);
+  }
+
+  /**
+   * Like {@link #tryBeginLifecycleCompletion}, for an engine that is to get its own parameters
+   * back. If somebody else has this engine, returns null and runs {@code whenFree} once nobody has
+   * it any more, before the engine does anything else. That may be under engine locks, and yet
+   * another owner may have come first.
+   */
+  LifecycleCompletionClaim beginParameterRestore(
+      EngineGameParameterSession parameters, Runnable whenFree) {
+    synchronized (engineArbitrationLock()) {
+      LifecycleCompletionClaim claim = tryBeginLifecycleCompletion(parameters, null);
+      if (claim == null) awaitLifecycleLocked(whenFree);
+      return claim;
+    }
+  }
+
+  /**
+   * Whether an action of the user interface has reserved this engine, such as an open window, and no
+   * change of the engines has. It keeps others from another use of the engine, and leaves the
+   * engine as it is.
+   */
+  private boolean isHeldByUserInterfaceLocked() {
+    return exclusiveGtpLifecycleTransition
+        && exclusiveGtpLifecycleDepth <= engineModeReservations
+        && exclusiveGtpSession == null
+        && enteringWebTrialEngine != this
+        && !isWebTrialEngineBusy();
+  }
+
+  /**
+   * Runs {@code action} once nobody has this engine reserved, which takes no board from others until
+   * then; returns false, and does not run it, if that is so already. It should only schedule.
+   */
+  public boolean runAfterReservation(Runnable action) {
+    synchronized (engineArbitrationLock()) {
+      if (!exclusiveGtpLifecycleTransition) return false;
+      awaitLifecycleLocked(action);
+      return true;
+    }
   }
 
   /**
@@ -17554,10 +17601,14 @@ public class Leelaz {
     }
   }
 
-  private void endEngineModeReservation() {
+  /** As one step: with the count of the last one, the next owner would look like a window. */
+  private void endEngineModeReservation(Object owner) {
+    boolean ended;
     synchronized (engineArbitrationLock()) {
       engineModeReservations--;
+      ended = releaseExclusiveGtpLifecycleTransition(owner);
     }
+    if (ended) afterExclusiveGtpLifecycleTransition();
   }
 
   private boolean beginExclusiveGtpLifecycleTransition(Object owner) {
@@ -17641,11 +17692,16 @@ public class Leelaz {
   }
 
   private void endExclusiveGtpLifecycleTransition(Object owner) {
+    if (releaseExclusiveGtpLifecycleTransition(owner)) afterExclusiveGtpLifecycleTransition();
+  }
+
+  /** Returns whether the owner does not have this engine any more. */
+  private boolean releaseExclusiveGtpLifecycleTransition(Object owner) {
     boolean ended = false;
     synchronized (engineArbitrationLock()) {
       synchronized (commandQueue()) {
         if (!exclusiveGtpLifecycleTransition || exclusiveGtpLifecycleOwner != owner) {
-          return;
+          return false;
         }
         exclusiveGtpLifecycleDepth--;
         if (exclusiveGtpLifecycleDepth <= 0) {
@@ -17662,11 +17718,13 @@ public class Leelaz {
         }
       }
     }
-    if (ended) {
-      Menu.requestBreadthAdmissionRefresh();
-      runLifecycleWaiters();
-      trySendCommandFromQueue();
-    }
+    return ended;
+  }
+
+  private void afterExclusiveGtpLifecycleTransition() {
+    Menu.requestBreadthAdmissionRefresh();
+    runLifecycleWaiters();
+    trySendCommandFromQueue();
   }
 
   private boolean rejectNewExclusiveWorkDuringGtpLease() {
@@ -17866,7 +17924,9 @@ public class Leelaz {
         || hasLifecycleCompletionOwnedByOtherLocked(allowedLifecycleOwner)
         || (exclusiveGtpLifecycleTransition
             && (allowedLifecycleOwner == null
-                || exclusiveGtpLifecycleOwner != allowedLifecycleOwner))
+                || exclusiveGtpLifecycleOwner != allowedLifecycleOwner)
+            && !(allowedLifecycleOwner instanceof EngineGameParameterSession
+                && isHeldByUserInterfaceLocked()))
         || exclusiveGtpSession != null;
   }
   private boolean hasConflictingBoardSyncRestoreWorkLocked() {
@@ -19731,9 +19791,9 @@ public class Leelaz {
       }
       if (reservedEngine != null) {
         try {
-          reservedEngine.endExclusiveGtpLifecycleTransition(owner);
+          if (isCounted) reservedEngine.endEngineModeReservation(owner);
+          else reservedEngine.endExclusiveGtpLifecycleTransition(owner);
         } finally {
-          if (isCounted) reservedEngine.endEngineModeReservation();
           if (webTrialEntry) releaseWebTrialEntry();
         }
       }
