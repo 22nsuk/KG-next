@@ -3108,7 +3108,7 @@ public class EngineManager {
     Lizzie.frame.removeInput(true);
     LizzieFrame.winrateGraph.resetMaxScoreLead();
     Lizzie.frame.isPlayingAgainstLeelaz = false;
-    Lizzie.frame.isAnaPlayingAgainstLeelaz = false;
+    Lizzie.frame.endGameByAnalysis();
     Leelaz.isGamePaused = false;
     Lizzie.config.isAutoAna = false;
     Lizzie.board.isPkBoard = true;
@@ -16908,7 +16908,8 @@ public class EngineManager {
 
   /** Whether a game has ended whose engines take nothing yet, and no other one has begun. */
   public static boolean isEndedEngineGameWindingUp() {
-    return activeEngineGameTransaction == null && engineGameNotWoundUp() != null;
+    EngineGameOwnerTransaction game = engineGameNotWoundUp();
+    return game != null && game != activeEngineGameTransaction;
   }
 
   /**

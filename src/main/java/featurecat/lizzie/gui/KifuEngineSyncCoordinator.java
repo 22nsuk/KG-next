@@ -25,8 +25,11 @@ final class KifuEngineSyncCoordinator {
 
     AttemptResult synchronize();
 
-    /** What the last attempt has sent, as the user may go to another position in between. */
-    default Board.FrozenPrimaryPosition sentPosition() {
+    /**
+     * What the last attempt has sent, as the user may go to another position in between. Null if no
+     * game waits for it: then the engine is asked until it takes the position.
+     */
+    default Board.FrozenPrimaryPosition awaitedPosition() {
       return null;
     }
 
@@ -48,7 +51,7 @@ final class KifuEngineSyncCoordinator {
 
   private static final long INITIAL_RETRY_DELAY_MILLIS = 250L;
   private static final long MAX_RETRY_DELAY_MILLIS = 5_000L;
-  /** An engine that refuses the same position that often in a row is not asked again. */
+  /** A game does not wait for an engine that refuses the same position that often in a row. */
   private static final int MAX_REFUSALS = 5;
 
   private record Refusals(Board.FrozenPrimaryPosition position, int inARow) {
@@ -125,7 +128,7 @@ final class KifuEngineSyncCoordinator {
       }
     } catch (RuntimeException failure) {
       if (ExactSnapshotEngineRestore.isRefusalOfTheEngine(failure)) {
-        refusals = before.andOf(request.sentPosition());
+        refusals = before.andOf(request.awaitedPosition());
       }
       if (refusals.areTooMany()
           || ExactSnapshotEngineRestore.isPermanentPositionRestoreFailure(failure)) {

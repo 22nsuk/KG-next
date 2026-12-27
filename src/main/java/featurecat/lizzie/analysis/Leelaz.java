@@ -3413,6 +3413,22 @@ public class Leelaz {
   }
 
   /**
+   * Runs {@code action} once a start has let go of this engine that has looked at the board for the
+   * last time; returns false, and does not run it, if there is none. The engine drops the moves
+   * until then. Before, the start itself brings what the user does, and would leave a board that
+   * waits here, as one of another size, to whoever has opened it. To be called with the lock of the
+   * board, and {@code action} should only schedule.
+   */
+  public boolean runAfterConfirmation(Runnable action) {
+    synchronized (engineArbitrationLock()) {
+      LifecycleCompletionClaim start = lifecycleCompletionClaim;
+      if (start == null || !start.hasLeftTheBoard()) return false;
+      awaitLifecycleLocked(action);
+      return true;
+    }
+  }
+
+  /**
    * Whether this engine was ended on purpose, as after a failure to get its parameters back, and is
    * not being started again. One that ended by itself may still be.
    */
@@ -3420,6 +3436,11 @@ public class Leelaz {
     synchronized (engineArbitrationLock()) {
       return isNormalEnd && !started && isLifecycleFreeLocked();
     }
+  }
+
+  /** Whether this process has not ended by itself. */
+  static boolean wasStoppedByTheApp(Object incarnation) {
+    return incarnation instanceof ReaderStreamBinding binding && binding.stoppedByTheApp;
   }
 
   /** This process has not confirmed its board, and takes none until it is started again. */
@@ -5367,7 +5388,7 @@ public class Leelaz {
       if (cancelsStart && binding.startupDiagnostic != null) binding.startupDiagnostic.cancel();
       binding.readerShutdownRequested = true;
       binding.closeAnalysisModelLookup();
-      binding.normalExitRequested |= normalExitRequested;
+      if (normalExitRequested) binding.requestNormalExit();
       boolean ownsTransportClose = !binding.transportCloseClaimed;
       binding.transportCloseClaimed = true;
       return new ReaderExecutorSnapshot(
@@ -5385,7 +5406,7 @@ public class Leelaz {
       binding.forceCloseClaimed = true;
       binding.readerShutdownRequested = true;
       binding.closeAnalysisModelLookup();
-      binding.normalExitRequested = true;
+      binding.requestNormalExit();
       // A force claimant always owns one exact escalation. It owns shared physical-close
       // bookkeeping only when no graceful/terminal claimant got there first.
       boolean ownsPhysicalClose = !binding.transportCloseClaimed;
@@ -6319,6 +6340,8 @@ public class Leelaz {
     private boolean transportCloseClaimed;
     private boolean forceCloseClaimed;
     private volatile boolean normalExitRequested;
+    /** Unlike the above, not if the engine had ended by itself before. */
+    private volatile boolean stoppedByTheApp;
     private RestartBootstrapReceipt restartBootstrapReceipt;
     /** Serializes ownership replacement with one short parser-side state publication. */
     private final ReentrantLock analysisOutputMutationLock = new ReentrantLock();
@@ -6427,6 +6450,11 @@ public class Leelaz {
       Throwable failure = terminalFailure;
       while (failure != null && !(failure instanceof IOException)) failure = failure.getCause();
       return stdoutEnded || failure != null;
+    }
+
+    private void requestNormalExit() {
+      if (!normalExitRequested && !endedByItself()) stoppedByTheApp = true;
+      normalExitRequested = true;
     }
 
     /**
@@ -15834,6 +15862,10 @@ public class Leelaz {
                 commandLine, safeFailureDetail(e, e.getClass().getSimpleName()), e, diagnosticVisibility);
         Throwable cleanupFailure = e;
         if (!physicalWriteCompleted) {
+          // Nobody replies to it.
+          if (outputBinding != null && outputBinding.moveRequest == pendingHandler) {
+            outputBinding.moveRequest = null;
+          }
           queuedCommand.failAnalysisStateLineageAfterSendFailure();
           // Publish delivery failure before any diagnostic or stream-recovery callback can throw.
           // Startup workers may be waiting on this exact write and must never strand their lease.
@@ -20488,9 +20520,10 @@ public class Leelaz {
     private boolean captureTheBoardIfItChanged() {
       if (board == null) return false;
       synchronized (board) {
-        if (pendingRound.capturedFrame.matches(EngineManager.BoardFrame.capture(board))) {
-          return false;
-        }
+        boolean isShown =
+            pendingRound.capturedFrame.matches(EngineManager.BoardFrame.capture(board));
+        completionClaim.confirmedTheShownBoard = isShown;
+        if (isShown) return false;
         barriersEnded.set(false);
         beginBoardSynchronization();
         confirmedABoard = true;
@@ -20918,6 +20951,8 @@ public class Leelaz {
     private volatile AutomaticRestartOperation restart;
     private final AtomicBoolean fenceStarted = new AtomicBoolean(false);
     private final AtomicBoolean settled = new AtomicBoolean(false);
+    /** The engines have confirmed the board that is shown. Set with the lock of the board. */
+    private volatile boolean confirmedTheShownBoard;
     private int pendingBoardSyncCount;
     private boolean fenceSuccessPending;
     private Runnable deferredSuccess;
@@ -21090,6 +21125,11 @@ public class Leelaz {
     /** Set before release. Runs after every action that then follows the release. */
     synchronized void runAfterSettlement(Runnable action) {
       afterSettlement = action;
+    }
+
+    /** Whether this does not look at the board again, which it does after waiting for a restore. */
+    private synchronized boolean hasLeftTheBoard() {
+      return settled.get() || (confirmedTheShownBoard && pendingBoardSyncCount == 0);
     }
 
     boolean abandonBeforeFence() {
@@ -22878,8 +22918,8 @@ public class Leelaz {
   }
 
   /** A game begins, which does not wait for the move that an earlier one has left elsewhere. */
-  public static void forgetMoveOfEarlierGame() {
-    AwaitedEngineMove.forgetUnlessShown();
+  public static void leaveMoveOfEarlierGame() {
+    AwaitedEngineMove.gameBegins();
   }
 
   /** Whether the game stands still until the engine in front has chosen a move. */
@@ -22969,8 +23009,10 @@ public class Leelaz {
     boolean used = resigned || awaited.place(reply);
     if (!used) awaited.notUsed();
     synchronized (this) {
-      // The user may have begun an analysis since, or a game by analysis.
-      if (stopPonder && used && !resigned) isPondering = false;
+      // The game may be over, and the user may have begun an analysis since, or a game by analysis.
+      // As long as such a game goes on, the user's own turn is not analyzed.
+      boolean goesOn = used || Lizzie.frame.isPlayingAgainstLeelaz;
+      if (stopPonder && goesOn && !resigned) isPondering = false;
       // The user may have moved again in the meantime.
       if (unansweredMove == null) isThinking = false;
     }

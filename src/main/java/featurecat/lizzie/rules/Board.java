@@ -320,6 +320,7 @@ public class Board {
    * and is still to get it: it analyzes after that.
    */
   public synchronized boolean analyzesOnceTheEngineHasTheBoard() {
+    followsAnEndedEngineGame();
     if (!isEngineAlignmentPending() || pendingAlignment != lackedAlignment
         || pendingAlignment == leftAlignment || Lizzie.leelaz == null) return false;
     Lizzie.leelaz.Pondering();
@@ -413,18 +414,29 @@ public class Board {
   /**
    * To be called when the board has changed, before the engine is told. What it is told while it
    * still gets an earlier board ends up in the middle of that one, so it gets the board afterwards.
-   * The same goes for an engine that takes nothing yet, as an engine game is still wound up.
+   * The same goes for an engine that takes nothing yet, as an engine game is still wound up or a
+   * start has not let go of it.
    */
   private synchronized boolean followsAnEarlierBoard() {
     BoardHistoryList now = history;
     if (Lizzie.board != this || Lizzie.leelaz == null) return false;
     Runnable send = () -> sendLackedBoard(now);
     boolean waits =
-        EngineManager.isEndedEngineGameWindingUp()
-            && EngineManager.runOnceEngineGameIsWoundUp(send);
-    if (!waits && !Lizzie.leelaz.runAfterRestores(send)) return false;
+        (EngineManager.isEndedEngineGameWindingUp()
+                && EngineManager.runOnceEngineGameIsWoundUp(send))
+            || Lizzie.leelaz.runAfterConfirmation(send)
+            || Lizzie.leelaz.runAfterRestores(send);
+    if (!waits) return false;
     engineLacksTheBoard(now);
     return true;
+  }
+
+  /**
+   * For a step and for the analysis, which an engine may refuse as long as an ended engine game is
+   * wound up. It gets the board after that, and analyzes then.
+   */
+  private void followsAnEndedEngineGame() {
+    if (EngineManager.isEndedEngineGameWindingUp()) followsAnEarlierBoard();
   }
 
   /** Test seam: after history-overwrite mutation, before engine forwarding. */
@@ -3194,7 +3206,9 @@ public class Board {
     if (Lizzie.leelaz == null) return false;
     Lizzie.frame.moveWasMade();
     boolean follows =
-        (Lizzie.frame.isPlayingAgainstLeelaz || EngineManager.isEndedEngineGameWindingUp())
+        (Lizzie.frame.isPlayingAgainstLeelaz
+                || Lizzie.frame.isGameByAnalysis()
+                || EngineManager.isEndedEngineGameWindingUp())
             && followsAnEarlierBoard();
     if (isEngineAlignmentPending()) {
       if (!follows && !engineGamePlaying() && !Lizzie.leelaz.isInputCommand
@@ -4910,6 +4924,7 @@ public class Board {
   private HistoryNavigationMutation forwardSelectedHistoryNode(boolean specifyNextPlayer) {
     BoardHistoryNode node = history.getCurrentHistoryNode();
     boolean crossedSnapshot = node.requiresEngineSnapshot();
+    followsAnEndedEngineGame();
     if (crossedSnapshot || isEngineAlignmentPending()) {
       return restoreAfterHistoryStep(crossedSnapshot, true);
     }
@@ -5269,6 +5284,7 @@ public class Board {
         updateWinrate();
         history.setHead(targetNode);
         advanceContextRevision();
+        followsAnEndedEngineGame();
         restore =
             shouldRestoreAfterNavigation(true)
                 ? prepareHistoryNavigationRestore(false)
@@ -6386,6 +6402,7 @@ public class Board {
       }
       history.previous();
       advanceContextRevision();
+      followsAnEndedEngineGame();
       if (!needSync && !isHistoryAction(currentData)) {
         rebindAnalysisAfterUnplayedStep();
       } else if (!needSync
