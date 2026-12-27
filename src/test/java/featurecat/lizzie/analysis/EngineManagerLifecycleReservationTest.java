@@ -9459,6 +9459,108 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /**
+   * The other engine has confirmed the board of the first change, or did not, but that change hears
+   * of it only when the second one has ended. The engines belong to the second one then.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "A, restart, restart, confirms", "B, restart, restart, confirms",
+    "A, restart, restart, fails", "B, restart, restart, fails",
+    "A, restart, switch, confirms", "B, restart, switch, confirms",
+    "A, restart, switch, fails", "B, restart, switch, fails",
+    "A, switch, restart, confirms", "B, switch, restart, confirms",
+    "A, switch, restart, fails", "B, switch, restart, fails",
+    "A, restart, failed switch, confirms", "B, restart, failed switch, confirms"
+  })
+  void aSupersededChangeDoesNotTouchTheEnginesOfTheLaterOne(
+      String changed,
+      String first,
+      String second,
+      String how,
+      @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      EngineManager manager = game.pair.manager;
+      boolean primary = changed.equals("A");
+      OrderedStartLeelaz other = game.created.get(primary ? "B" : "A");
+      beginWithTwoStones(game);
+      AtomicReference<Runnable> late = new AtomicReference<>();
+      other.onLateOutcome =
+          (succeeds, fails) -> late.set(how.equals("fails") ? fails : succeeds);
+      if (first.equals("switch")) game.created.get("C").mayStart.countDown();
+      game.change(() -> change(manager, first, primary, 2));
+      awaitCondition(() -> late.get() != null, () -> "no confirmation, " + game, 15);
+
+      game.pair.manager.toldOfFailure.clear();
+      long token = manager.engineSwitchUiSnapshot(primary).token();
+      if (second.endsWith("switch")) game.created.get("C").mayStart.countDown();
+      if (second.startsWith("failed")) {
+        String java = game.pair.command.substring(0, game.pair.command.indexOf(" -cp "));
+        game.created.get("C").setEngineCommand(java + " -version");
+      }
+      game.change(() -> change(manager, second, primary, 2));
+      awaitCondition(
+          () -> manager.engineSwitchUiSnapshot(primary).token() > token,
+          () -> "no second change, " + game,
+          15);
+      EngineManager.EngineSwitchUiPhase ends =
+          second.startsWith("failed")
+              ? EngineManager.EngineSwitchUiPhase.FAILED
+              : EngineManager.EngineSwitchUiPhase.ACTIVE;
+      awaitPhase(game, primary, ends);
+      if (second.startsWith("failed")) awaitTheReturnToTheEngineBefore(manager);
+      awaitCondition(
+          () -> Lizzie.leelaz.isLoaded() && Lizzie.leelaz2.isLoaded(),
+          () -> "not in use after the second change, " + game,
+          15);
+      List<String> told = List.copyOf(game.pair.manager.toldOfFailure);
+
+      try {
+        late.get().run();
+      } catch (IllegalStateException superseded) {
+        // A switch tells its caller as well.
+        assertTrue(superseded.getMessage().contains("superseded"), superseded::toString);
+      }
+      Thread.sleep(300L);
+      assertTrue(Lizzie.leelaz.isLoaded(), () -> "the primary is out of use, " + game);
+      assertTrue(Lizzie.leelaz2.isLoaded(), () -> "the secondary is out of use, " + game);
+      assertEquals(ends, phase(game, primary));
+      assertEquals(told, game.pair.manager.toldOfFailure);
+      awaitCondition(
+          () -> game.created.values().stream().allMatch(Leelaz::isLifecycleFree),
+          () -> "somebody still has an engine, " + game,
+          15);
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.place(9, 9, Stone.BLACK));
+      awaitTheBoardEverywhere(game);
+    }
+  }
+
+  private static void change(EngineManager manager, String how, boolean primary, int to) {
+    if (how.endsWith("switch")) manager.switchEngine(to, primary);
+    else if (primary) manager.reStartEngine();
+    else manager.reStartEngine2();
+  }
+
+  /** Nothing came after this change, so its own failure takes the engine out of use. */
+  @ParameterizedTest
+  @ValueSource(strings = {"A", "B"})
+  void aRestartWhoseLastStepFailsHasFailed(
+      String name, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      OrderedStartLeelaz engine = game.created.get(name);
+      boolean primary = name.equals("A");
+      beginWithTwoStones(game);
+      game.pair.manager.toldOfFailure.clear();
+      engine.failsAtTheEnd = true;
+      game.change(() -> change(game.pair.manager, "restart", primary, 0));
+      awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.FAILED);
+      awaitCondition(() -> !engine.isLoaded(), () -> "still in use, " + game, 15);
+      awaitCondition(() -> game.pair.manager.toldOfFailure.equals(List.of(name)), game::toString);
+      awaitCondition(engine::isLifecycleFree, () -> "still restarting, " + game, 15);
+    }
+  }
+
   /** The secondary is still waited for when either has gone that the change was made for. */
   @ParameterizedTest
   @ValueSource(strings = {"turns it off", "loses it", "restarts the secondary"})
@@ -23357,15 +23459,42 @@ class EngineManagerLifecycleReservationTest {
         Leelaz mirror, Runnable onSuccess, java.util.function.Consumer<String> onFailure) {
       Runnable before = beforeConfirmation;
       Runnable after = afterConfirmation;
+      var late = onLateOutcome;
       beforeConfirmation = afterConfirmation = null;
+      onLateOutcome = null;
       if (before != null) before.run();
       super.confirmBoardSynchronization(
           mirror,
           () -> {
             if (after != null) after.run();
-            onSuccess.run();
+            if (late == null) onSuccess.run();
+            else late.accept(onSuccess, () -> onFailure.accept("a late failure"));
           },
           onFailure);
+    }
+
+    /** Once, gets what a start does when the engine has confirmed, or did not, and may wait. */
+    private volatile java.util.function.BiConsumer<Runnable, Runnable> onLateOutcome;
+
+    /** Once, the last step of a restart of this engine fails. */
+    private volatile boolean failsAtTheEnd;
+
+    private void lastStep() {
+      if (!failsAtTheEnd) return;
+      failsAtTheEnd = false;
+      throw new IllegalStateException("controlled failure of the last step");
+    }
+
+    @Override
+    void initializeAfterExplicitRestartBoardSynchronization(boolean resumePonder) {
+      lastStep();
+      super.initializeAfterExplicitRestartBoardSynchronization(resumePonder);
+    }
+
+    @Override
+    void completeSecondaryExplicitRestartBoardSynchronization() {
+      lastStep();
+      super.completeSecondaryExplicitRestartBoardSynchronization();
     }
 
     @Override
@@ -23662,6 +23791,15 @@ class EngineManagerLifecycleReservationTest {
 
     /** How often the user was told that an engine is in use. */
     private final AtomicInteger refusals = new AtomicInteger();
+
+    /** The engines of which the user was told that a change has failed with them. */
+    private final List<String> toldOfFailure = new CopyOnWriteArrayList<>();
+
+    @Override
+    protected void showEngineSynchronizationFailure(Leelaz engine, String detail) {
+      toldOfFailure.add(engine == null ? "none" : engine.oriEnginename);
+      super.showEngineSynchronizationFailure(engine, detail);
+    }
 
     private TrustedUpdateEngineManager(List<Leelaz> engines) {
       super(engines);
