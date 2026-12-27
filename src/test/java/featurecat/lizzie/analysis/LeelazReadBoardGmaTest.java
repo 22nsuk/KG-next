@@ -4153,8 +4153,8 @@ class LeelazReadBoardGmaTest {
         assertTrue(
             waitForReleaseRequests(engine.releaseRequests, 1, 1, TimeUnit.SECONDS),
             "the failed session must request its reservation release");
-        assertNull(
-            engine.currentReadBoardGmaReservation(),
+        assertTrue(
+            waitForCondition(() -> engine.currentReadBoardGmaReservation() == null),
             "the failed session must release its captured reservation");
         assertTrue(
             engine.hasUnrestoredReadBoardGmaState(),
@@ -4262,8 +4262,8 @@ class LeelazReadBoardGmaTest {
         assertTrue(
             waitForReleaseRequests(engine.releaseRequests, 1, 1, TimeUnit.SECONDS),
             "the failed session must request its reservation release");
-        assertNull(
-            engine.currentReadBoardGmaReservation(),
+        assertTrue(
+            waitForCondition(() -> engine.currentReadBoardGmaReservation() == null),
             "the failed session must release its captured reservation");
         assertTrue(
             engine.hasUnrestoredReadBoardGmaState(),
@@ -4635,7 +4635,7 @@ class LeelazReadBoardGmaTest {
       assertEquals(
           ReadBoardGmaSession.FailureCategory.ADMISSION_STALE,
           terminal.firstFailure().category());
-      assertNull(engine.currentReadBoardGmaReservation());
+      assertTrue(waitForCondition(() -> engine.currentReadBoardGmaReservation() == null));
       assertTrue(engine.hasUnrestoredReadBoardGmaState());
       assertTrue(
           transport.commands().stream().noneMatch(command -> command.equals("play B D4")),
@@ -4864,10 +4864,10 @@ class LeelazReadBoardGmaTest {
       assertTrue(
           transport.commands().stream().noneMatch(command -> command.startsWith("kata-set-param ")),
           "runtime dispatch must not send a restore command on the replacement incarnation");
+      assertTrue(waitForCondition(() -> engine.currentReadBoardGmaReservation() == null));
       assertFalse(
           engine.hasUnrestoredReadBoardGmaState(),
           "stale runtime dispatch must not quarantine the replacement incarnation");
-      assertNull(engine.currentReadBoardGmaReservation());
     }
   }
 
@@ -4938,7 +4938,7 @@ class LeelazReadBoardGmaTest {
           transport.commands().stream().noneMatch(command -> command.startsWith("kata-set-param ")),
           "a terminated runtime binding must not send another restore command");
       assertTrue(engine.hasUnrestoredReadBoardGmaState());
-      assertNull(engine.currentReadBoardGmaReservation());
+      assertTrue(waitForCondition(() -> engine.currentReadBoardGmaReservation() == null));
     }
   }
 

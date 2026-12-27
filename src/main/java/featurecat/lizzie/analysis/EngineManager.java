@@ -421,7 +421,7 @@ public class EngineManager {
     private final AtomicBoolean rollbackFinished = new AtomicBoolean();
     private final AtomicBoolean retirementCompletionClaimed = new AtomicBoolean();
     private final AtomicBoolean retirementFinished = new AtomicBoolean();
-    private final CompletableFuture<Void> retirementCompleted = new CompletableFuture<>();
+    final CompletableFuture<Void> retirementCompleted = new CompletableFuture<>();
     private Runnable foregroundHandback;
     private volatile InitialEngineStartupSynchronization foregroundSynchronization;
     private final AtomicReference<EngineGameRetirementContinuation> retirementContinuation =
@@ -1979,8 +1979,12 @@ public class EngineManager {
           if (pendingEngineGameSave != save || save.saved) return;
           if (save.ownsCurrentHistory() && Lizzie.frame != null) {
             Lizzie.frame.addInput(true);
+            Leelaz mover = Lizzie.leelaz;
             changeEngIcoForEndPk();
+            // The other engine was not told the move that ended the game.
+            if (Lizzie.leelaz != mover) save.board.engineLacksTheBoard(save.history, null);
           }
+          save.board.sendEndedEngineGame(save.history);
           save.diagnosticVisibility.logFailure(
               ENGINE_LOG, "Completed engine game could not be saved", save.lastTarget, failure);
           showEngineGameSaveFailure(save.lastTarget, failure);
@@ -2028,6 +2032,7 @@ public class EngineManager {
     }
     if (!continued) {
       restoreUiAfterEngineGameStartAbort(finishedGameUi, null);
+      save.board.sendEndedEngineGame(save.history);
       return;
     }
 
@@ -2045,6 +2050,8 @@ public class EngineManager {
         Lizzie.frame.addInput(true);
         changeEngIcoForEndPk();
       }
+      // The next game of a match would have brought its own board.
+      save.board.sendEndedEngineGame(save.history);
       String message = save.completionMessage;
       if (save.sgfPath != null) {
         message += "," + resourceBundle.getString("EngineGameInfo.engineGameEndHintKifuPos")
@@ -12795,6 +12802,11 @@ public class EngineManager {
               if (explicitRestart && target.hasUnrestoredReadBoardGmaState()) {
                 target.completeReadBoardGmaRecoveryAfterBoardSync();
               }
+              // Before the analysis goes on, which the mark of an unconfirmed board holds back.
+              if (lifecycleRestore != null
+                  && lifecycleRestore.initialStartupSynchronization != null) {
+                lifecycleRestore.initialStartupSynchronization.completeRestartedEngineAlignment();
+              }
               if (explicitRestart) {
                 if (lifecycleRestore != null) {
                   lifecycleRestore.initializeAfterExplicitRestart(restartPonderIntent);
@@ -16507,9 +16519,16 @@ public class EngineManager {
     }
 
     private void completeConfirmedEngineAlignment() {
+      if (rulesPrimaryGeneration >= 0L
+          && Lizzie.capturePrimaryEngineGeneration(rulesPrimaryEngine) == rulesPrimaryGeneration) {
+        completeRestartedEngineAlignment();
+      }
+    }
+
+    /** A restart selects the same engine anew, which changes its generation. */
+    private void completeRestartedEngineAlignment() {
       if (!engineGameInitialization
-          && rulesPrimaryGeneration >= 0L
-          && Lizzie.capturePrimaryEngineGeneration(rulesPrimaryEngine) == rulesPrimaryGeneration
+          && Lizzie.leelaz == rulesPrimaryEngine
           && rulesPrimaryEngine.isStillBeside(rulesMirrorEngine)) {
         board.completeEngineAlignment(
             capturedFrame.root, capturedFrame.current, capturedFrame.contextRevision);
@@ -16860,6 +16879,35 @@ public class EngineManager {
     synchronized (ENGINE_SELECTION_STATE_LOCK) {
       return activeEngineGameTransaction != null;
     }
+  }
+
+  /** Until then its engines take no board, though the game may be decided already. */
+  public static boolean isEngineGameWoundUp() {
+    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+      return activeEngineGameTransaction == null && retiringEngineGameTransaction == null;
+    }
+  }
+
+  /** Whether a game goes on that is not the one whose engines this session gives back. */
+  static boolean isEngineGameOfOtherParametersOn(EngineGameParameterSession parameters) {
+    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+      return activeEngineGameTransaction != null
+          && activeEngineGameTransaction.parameters != parameters;
+    }
+  }
+
+  /** Runs {@code action} then; returns false, and does not run it, if that is so already. */
+  public static boolean runOnceEngineGameIsWoundUp(Runnable action) {
+    EngineGameOwnerTransaction game;
+    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+      game =
+          activeEngineGameTransaction != null
+              ? activeEngineGameTransaction
+              : retiringEngineGameTransaction;
+    }
+    if (game == null) return false;
+    game.retirementCompleted.thenRun(action);
+    return true;
   }
 
   public static boolean occupiesEngineGameAdmission() {
