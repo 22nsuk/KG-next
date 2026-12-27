@@ -22182,7 +22182,8 @@ public class Leelaz {
    * @param move coordinate of the coordinate
    */
   public void playMove(Stone color, String move) {
-    playMove(color, move, false, false);
+    // Whose turn is next decides in a game by analysis whether the engine goes on.
+    playMove(color, move, false, color.isWhite());
   }
 
   public void playMove(Stone color, String move, boolean addPlayer, boolean blackToPlay) {
