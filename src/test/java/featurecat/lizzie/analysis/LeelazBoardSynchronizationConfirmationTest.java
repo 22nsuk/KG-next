@@ -187,6 +187,57 @@ class LeelazBoardSynchronizationConfirmationTest {
       assertTrue(pendingResponses(engine).isEmpty());
     }
   }
+
+  /** It keeps its time while it runs, whatever is known of it otherwise. */
+  @Test
+  void anEngineOutOfUseThatStillRunsMayReply() throws Exception {
+    try (TestEnvironment ignored = new TestEnvironment()) {
+      ReadinessControlledLeelaz engine = new ReadinessControlledLeelaz();
+      Lizzie.leelaz = engine;
+      ByteArrayOutputStream output = new ByteArrayOutputStream();
+      setOutput(engine, output);
+      AtomicInteger successes = new AtomicInteger();
+      AtomicInteger failures = new AtomicInteger();
+      engine.confirmBoardSynchronization(
+          successes::incrementAndGet, detail -> failures.incrementAndGet());
+      assertFalse(engine.isLoaded);
+      Thread.sleep(300L);
+      assertEquals(0, failures.get());
+      engine.processCommandResponseLineForTest("=" + commandId(output) + " KataGo");
+      assertEquals(1, successes.get());
+      assertEquals(0, failures.get());
+    }
+  }
+
+  /** Whoever has the engine then brings the board, but the time to confirm it still ends. */
+  @Test
+  void theWaitForAnEndedEngineThatSomebodyHasIsLimited() throws Exception {
+    try (TestEnvironment ignored = new TestEnvironment()) {
+      ReadinessControlledLeelaz engine = new ReadinessControlledLeelaz();
+      engine.limit = 1_500L;
+      Lizzie.leelaz = engine;
+      setOutput(engine, new ByteArrayOutputStream());
+      CountDownLatch failed = new CountDownLatch(1);
+      AtomicReference<String> detail = new AtomicReference<>();
+      engine.confirmBoardSynchronization(
+          () -> {},
+          message -> {
+            detail.set(message);
+            failed.countDown();
+          });
+      Field owner = Leelaz.class.getDeclaredField("exclusiveGtpLifecycleOwner");
+      owner.setAccessible(true);
+      owner.set(engine, new Object());
+      Field transition = Leelaz.class.getDeclaredField("exclusiveGtpLifecycleTransition");
+      transition.setAccessible(true);
+      transition.setBoolean(engine, true);
+      engine.requestCurrentReaderShutdownForTest();
+      assertFalse(failed.await(500L, TimeUnit.MILLISECONDS));
+      assertTrue(failed.await(10L, TimeUnit.SECONDS));
+      assertTrue(detail.get().contains("timeout"), detail.get());
+    }
+  }
+
   @Test
   void sendFailureRetiresPendingBoardSynchronizationResponseAndIgnoresLateReply()
       throws Exception {
@@ -305,6 +356,7 @@ class LeelazBoardSynchronizationConfirmationTest {
 
   private static final class ReadinessControlledLeelaz extends Leelaz {
     private Runnable beforeReadiness;
+    private long limit = 30_000L;
 
     private ReadinessControlledLeelaz() throws IOException {
       super("");
@@ -312,7 +364,7 @@ class LeelazBoardSynchronizationConfirmationTest {
 
     @Override
     protected long readBoardGmaRestoreResponseTimeoutMillis() {
-      return 30_000L;
+      return limit;
     }
 
     @Override
