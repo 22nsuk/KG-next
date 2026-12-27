@@ -1,5 +1,6 @@
 package featurecat.lizzie.analysis;
 
+import featurecat.lizzie.rules.Board;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -10,6 +11,7 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 
 /** Test-only transport that exercises Leelaz's real command queue and response routing. */
@@ -31,6 +33,23 @@ public final class ExactSnapshotRestoreProtocolFixture {
     Transport transport = new Transport(engine, behavior, true);
     engine.installCommandOutputForTest(transport);
     return transport;
+  }
+
+  /**
+   * All boards share the worker that sends them, so a test that leaves it waiting for an engine that
+   * does not reply holds up the ones that run next. Fails here instead, also when an earlier test
+   * left the worker waiting.
+   */
+  public static void awaitRestoreWorker() throws Exception {
+    Field field = Board.class.getDeclaredField("HISTORY_RESTORE_EXECUTOR");
+    field.setAccessible(true);
+    try {
+      // Less than the time that a restore waits for an engine that does not reply.
+      ((ExecutorService) field.get(null)).submit(() -> {}).get(5, TimeUnit.SECONDS);
+    } catch (TimeoutException stillWaiting) {
+      throw new AssertionError(
+          "a restore by this test or an earlier one still waits for its engine", stillWaiting);
+    }
   }
 
   @FunctionalInterface
