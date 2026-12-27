@@ -570,7 +570,9 @@ class EngineManagerEngineGameStateMachineTest {
       session.applyOpening(owner);
       assertEquals(1.234567, kata.pda(black));
       assertEquals(-1.234567, kata.pda(white));
+      EngineManager.resetEngineGameTransactionStateForTest();
       session.restoreOnce();
+      kata.awaitBoardConfirmed();
       assertEquals(0.0, kata.pda(black));
       assertEquals(0.0, kata.pda(white));
     }
@@ -1352,7 +1354,9 @@ class EngineManagerEngineGameStateMachineTest {
           commandLineCount(black.commandText(), "kata-get-param-state"),
           "only the two readbacks, no second capture of the same process");
 
+      EngineManager.resetEngineGameTransactionStateForTest();
       session.restoreOnce();
+      kata.awaitBoardConfirmed();
       assertEquals(0.3, kata.of(black));
       assertEquals(0.25, kata.pda(black));
       assertEquals(0.7, kata.of(white));
