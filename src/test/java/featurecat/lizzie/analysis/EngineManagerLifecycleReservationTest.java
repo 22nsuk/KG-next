@@ -3428,7 +3428,7 @@ class EngineManagerLifecycleReservationTest {
       stepsToTheStoneWithoutLiberties(game);
       int failures = frame.restoreFailures;
       Path hold = GameGtpFixture.hold(game.directory, "A");
-      if (board.equals("comes")) Files.writeString(hold, "loadsgf");
+      if (board.equals("comes")) Files.writeString(hold, "clear_board");
       else refuseTheBoard(game, "A");
       AtomicBoolean began = new AtomicBoolean();
       SwingUtilities.invokeAndWait(
