@@ -6658,6 +6658,9 @@ class EngineManagerLifecycleReservationTest {
       String left = ended.equals("A") ? "C" : "A";
       Object process = game.created.get(left).currentEngineIncarnation();
       processOf(game.created.get(ended)).destroyForcibly().waitFor();
+      // The app has seen the end of the engine, but may not have wound the game up yet.
+      awaitCondition(
+          () -> EngineManager.activeEngineGameTransactionForTest() == null, game::toString, 15);
       if (!user.equals("stops at once")) {
         awaitCondition(EngineManager::isEngineGameWoundUp, game::toString, 15);
       }
@@ -6699,11 +6702,14 @@ class EngineManagerLifecycleReservationTest {
             cleared[0] = game.told("A", "clear_board").size();
             return Files.writeString(hold, "clear_board");
           });
-      // One of the engines has its board, and the other one is still to get it.
+      // One of the engines has its board, and the other one is still to get it. The app would end
+      // the first one as well before it has read all of its replies.
       awaitCondition(
           () ->
               game.told("A", "clear_board").size() == cleared[0] + 2
                   && game.lastTold(game.created.get("A")).equals("name")
+                  && !isBeingRestored(game.created.get("A"))
+                  && game.created.get("A").isResponseUpToDate()
                   && game.lastTold(game.created.get("C")).equals("clear_board"),
           game::toString,
           15);
@@ -6717,7 +6723,10 @@ class EngineManagerLifecycleReservationTest {
       }
       awaitCondition(
           () -> !featurecat.lizzie.gui.EngineGameDesktop.batchActive(), game::toString, 15);
-      assertEquals(2, game.told("A", "kata-set-params ").size());
+      assertEquals(
+          2,
+          game.told("A", "kata-set-params ").size(),
+          () -> Lizzie.engineGame.parameterRestoreFailure() + ", " + game);
     }
   }
 
@@ -6754,9 +6763,8 @@ class EngineManagerLifecycleReservationTest {
             Lizzie.config.playponder = ponder;
             Lizzie.frame.allowPlaceStone = true;
           });
-      if (begins) {
-        game.awaitEverywhere("{}");
-      } else {
+      game.awaitEverywhere("{}");
+      if (!begins) {
         game.userPlays(2, 2);
         game.awaitAnalysisAfter(front.oriEnginename, "B C17");
       }
