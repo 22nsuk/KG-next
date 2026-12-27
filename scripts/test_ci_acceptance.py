@@ -642,7 +642,7 @@ printf '%s' "$answer"
         self.assertIn("        if: ${{ steps.required.outputs.passed_tree }}\n", record)
         self.assertIn(f"          name: {ci.PASSED_TREE}${{{{ steps.required.outputs.passed_tree }}}}\n", record)
         # Without the record main runs everything, so it must not fail the required check.
-        self.assertIn("        continue-on-error: true\n", record)
+        self.assertIn("        continue-on-error: true\n        timeout-minutes: 2\n", record)
         self.assertNotIn("continue-on-error", check)
 
     def test_a_change_to_a_file_in_a_cache_key_runs_on_main(self):

@@ -538,6 +538,7 @@ jobs:
       - name: Record the tree that every execution job passed on
         if: ${{ steps.required.outputs.passed_tree }}
         continue-on-error: true
+        timeout-minutes: 2
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: ci-passed-tree-${{ steps.required.outputs.passed_tree }}
