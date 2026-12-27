@@ -27204,7 +27204,11 @@ public class Leelaz {
     synchronized (initialBoardSynchronizationLock()) {
       if (initialEngineSyncAdmission != null || initialBoardSynchronizationDepth > 0) return true;
     }
-    return awaitedBoardConfirmations.get() > 0 || !isLifecycleFree();
+    synchronized (engineArbitrationLock()) {
+      return awaitedBoardConfirmations.get() > 0
+          || hasLifecycleCompletionLocked()
+          || hasConflictingBoardSyncRestoreWorkLocked();
+    }
   }
 
   private boolean isOrdinaryForwardingOccupied() {
