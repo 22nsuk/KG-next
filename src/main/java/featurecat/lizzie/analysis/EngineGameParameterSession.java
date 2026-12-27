@@ -163,8 +163,8 @@ public final class EngineGameParameterSession {
   /**
    * Session for a new analysis batch. A genmove batch retains only the predecessor so startup can
    * wait for its restoration before sending time or search commands; it never installs that session
-   * on the genmove owner. An analysis batch restores its predecessor before capturing any
-   * parameters.
+   * on the genmove owner. The start of an analysis game waits for its predecessor in the same
+   * place, see {@link #awaitEarlierGames}.
    */
   static EngineGameParameterSession forBatch(
       featurecat.lizzie.enginegame.EngineGamePlan plan,
@@ -313,10 +313,10 @@ public final class EngineGameParameterSession {
    * and auto-load) are captured as the values to restore when the batch ends. A participant that
    * cannot take a parameter (not KataGo, or a dedicated-PDA engine for aggressiveness) is left
    * alone only when the opening value is zero. Throws when a participant cannot be captured, set or
-   * confirmed; the game must not start then.
+   * confirmed; the game must not start then. The engines are free of earlier batches by now, see
+   * {@link #awaitEarlierGames}.
    */
   void applyOpening(EngineGameOwnerTransaction owner) throws InterruptedException {
-    finishPredecessor(owner.manager.engineGameStartupTimeoutMillis());
     owner.parameters = this;
     Game next = new Game(owner);
     boolean[] capturing = new boolean[2];
@@ -664,6 +664,18 @@ public final class EngineGameParameterSession {
         Menu.requestBreadthAdmissionRefresh();
         SwingUtilities.invokeLater(SetKataEngines::refreshOpenDialogs);
       }
+    }
+  }
+
+  /**
+   * Waits for the restoration of earlier batches, before a game sends more than its board. For a
+   * genmove game this session is the earlier one itself, see {@link #forBatch}.
+   */
+  void awaitEarlierGames(boolean genmove, long timeoutMillis) throws InterruptedException {
+    if (genmove) {
+      restoreAndWait(timeoutMillis);
+    } else {
+      finishPredecessor(timeoutMillis);
     }
   }
 

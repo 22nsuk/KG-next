@@ -2291,6 +2291,17 @@ class EngineManagerLifecycleReservationTest {
   @ValueSource(booleans = {true, false})
   void theNextEngineGameWaitsForTheParametersOfTheLastOne(
       boolean genmove, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    // As KataGo does, they know clear_cache, which a game sends before it sets its parameters.
+    List<String> listed = new ArrayList<>(GameGtpFixture.BASIC_COMMANDS);
+    listed.addAll(
+        List.of(
+            "clear_cache", "kata-analyze", "kata-genmove_analyze", "kata-get-param",
+            "kata-get-param-state", "kata-get-rules", "kata-set-param", "kata-set-params",
+            "kata-set-rules", "lz-analyze", "stop", "time_left", "time_settings"));
+    Path directory = Files.createDirectories(root.resolve("engines"));
+    for (String name : List.of("A", "C")) {
+      Files.write(GameGtpFixture.commands(directory, name), listed);
+    }
     CountDownLatch isNext = new CountDownLatch(1);
     try (PairGame game = new PairGame(root, "KataGo", null)) {
       AtomicBoolean fails = new AtomicBoolean(true);
@@ -2337,6 +2348,7 @@ class EngineManagerLifecycleReservationTest {
         assertTrue(
             told.subList(0, search).stream().anyMatch(line -> line.startsWith("kata-set-params")),
             told::toString);
+        assertTrue(told.subList(0, search).contains("clear_cache"), told::toString);
         assertTrue(engines.get(i).isCurrentLiveEngineIncarnation(processes.get(i)));
       }
       assertEquals(List.of(), game.failedStarts);
