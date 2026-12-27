@@ -3,6 +3,7 @@ package featurecat.lizzie.analysis;
 import featurecat.lizzie.Config;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.util.CommandLaunchHelper;
+import featurecat.lizzie.util.KataGoEngineLocation;
 import featurecat.lizzie.util.KataGoRuntimeHelper;
 import featurecat.lizzie.util.Utils;
 import featurecat.lizzie.util.katago.CudaInt8Support;
@@ -95,6 +96,12 @@ public final class BenchmarkExecution {
     if (running != null) running.destroyForcibly();
   }
 
+  private boolean isCancelled() {
+    synchronized (lock) {
+      return cancelled;
+    }
+  }
+
   long invocationId() {
     return invocationId;
   }
@@ -147,11 +154,7 @@ public final class BenchmarkExecution {
                 argv,
                 kernelChoice,
                 KataGoRuntimeHelper.LaunchPurpose.BENCHMARK,
-                () -> {
-                  synchronized (lock) {
-                    return cancelled;
-                  }
-                },
+                this::isCancelled,
                 process -> {});
         argv =
             kernelChoice.withLaunchOverrides(
@@ -167,6 +170,12 @@ public final class BenchmarkExecution {
       ProcessBuilder builder = new ProcessBuilder(argv);
       CommandLaunchHelper.configureProcessBuilder(builder, launch);
       if (bundled) KataGoRuntimeHelper.configureBundledProcessBuilder(builder, executable);
+      builder.command(
+          KataGoRuntimeHelper.withMissingOnnxOptions(
+              argv,
+              KataGoEngineLocation.bootstrapExecutable(argv, builder.directory()),
+              builder.directory(),
+              this::isCancelled));
       created = builder.start();
       synchronized (lock) {
         process = created;
