@@ -52,10 +52,15 @@ public class TensorRtDirectedRepairTest {
       "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
   private static final String DIRECTML_ANALYSIS = "directml-analysis";
 
+  private String previousRuntimeSearchPath;
+  private String previousDriverVersion;
+
   @BeforeEach
   void acceptEmptyCompanionFixture() {
     KataGoRuntimeHelper.setHumanSlCompanionSha256ForTests(EMPTY_FILE_SHA256);
     KataGoRuntimeHelper.setKatagoExecutableSha256ForTests(EMPTY_FILE_SHA256);
+    previousRuntimeSearchPath = System.getProperty("lizzie.tensorrt.runtimeSearchPath");
+    previousDriverVersion = System.getProperty("lizzie.opencl.nvidiaDriverVersion");
     System.setProperty("lizzie.tensorrt.runtimeSearchPath", "");
     // A launch that passes the runtime check goes on to the driver check: do not ask this computer.
     System.setProperty("lizzie.opencl.nvidiaDriverVersion", "591.86");
@@ -67,8 +72,8 @@ public class TensorRtDirectedRepairTest {
     KataGoRuntimeHelper.setKatagoExecutableSha256ForTests(null);
     KataGoRuntimeHelper.setTensorRtFileMoveForTests(null);
     KataGoRuntimeHelper.setTensorRtBeforeTargetMutationForTests(null);
-    System.clearProperty("lizzie.tensorrt.runtimeSearchPath");
-    System.clearProperty("lizzie.opencl.nvidiaDriverVersion");
+    restoreProperty("lizzie.tensorrt.runtimeSearchPath", previousRuntimeSearchPath);
+    restoreProperty("lizzie.opencl.nvidiaDriverVersion", previousDriverVersion);
   }
 
   @Test

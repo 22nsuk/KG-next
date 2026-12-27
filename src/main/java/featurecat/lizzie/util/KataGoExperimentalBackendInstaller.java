@@ -19,7 +19,6 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.Comparator;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -190,7 +189,7 @@ public final class KataGoExperimentalBackendInstaller {
           prepared.resolve(BACKEND_MARKER), backend.marker() + "\n", StandardCharsets.UTF_8);
       Files.writeString(
           prepared.resolve(ENGINE_MANIFEST), manifestText(backend), StandardCharsets.UTF_8);
-      deleteTree(backup);
+      KataGoRuntimeHelper.deleteRecursively(backup);
       if (Files.exists(targetDir)) {
         moveDirectory(targetDir, backup);
         movedExisting = true;
@@ -418,20 +417,9 @@ public final class KataGoExperimentalBackendInstaller {
     }
   }
 
-  private static void deleteTree(Path root) throws IOException {
-    if (root == null || !Files.exists(root)) {
-      return;
-    }
-    try (var paths = Files.walk(root)) {
-      for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
-        Files.deleteIfExists(path);
-      }
-    }
-  }
-
   private static void deleteTreeQuietly(Path root) {
     try {
-      deleteTree(root);
+      KataGoRuntimeHelper.deleteRecursively(root);
     } catch (IOException ignored) {
       // Installation state is authoritative; stale cleanup paths can be removed on a later run.
     }
