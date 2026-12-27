@@ -127,8 +127,8 @@ When INT8 is used. KG-next adds `cudaUseInt8=true` only when every condition bel
 
 - Windows with NVIDIA driver 616.92 or newer. This is the lowest version INT8 can be turned on with, not one confirmed to be free of failures (see the stability notes below).
 - Every detected GPU is an RTX 40 series GPU (compute capability 8.9). Other GPUs have not been measured yet.
-- The updated bundled engine. Older bundled engines do not support INT8, and the status line then says that the engine use could not be confirmed.
-- A transformer model that the INT8 kernels fit, such as the default b11c768. Models that do not fit, such as the b10 lightweight model, keep running without INT8.
+- A bundled engine with INT8. The measurements below are for the current one, KataGo fork `kg-next-c30ddaf3d426`. The one before it, `kg-next-a51f2e034a27`, which an app-only update keeps, has an earlier INT8 that is less accurate and does not run the b10 lightweight model. With older bundled engines the status line says that the engine use could not be confirmed.
+- A transformer model that the INT8 kernels fit, such as the default b11c768 and the b10 lightweight model (32 channels per attention head). Models that do not fit keep running without INT8.
 - CUDA graphs on, unless you use the graphs switch below.
 - FP16 on (the default). KataGo runs INT8 only together with FP16; with `cudaUseFP16=false` in a `.cfg` file or the engine command, the INT8 check runs the same way, finds no INT8 and keeps it off.
 - It applies to the main engine, the analysis engine and benchmarks. The AI coach, your own engines and KataGo contribution never use it.
@@ -137,39 +137,35 @@ KG-next confirms the engine and model with one short benchmark run (the INT8 che
 
 Do not turn `cudaUseInt8` on in a `.cfg` file or in the engine command yourself. KG-next leaves a value you set alone, so the checks above and the automatic shutoff below do not reach it. Do not add it to a contribution config either.
 
-Where the numbers below come from (all from one PC with an RTX 4090; other GPUs and models will differ):
+Where the numbers below come from: one PC with an RTX 4090 on driver 616.92, the default model `kata1-tf3-b11c768-s12652M-d6659M` on a 19x19 board, and the GPU at its default settings (2026-12-27). Other GPUs and models will differ. The test build has the same INT8 code as the bundled engine, but it is not the same executable file.
 
-- `s12382M` is the earlier default model `kata1-tf3-b11c768-s12382M-d6533M`, measured with KG-next's KataGo build `a51f2e03` (some of the runs on driver 610.88 used an earlier commit of the same change).
-- `s12652M` is the current default model `kata1-tf3-b11c768-s12652M-d6659M`, measured on driver 616.92 with builds of upstream KataGo: INT8 with KataGo pull request lightvector/KataGo#1315 (not merged upstream), the fused FFN kernel and FP16 without INT8 with commit `ffe7a0aa`. Both were changed so that MSVC can compile the fused FFN kernel. The INT8 kernel source files in the pull request are the same as in KG-next's build.
+Speed: INT8 with CUDA graphs searched faster than FP16 with the fused FFN kernel (§6), which is what runs with INT8 off:
 
-Speed: with `s12382M` (drivers 610.88 and 616.92), INT8 with CUDA graphs searched about 10–15% faster than the fused FFN kernel (§6), with a larger gain at fewer search threads. With `s12652M` it was 9% faster at 16 threads and 11% at 44.
+| NN server threads | Search threads | INT8 off | INT8 on | Difference |
+| --- | --- | --- | --- | --- |
+| 1 | 16 | 2,969 visits/s | 3,948 visits/s | +33% |
+| 1 | 44 | 3,325 visits/s | 4,989 visits/s | +50% |
+| 2 | 16 | 3,121 visits/s | 4,406 visits/s | +41% |
+| 2 | 44 | 3,698 visits/s | 5,534 visits/s | +50% |
 
-Accuracy depends on the model. In KataGo's `testgpuerror` (19x19, not batched), the raw winrate differed from FP32 by 1.82 percentage points on average (5.41 at the 99th percentile) with `s12652M`, and by 0.58 (2.91) with `s12382M` (driver 610.88). FP16 without INT8 differed by 0.08 (0.40) with `s12652M`.
+These are medians of five runs. With INT8 on, the engine took about 5 seconds longer to start, because it first evaluates some positions to choose its INT8 weights.
 
-KG-next's INT8 precision acceptance test passed every pre-registered check with `s12382M` on driver 616.92. It has not been run with `s12652M`. Its results for `s12382M`:
-
-- In very short analysis (2 visits), winrates lean about +0.1 percentage points toward Black, +0.25 points in positions that are still undecided. The lean disappears as the search goes deeper.
-- INT8 is more sensitive to batch size: between batch 1 and 64 the raw winrate moves 0.235 points on average, against 0.072 for the fused FFN kernel.
-- In positions where INT8 recommends a different move, that move is about 0.18–0.25 points worse (a reference reading).
+Accuracy: in KataGo's `testgpuerror` (not batched), the raw winrate differed from FP32 by 0.31 percentage points on average (1.85 at the 99th percentile) with INT8, and by 0.08 (0.41) without it. This is the difference of a single network evaluation, before any search. KG-next's own INT8 precision acceptance test has not been run with this engine, and the error on the b10 lightweight model has not been measured with the GPU at its default settings.
 
 **Turn off CUDA graphs while INT8 is on**:
 
-- With graphs off, most of the speed gain disappears; with few search threads it is slower than INT8 off (44 threads +1.5%, 16 threads −13.4%, measured with `s12382M` on driver 610.88).
-- On driver 610.88 every INT8 failure happened with graphs on, and runs with graphs off had 0 failures in 76. The sample is small, so this does not show that graphs off is more stable. On 616.92, graphs on had 0 failures in 400 runs with `s12382M` and 1 in 15 later runs, mostly with `s12652M` (see below).
-- So graphs stay on by default; the box is for users who prefer stability over speed.
+- With graphs off, INT8 is slower than with them. How much of the speed gain is left has not been measured with this engine at default GPU settings, nor whether graphs off is more stable.
+- So graphs stay on by default; the box is for users who want to rule graphs out.
 - If `cudaUseCudaGraphs` is turned off in a `.cfg` file, INT8 is not used (status: CUDA graphs are off). To turn graphs off, use this box instead.
 
 Stability and automatic shutoff:
 
-- KataGo's `testgpuerror` with INT8 and CUDA graphs on failed 9 of 325 runs with `s12382M` on driver 610.88 (a crash or a wrong value); runs with INT8 off (111) or graphs off (76) did not fail. On 616.92 it failed 0 of 400 runs with `s12382M`. On 2026-12-24, also on 616.92, 1 of 15 runs with the pull request build (13 with `s12652M`, 2 with a small test model) ended with `illegal memory access`.
-- The two results on 616.92 cannot be compared directly: the 400 were quick runs, three at a time. The 15 were run one at a time and were a mix of full (9) and quick (6) runs with different settings. The run that failed was a full run with `s12652M`.
-- These are results from one PC, and the GPU settings of that PC are the most likely cause. On 2026-12-26 its GPU was found to run with the memory overclocked by 1000 MHz and a lowered core voltage, and the results above were probably measured with the same settings. With them, a newer INT8 engine that is not released yet got 41 of 127,391 batches wrong and some runs crashed. After a return to the default settings it got none of 271,917 wrong (`s12652M`, two server threads). Whether the memory or the voltage was at fault is not known. INT8 of the current bundled engine has not been measured again with the default settings.
+- INT8 needs a GPU that is stable at its settings. On the PC above, with the memory overclocked by 1000 MHz and a lowered core voltage, INT8 with two NN server threads got 41 of 127,391 batches wrong, and 3 of 9 runs stopped with a GPU error. After a return to the default settings it got none of 271,917 batches wrong in 10 runs. Whether the memory or the voltage was at fault is not known.
+- These are results from one PC. None wrong in 271,917 batches still allows about one in 90,000 (95% upper bound).
 - **If your GPU is overclocked or undervolted, return it to the default settings before you turn INT8 on, or now if INT8 is already on.** A wrong value can stay in the normal range and go unnoticed (see below).
-- In a KG-next load test on 616.92 with `s12382M`, INT8 with CUDA 12.8 ran about 1.03 engine-hours per engine, the fused FFN control 0.52 and CUDA 13.2 0.26, all without an incident.
-- Limits of that load test: zero incidents in that time still allows up to about 2.9 incidents per engine-hour (95% upper bound), so a rate of one per engine-hour cannot be ruled out. INT8 with graphs off was not part of this load test.
+- KG-next's load test, which runs the app's engines for a longer time, has not been repeated with this engine.
 - KG-next turns INT8 off for that engine, driver and GPUs when it sees an INT8 failure: a CUDA error or illegal memory access, a non-finite network output, a failed INT8 calibration, a rejection of INT8 at engine start, or an analysis value that no board can produce (a score beyond the board area plus the komi plus one, or a winrate outside 0–100%). The main engine then restarts once without INT8, the analysis engine runs without it from its next start, and a benchmark asks you to run it again. The status line shows that INT8 was turned off after an error; **Check now / retry** clears that. A new engine or driver also lifts it. If that record cannot be saved, INT8 still stays off until the app closes and KG-next tells you; it may come back after the app restarts. A failed calibration is an exception: the engine that is running goes on in FP16 and does not restart. With the default settings KG-next does not see this failure in the main engine, so the status line still shows INT8 as on.
 - The value check has limits. A wrong value that stays in range, such as a winrate, policy or ownership value, or a wrong score within the bound, cannot be caught. In rare positions with handicap compensation or many captures, a correct score can come near the bound; such a false alarm only turns INT8 off.
-- On driver 610.88 one corruption (values around 1e31) came from the FP32 evaluator in the same process as an INT8 one: corruption can spread between evaluators in one process, or the GPU settings above may have caused it. Each KG-next engine runs one evaluator per process.
 
 Other details:
 

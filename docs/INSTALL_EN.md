@@ -218,7 +218,7 @@ Notes:
 
 Current bundled defaults:
 
-- KataGo reports `v1.19.0` for the Windows NVIDIA engines and `v1.18.2` for all others. Every engine is built by this project, not taken from an official release: the Windows NVIDIA engines from `22nsuk/KataGo` commit `a51f2e034a2735d7310fd7aafe38f15b0c29fa8d`, all others from merged upstream commit `47aadc08518b3e121f22539796c911002f699584`. Full packages include same-tree focus support; core updates contain no engine
+- KataGo reports `v1.19.0` for the Windows NVIDIA engines and `v1.18.2` for all others. Every engine is built by this project, not taken from an official release: the Windows NVIDIA engines from `22nsuk/KataGo` commit `c30ddaf3d426056ebe10f26708a615c96ed75ba4`, all others from merged upstream commit `47aadc08518b3e121f22539796c911002f699584`. Full packages include same-tree focus support; core updates contain no engine
 - Weight: official flagship B11 Transformer `kata1-tf3-b11c768-s12652M-d6659M.bin.gz` (shown as “Transformer B11 · 2026-12-03”, `262,042,114` bytes, about 250 MiB)
 - B11 makes stronger individual evaluations and handles complex positions better, but search can be slower; users who prioritize throughput can download and switch to B10 in `KataGo Auto Setup`
 - Upgrading an older full bundle requires the latest full package; `windows-x64-app-update.zip` does not contain the new engine or weight

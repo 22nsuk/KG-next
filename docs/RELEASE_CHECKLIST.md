@@ -400,7 +400,7 @@ python3 scripts/generate_app_icons.py
 - KataGo 版本输出：Windows NVIDIA 的 2 个是 `v1.19.0`（这两个资产自己的 `katagoVersion`），其余内置引擎是 `v1.18.2`（目录的 `katagoVersion`）。Windows 工作流用 `audit_katago_binary_version.py` 按每个二进制所属资产的版本（`katago_asset_catalog.py asset-version`）核对。
 - 引擎来源：目录中的 15 个引擎归档只能来自下面两处，不得混用其他来源。
   - 13 个来自官方已合并提交 `47aadc08518b3e121f22539796c911002f699584` 的项目自编译产物，归档在 `wimi321/lizzieyzy-next` 的 release `next-2026-10-01.1`。
-  - Windows NVIDIA 的 2 个（`windows-nvidia`、`windows-nvidia-cuda13`）来自 `22nsuk/KataGo` 的提交 `a51f2e034a2735d7310fd7aafe38f15b0c29fa8d`，归档在该仓库的 release `kg-next-a51f2e034a27`。
+  - Windows NVIDIA 的 2 个（`windows-nvidia`、`windows-nvidia-cuda13`）来自 `22nsuk/KataGo` 的提交 `c30ddaf3d426056ebe10f26708a615c96ed75ba4`，归档在该仓库的 release `kg-next-c30ddaf3d426`。
   - `scripts/katago_asset_catalog.py` 只允许这两个目标（`CUSTOM_CUDA_TARGETS`）改用 `22nsuk/KataGo`，release tag 必须是 `kg-next-<提交前 12 位>`，并写明引擎报告的版本（`katagoVersion`，由 `pin_custom_cuda_assets.py` 从归档的 `versionOutput` 读取）。
 - 默认模型：`kata1-tf3-b11c768-s12652M-d6659M.bin.gz`
 - 默认模型 SHA-256：`cd572caa3b23b68dc3c13ca516642855e600e8c43679b30c3a791db6e31be6a5`
