@@ -4594,6 +4594,36 @@ class EngineManagerLifecycleReservationTest {
 
     @Override
     public void clearAfterMove() {}
+
+    /** Once, when a restart has sent the board, before it leaves the engines to anybody else. */
+    private volatile Runnable onceSentByARestart;
+
+    private void sentByARestart() {
+      Runnable once = onceSentByARestart;
+      onceSentByARestart = null;
+      if (once != null) once.run();
+    }
+
+    @Override
+    public void resendMoveToEngine(
+        Leelaz engine,
+        boolean loadEngine,
+        ExactSnapshotEngineRestore.PreparedRestore preparedRestore) {
+      super.resendMoveToEngine(engine, loadEngine, preparedRestore);
+      sentByARestart();
+    }
+
+    @Override
+    public void resendMoveToEngineFromRoot(
+        Leelaz engine,
+        Leelaz mirror,
+        boolean loadEngine,
+        boolean isEngineGame,
+        ArrayList<featurecat.lizzie.rules.Movelist> moves,
+        Double komi) {
+      super.resendMoveToEngineFromRoot(engine, mirror, loadEngine, isEngineGame, moves, komi);
+      sentByARestart();
+    }
   }
 
   private static final class PairGameFrame extends LizzieFrame {
@@ -6127,6 +6157,103 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** The record finds the engines taken by the restart, which has sent them the same board. */
+  @ParameterizedTest
+  @CsvSource({
+    "B, takes the engines", "B, has sent the board", "none, takes the engines",
+    "none, has sent the board"
+  })
+  void anAutomaticRestartGoesOnWhenARecordIsRefusedBeforeItSendsAnything(
+      String secondary, String restart, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    boolean both = !secondary.equals("none");
+    try (PairGame game = new PairGame(root, "KataGo", both ? secondary : null)) {
+      ((PairGameFrame) Lizzie.frame).acceptsRules = true;
+      OrderedStartLeelaz primary =
+          beginAChangeThatWaitsFor(game, "restart the primary by itself", "A", 20_000L);
+      CountDownLatch opened = new CountDownLatch(1);
+      CountDownLatch taken = new CountDownLatch(1);
+      AtomicReference<Leelaz.PositionRestore> refused = new AtomicReference<>();
+      primary.aroundRestoreCapture =
+          capture -> {
+            opened.countDown();
+            awaitUninterruptibly(taken);
+            refused.set(capture.get());
+            return refused.get();
+          };
+      Runnable refuse =
+          () -> {
+            taken.countDown();
+            awaitTheEndOf(refused);
+          };
+      if (restart.equals("takes the engines")) primary.afterReservation = refuse;
+      else ((PairGameBoard) Lizzie.board).onceSentByARestart = refuse;
+      theUser(game, "opens a record with unknown rules");
+      assertTrue(opened.await(15, TimeUnit.SECONDS));
+      Files.delete(GameGtpFixture.hold(game.directory, "A"));
+      awaitCondition(primary::isLifecycleFree, () -> "still restarting, " + game, 15);
+      assertNull(primary.afterReservation);
+      assertNull(((PairGameBoard) Lizzie.board).onceSentByARestart);
+      assertTrue(primary.isLoaded(), "the restarted engine was given up");
+      awaitTheBoardEverywhere(game, both);
+    }
+  }
+
+  /** Nobody knows which board an engine has that was sent only a part of one. */
+  @ParameterizedTest
+  @ValueSource(strings = {"B", "none"})
+  void anAutomaticRestartFailsWhenARecordIsRefusedAfterItSentAPart(
+      String secondary, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    boolean both = !secondary.equals("none");
+    try (PairGame game = new PairGame(root, "KataGo", both ? secondary : null)) {
+      ((PairGameFrame) Lizzie.frame).acceptsRules = true;
+      OrderedStartLeelaz primary =
+          beginAChangeThatWaitsFor(game, "restart the primary by itself", "A", 20_000L);
+      AtomicReference<Leelaz.PositionRestore> refused = new AtomicReference<>();
+      primary.aroundRestoreCapture =
+          capture -> {
+            refused.set(capture.get());
+            primary.onRestoreClear =
+                () -> {
+                  throw new IllegalStateException("the rest is refused");
+                };
+            return refused.get();
+          };
+      theUser(game, "opens a record with unknown rules");
+      awaitTheEndOf(refused);
+      assertNull(primary.onRestoreClear);
+      Files.delete(GameGtpFixture.hold(game.directory, "A"));
+      awaitCondition(primary::isLifecycleFree, () -> "still restarting, " + game, 15);
+      assertFalse(primary.isLoaded());
+    }
+  }
+
+  private static void awaitUninterruptibly(CountDownLatch latch) {
+    try {
+      assertTrue(latch.await(15, TimeUnit.SECONDS));
+    } catch (InterruptedException failure) {
+      throw new AssertionError(failure);
+    }
+  }
+
+  private static void awaitTheEndOf(AtomicReference<Leelaz.PositionRestore> restore) {
+    try {
+      awaitCondition(
+          () -> {
+            try {
+              return restore.get() != null
+                  && ((AtomicBoolean) getField(restore.get(), "finished")).get();
+            } catch (ReflectiveOperationException failure) {
+              throw new AssertionError(failure);
+            }
+          },
+          () -> "the record is not refused",
+          15);
+    } catch (InterruptedException failure) {
+      throw new AssertionError(failure);
+    }
+  }
+
   @Test
   void aChangeFailsAtOnceWhenTheNewBoardIsRefused(@org.junit.jupiter.api.io.TempDir Path root)
       throws Exception {
@@ -6564,6 +6691,10 @@ class EngineManagerLifecycleReservationTest {
 
   /** Both engines stay in use with the board of the user, who is told of no failure. */
   private static void awaitTheBoardEverywhere(PairGame game) throws Exception {
+    awaitTheBoardEverywhere(game, true);
+  }
+
+  private static void awaitTheBoardEverywhere(PairGame game, boolean both) throws Exception {
     awaitCondition(
         () -> !Lizzie.board.isEngineAlignmentPending(),
         () -> "the board still waits for the engines, " + game,
@@ -6581,10 +6712,13 @@ class EngineManagerLifecycleReservationTest {
         },
         () -> "the record still waits for the engines, " + game,
         15);
-    assertNotNull(Lizzie.leelaz2, game::toString);
-    assertTrue(Lizzie.leelaz2.isLoaded(), game::toString);
+    if (both) {
+      assertNotNull(Lizzie.leelaz2, game::toString);
+      assertTrue(Lizzie.leelaz2.isLoaded(), game::toString);
+    }
     game.awaitEverywhere(PairGame.shown());
-    for (String engine : List.of(Lizzie.leelaz.oriEnginename, Lizzie.leelaz2.oriEnginename)) {
+    for (Leelaz each : both ? List.of(Lizzie.leelaz, Lizzie.leelaz2) : List.of(Lizzie.leelaz)) {
+      String engine = each.oriEnginename;
       List<String> sizes = game.told(engine, "boardsize ");
       assertEquals("boardsize " + Board.boardWidth, sizes.get(sizes.size() - 1), engine);
     }
@@ -17560,7 +17694,25 @@ class EngineManagerLifecycleReservationTest {
       Runnable once = onReservation;
       onReservation = null;
       if (once != null) once.run();
-      return super.beginExclusiveGtpLifecycleReservation(owner);
+      ExclusiveGtpLifecycleReservation reservation =
+          super.beginExclusiveGtpLifecycleReservation(owner);
+      once = afterReservation;
+      afterReservation = null;
+      if (once != null) once.run();
+      return reservation;
+    }
+
+    private volatile Runnable afterReservation;
+
+    /** Once, when a restore has sent this engine its first command. */
+    private volatile Runnable onRestoreClear;
+
+    @Override
+    void onCapturedRestoreClearCommandSent() {
+      super.onCapturedRestoreClearCommandSent();
+      Runnable once = onRestoreClear;
+      onRestoreClear = null;
+      if (once != null) once.run();
     }
 
     @Override
