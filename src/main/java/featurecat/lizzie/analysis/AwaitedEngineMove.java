@@ -77,9 +77,23 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
             && previous.clockStarted
             && previous.board == board
             && previous.node == next.node
-            && previous.revision == next.revision;
+            && previous.color.equalsIgnoreCase(color);
     current = next;
     return next;
+  }
+
+  /**
+   * To be called when a game begins. The user may have gone on from where an earlier one has ended,
+   * and nobody waits for its move there. An engine that still thinks about the shown board goes on.
+   */
+  static void forgetUnlessShown() {
+    AwaitedEngineMove move = current;
+    if (move == null) return;
+    synchronized (move.board) {
+      if (move == current
+          && (move.board != Lizzie.board
+              || move.node != move.board.getHistory().getCurrentHistoryNode())) current = null;
+    }
   }
 
   /**
