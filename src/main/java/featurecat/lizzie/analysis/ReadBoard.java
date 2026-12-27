@@ -1110,7 +1110,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
       }
     }
     if (line.startsWith("pass")) {
-      Lizzie.board.changeNextTurn();
+      Lizzie.board.changeNextTurnForTheUser();
       readBoardTurnTrusted = true;
       scheduleReadBoardGmaIfNeeded("readboard-exchange-order");
     }

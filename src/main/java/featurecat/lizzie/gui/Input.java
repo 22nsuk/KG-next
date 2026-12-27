@@ -453,7 +453,7 @@ public class Input implements MouseListener, KeyListener, MouseWheelListener, Mo
         if (Lizzie.frame.humanSlGame != null && !Lizzie.frame.humanSlGame.isFinished()) {
           Lizzie.frame.humanSlGame.humanPass();
         } else {
-          Lizzie.board.pass();
+          Lizzie.board.passOfTheUser();
         }
         break;
 
