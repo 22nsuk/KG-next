@@ -5088,8 +5088,15 @@ class EngineManagerLifecycleReservationTest {
             20);
         restoreQueue().submit(() -> {}).get(20, TimeUnit.SECONDS);
       } finally {
-        state.restore();
-        LizzieFrame.boardRenderer = previousRenderer;
+        try {
+          // The end of a game saves it into the folder of the test, on a thread of its own.
+          featurecat.lizzie.gui.SgfSaveCoordinator.pendingSaves()
+              .handle((saved, failure) -> null)
+              .get(20, TimeUnit.SECONDS);
+        } finally {
+          state.restore();
+          LizzieFrame.boardRenderer = previousRenderer;
+        }
       }
     }
   }
@@ -7052,7 +7059,8 @@ class EngineManagerLifecycleReservationTest {
               } catch (IllegalAccessException failure) {
                 throw new AssertionError(failure);
               }
-              return analysis.get() != null;
+              // The window has the analysis before that has started.
+              return analysis.get() != null && analysis.get().isActive();
             },
             () -> "the record is not analysed, " + game,
             15);
