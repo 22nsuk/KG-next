@@ -6682,7 +6682,7 @@ class EngineManagerLifecycleReservationTest {
       boolean primary = restarted.equals("A");
       boolean takesTheBoard = !how.contains("nor");
       thinkOverSetupStones(game);
-      failToRestart(game, restarted);
+      failToRestartWhileItThinks(game, restarted, other);
       failed.startRequested = new CountDownLatch(1);
       failed.mayStart = new CountDownLatch(1);
       game.change(
@@ -6692,6 +6692,7 @@ class EngineManagerLifecycleReservationTest {
           });
       awaitLatch(failed.startRequested);
       replyAndTakeBack(game, other);
+      assertFalse(game.known(other).equals(PairGame.shown()), game::toString);
       if (takesTheBoard) assertTrue(other.isLoaded(), () -> "out of use in the change, " + game);
 
       if (how.equals("starts")) {
@@ -6739,10 +6740,12 @@ class EngineManagerLifecycleReservationTest {
     try (PairGame game = new PairGame(root, "KataGo", "B")) {
       OrderedStartLeelaz other = game.created.get(restarted.equals("A") ? "B" : "A");
       thinkOverSetupStones(game);
-      failToRestart(game, restarted);
+      failToRestartWhileItThinks(game, restarted, other);
+      int boards;
       try (var reservation = other.beginExclusiveGtpLifecycleReservation()) {
         assertNotNull(reservation);
         replyAndTakeBack(game, other);
+        boards = game.told(other.oriEnginename, "loadsgf").size();
         if (how.equals("dies")) processOf(other).destroyForcibly();
         if (how.contains("game")) {
           active.set(null, allocate(EngineManager.EngineGameOwnerTransaction.class));
@@ -6752,11 +6755,13 @@ class EngineManagerLifecycleReservationTest {
         active.set(null, null);
       }
       if (how.equals("is let go of")) {
+        awaitNoMissedMoves(game, other);
+        // The primary has taken the move back as well, so its stones alone do not tell.
+        assertTrue(game.told(other.oriEnginename, "loadsgf").size() > boards, game::toString);
         awaitCondition(
             () -> game.known(other).equals(PairGame.shown()),
             () -> "another board, " + game + ", told " + game.told(other.oriEnginename, ""),
             15);
-        awaitNoMissedMoves(game, other);
         assertTrue(other.isLoaded(), game::toString);
       }
     }
@@ -6770,7 +6775,7 @@ class EngineManagerLifecycleReservationTest {
     try (PairGame game = new PairGame(root, "KataGo", "B")) {
       OrderedStartLeelaz other = game.created.get(restarted.equals("A") ? "B" : "A");
       thinkOverSetupStones(game);
-      failToRestart(game, restarted);
+      failToRestartWhileItThinks(game, restarted, other);
       CountDownLatch refused = new CountDownLatch(1);
       other.onRestoreAlone = other::beginInitialBoardSynchronization;
       other.onRefusal =
@@ -6797,7 +6802,7 @@ class EngineManagerLifecycleReservationTest {
     game.awaitAsked("B", 1);
   }
 
-  /** Returns when what waited for the reply was done. The engine then has a move too much. */
+  /** Returns when what waited for the reply was done. */
   private static void replyAndTakeBack(PairGame game, OrderedStartLeelaz engine)
       throws Exception {
     CountDownLatch replied = engine.repliesUsed = new CountDownLatch(1);
@@ -6805,7 +6810,6 @@ class EngineManagerLifecycleReservationTest {
     awaitLatch(replied);
     SwingUtilities.invokeAndWait(() -> Lizzie.frame.isPlayingAgainstLeelaz = false);
     takeBack(1);
-    assertFalse(game.known(engine).equals(PairGame.shown()), game::toString);
   }
 
   /** Neither too few nor too many: the engine would refuse to move, or move without the board. */
@@ -6834,6 +6838,14 @@ class EngineManagerLifecycleReservationTest {
     processOf(engine).destroyForcibly();
     Files.delete(hold);
     awaitCondition(engine::isLifecycleFree, () -> "still restarting, " + game, 15);
+  }
+
+  /** Returns when the board for the other engine waits for its move, which is after the restart. */
+  private static void failToRestartWhileItThinks(
+      PairGame game, String name, OrderedStartLeelaz other) throws Exception {
+    CountDownLatch waits = other.waitsForReplies = new CountDownLatch(1);
+    failToRestart(game, name);
+    awaitLatch(waits);
   }
 
   /** The restarted engine has the board or will have it, whatever becomes of the other one. */
@@ -19132,12 +19144,7 @@ class EngineManagerLifecycleReservationTest {
     public boolean submitOrdinaryLiveBoardForwarding(
         EngineManager.OrdinaryLiveBoardForwardingIntent intent) {
       Runnable once = onRestoreAlone;
-      if (once != null
-          && StackWalker.getInstance()
-              .walk(
-                  frames ->
-                      frames.anyMatch(
-                          frame -> frame.getMethodName().equals("resendMoveToEngineAlone")))) {
+      if (once != null && isForTheRestoreAlone()) {
         onRestoreAlone = null;
         once.run();
       }
@@ -19148,12 +19155,24 @@ class EngineManagerLifecycleReservationTest {
     public boolean runAfterRestores(Runnable action) {
       boolean waits = super.runAfterRestores(action);
       Runnable once = onRefusal;
-      if (!waits && once != null) {
+      // A move of the game asks as well, whether an earlier board is still on its way.
+      if (!waits && once != null && isForTheRestoreAlone()) {
         onRefusal = null;
         once.run();
       }
       return waits;
     }
+
+    private static boolean isForTheRestoreAlone() {
+      return StackWalker.getInstance()
+          .walk(
+              frames ->
+                  frames.anyMatch(
+                      frame -> frame.getMethodName().equals("resendMoveToEngineAlone")));
+    }
+
+    /** Counts down when somebody waits for all replies. */
+    private volatile CountDownLatch waitsForReplies;
 
     /** Counts down when the one that waited for all replies has gone on. */
     private volatile CountDownLatch repliesUsed;
@@ -19169,6 +19188,7 @@ class EngineManagerLifecycleReservationTest {
               if (repliesUsed != null) repliesUsed.countDown();
             }
           });
+      if (waitsForReplies != null) waitsForReplies.countDown();
     }
 
     private volatile boolean refusesParameters;
