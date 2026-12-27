@@ -63,7 +63,7 @@ public class TensorRtDirectedRepairTest {
   void restoreProductionCompanionDigest() {
     KataGoRuntimeHelper.setHumanSlCompanionSha256ForTests(null);
     KataGoRuntimeHelper.setKatagoExecutableSha256ForTests(null);
-    KataGoRuntimeHelper.setTensorRtDirectoryMoveForTests(null);
+    KataGoRuntimeHelper.setTensorRtFileMoveForTests(null);
     KataGoRuntimeHelper.setTensorRtBeforeTargetMutationForTests(null);
     System.clearProperty("lizzie.tensorrt.runtimeSearchPath");
   }
@@ -102,7 +102,7 @@ public class TensorRtDirectedRepairTest {
   }
 
   @Test
-  void missingCompanionAnalysisEngineStartupProducesStructuredContext() throws Exception {
+  void missingCompanionStopsAiCoachButNotTheAnalysisEngine() throws Exception {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
@@ -115,19 +115,17 @@ public class TensorRtDirectedRepairTest {
               runtimeWorkDirectory,
               () -> {
                 String command = analysisCommand(enginePath);
-                TensorRtRuntimeException failure =
-                    assertThrows(
-                        TensorRtRuntimeException.class,
-                        () -> startAnalysisEngineReadinessCheck(command));
+                startAnalysisEngineReadinessCheck(command);
+                assertNull(KataGoRuntimeHelper.inspectTensorRtStartupFailure(enginePath, command));
 
-                TensorRtRepairContext context = failure.context;
+                TensorRtRepairContext context =
+                    KataGoRuntimeHelper.inspectHumanSlTensorRtStartupFailure(command);
                 assertEquals(enginePath.toRealPath(), context.failedExecutable);
                 assertEquals(command, context.originalCommand);
                 assertEquals(TensorRtFailureKind.MISSING_COMPANION, context.failureKind);
                 assertEquals(
                     List.of(TensorRtInstallStatus.MISSING_COMPANION), context.missingItems);
                 assertTrue(context.repairable);
-                assertTrue(KataGoRuntimeHelper.offersTensorRtRepairAction(failure));
               });
         });
   }

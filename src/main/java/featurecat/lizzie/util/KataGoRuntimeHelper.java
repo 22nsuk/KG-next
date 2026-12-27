@@ -314,8 +314,8 @@ public final class KataGoRuntimeHelper {
   private static volatile String humanSlCompanionSha256OverrideForTests;
   private static volatile String previousHumanSlCompanionSha256OverrideForTests;
   private static volatile String katagoExecutableSha256OverrideForTests;
-  private static volatile TensorRtDirectoryMove tensorRtDirectoryMoveForTests;
-  private static volatile TensorRtDirectoryCopy tensorRtDirectoryCopyForTests;
+  private static volatile TensorRtFileMove tensorRtFileMoveForTests;
+  private static volatile TensorRtFileCopy tensorRtFileCopyForTests;
   private static volatile TensorRtBeforeTargetMutation tensorRtBeforeTargetMutationForTests;
   private static final int BENCHMARK_VISITS = 800;
   private static final int BENCHMARK_POSITIONS = 6;
@@ -401,21 +401,21 @@ public final class KataGoRuntimeHelper {
   }
 
   @FunctionalInterface
-  interface TensorRtDirectoryMove {
+  interface TensorRtFileMove {
     void move(Path source, Path target) throws IOException;
   }
 
-  static void setTensorRtDirectoryMoveForTests(TensorRtDirectoryMove move) {
-    tensorRtDirectoryMoveForTests = move;
+  static void setTensorRtFileMoveForTests(TensorRtFileMove move) {
+    tensorRtFileMoveForTests = move;
   }
 
   @FunctionalInterface
-  interface TensorRtDirectoryCopy {
+  interface TensorRtFileCopy {
     void copy(Path source, Path target) throws IOException;
   }
 
-  static void setTensorRtDirectoryCopyForTests(TensorRtDirectoryCopy copy) {
-    tensorRtDirectoryCopyForTests = copy;
+  static void setTensorRtFileCopyForTests(TensorRtFileCopy copy) {
+    tensorRtFileCopyForTests = copy;
   }
 
   @FunctionalInterface
@@ -1230,7 +1230,7 @@ public final class KataGoRuntimeHelper {
       if (observation != null) observation.accept(status);
       TensorRtRepairContext context =
           inspectTensorRtStartupFailure(
-              enginePath, launchCommand, originalCommand, false, false, cancelled);
+              enginePath, launchCommand, originalCommand, false, cancelled);
       throwIfRuntimeInspectionCancelled(cancelled);
       if (context != null) {
         throw new TensorRtRuntimeException(context);
@@ -1264,7 +1264,8 @@ public final class KataGoRuntimeHelper {
 
   public static TensorRtRepairContext inspectTensorRtStartupFailure(
       Path enginePath, List<String> launchCommand, String originalCommand) {
-    return inspectTensorRtStartupFailure(enginePath, launchCommand, originalCommand, false, false);
+    return inspectTensorRtStartupFailure(
+        enginePath, launchCommand, originalCommand, false, () -> false);
   }
 
   public static TensorRtRepairContext inspectHumanSlTensorRtStartupFailure(String analysisCommand) {
@@ -1278,26 +1279,20 @@ public final class KataGoRuntimeHelper {
 
   public static TensorRtRepairContext inspectHumanSlTensorRtStartupFailure(
       Path enginePath, List<String> launchCommand, String originalCommand) {
-    return inspectTensorRtStartupFailure(enginePath, launchCommand, originalCommand, true, true);
-  }
-
-  private static TensorRtRepairContext inspectTensorRtStartupFailure(
-      Path enginePath,
-      List<String> launchCommand,
-      String originalCommand,
-      boolean includeEngineCompleteness,
-      boolean packagedCompanionOnly) {
     return inspectTensorRtStartupFailure(
-        enginePath, launchCommand, originalCommand, includeEngineCompleteness,
-        packagedCompanionOnly, () -> false);
+        enginePath, launchCommand, originalCommand, true, () -> false);
   }
 
+  /**
+   * An ordinary launch runs only the TensorRT engine, so it needs only that engine's runtime. AI
+   * Coach launches the packaged companion, so it also needs the companion, the companion's runtime
+   * and a complete install.
+   */
   private static TensorRtRepairContext inspectTensorRtStartupFailure(
       Path enginePath,
       List<String> launchCommand,
       String originalCommand,
-      boolean includeEngineCompleteness,
-      boolean packagedCompanionOnly,
+      boolean aiCoach,
       BooleanSupplier cancelled) {
     throwIfRuntimeInspectionCancelled(cancelled);
     if (!isWindowsPlatform() || enginePath == null) {
@@ -1307,23 +1302,18 @@ public final class KataGoRuntimeHelper {
     if (!isTensorRtBackend(backend)) {
       return null;
     }
-    // AI Coach launches the packaged companion, so its runtime gaps are runtime repairs too.
     NvidiaRuntimeStatus runtime =
-        packagedCompanionOnly
+        aiCoach
             ? inspectTensorRtLaunchRuntime(enginePath, cancelled)
             : inspectNvidiaRuntime(enginePath, cancelled);
-    boolean companionReady =
-        packagedCompanionOnly
-            ? hasUsablePackagedHumanSlCompanion(enginePath, cancelled)
-            : hasUsableTensorRtHumanSlCompanion(enginePath, cancelled);
     List<String> missingItems = new ArrayList<String>();
     if (!runtime.ready) {
       missingItems.add(TensorRtInstallStatus.MISSING_RUNTIME);
     }
-    if (!companionReady) {
-      missingItems.add(TensorRtInstallStatus.MISSING_COMPANION);
-    }
-    if (includeEngineCompleteness) {
+    if (aiCoach) {
+      if (!hasUsablePackagedHumanSlCompanion(enginePath, cancelled)) {
+        missingItems.add(TensorRtInstallStatus.MISSING_COMPANION);
+      }
       if (!Files.isRegularFile(enginePath)) {
         missingItems.add(TensorRtInstallStatus.MISSING_ENGINE);
       } else if (!isCurrentTensorRtEngineBinary(enginePath, cancelled)) {
@@ -1340,7 +1330,7 @@ public final class KataGoRuntimeHelper {
         tensorRtFailureKind(missingItems),
         missingItems,
         isManagedTensorRtTarget(canonical),
-        tensorRtStartupDisplayMessage(runtime, missingItems, includeEngineCompleteness));
+        tensorRtStartupDisplayMessage(runtime, missingItems));
   }
 
   private static TensorRtFailureKind tensorRtFailureKind(List<String> missingItems) {
@@ -1366,12 +1356,7 @@ public final class KataGoRuntimeHelper {
   }
 
   private static String tensorRtStartupDisplayMessage(
-      NvidiaRuntimeStatus runtime, List<String> missingItems, boolean includeEngineCompleteness) {
-    if (!includeEngineCompleteness) {
-      return runtime != null && !runtime.ready
-          ? buildMissingRuntimeMessage(runtime)
-          : tensorRtCompanionMissingMessage();
-    }
+      NvidiaRuntimeStatus runtime, List<String> missingItems) {
     if (runtime != null && !runtime.ready) {
       return buildMissingRuntimeMessage(runtime);
     }
@@ -2764,14 +2749,15 @@ public final class KataGoRuntimeHelper {
     }
   }
 
-  private static boolean hasUsableTensorRtHumanSlCompanion(Path tensorRtEnginePath) {
-    return hasUsableTensorRtHumanSlCompanion(tensorRtEnginePath, () -> false);
-  }
-
+  /**
+   * Whether AI Coach has a companion to run. A repair it asked for wants the packaged one, so a
+   * configured CUDA engine does not hide the gap there.
+   */
   private static boolean hasUsableTensorRtHumanSlCompanion(
-      Path tensorRtEnginePath, BooleanSupplier cancelled) {
-    return hasUsablePackagedHumanSlCompanion(tensorRtEnginePath, cancelled)
-        || resolveConfiguredHumanSlCudaFallback(tensorRtEnginePath, cancelled) != null;
+      Path tensorRtEnginePath, TensorRtRepairContext context) {
+    return hasUsablePackagedHumanSlCompanion(tensorRtEnginePath)
+        || (!directedRepairRequiresPackagedCompanion(context)
+            && resolveConfiguredHumanSlCudaFallback(tensorRtEnginePath) != null);
   }
 
   private static Path packagedHumanSlCompanionPath(Path tensorRtEnginePath) {
@@ -3177,7 +3163,7 @@ public final class KataGoRuntimeHelper {
         spec.targetEnginePath != null && Files.isRegularFile(spec.targetEnginePath);
     boolean runtimeReady = inspectTensorRtLaunchRuntime(spec.targetEnginePath).ready;
     boolean engineCurrent = isCurrentTensorRtEngineBinary(spec.targetEnginePath);
-    boolean companionReady = hasUsableTensorRtHumanSlCompanion(spec.targetEnginePath);
+    boolean companionReady = hasUsableTensorRtHumanSlCompanion(spec.targetEnginePath, context);
     boolean profileActive = isTensorRtEngineActive(snapshot, spec);
     boolean installed = enginePresent && runtimeReady && engineCurrent && companionReady;
     boolean applicable = platformSupported && sourceAllowed;
@@ -7900,28 +7886,9 @@ public final class KataGoRuntimeHelper {
         if (!Files.isRegularFile(stagingDir.resolve("katago.exe"))) {
           throw new IOException("KataGo TensorRT package did not contain katago.exe");
         }
-        keepPackagedRuntime(targetEngineDir, stagingDir, session);
         session.throwIfCancelled();
         revalidateDirectedTensorRtTargetAtMutationBoundary(context);
-        if (Files.exists(targetEngineDir)) {
-          try {
-            moveTensorRtDirectory(targetEngineDir, backupDir);
-          } catch (IOException e) {
-            if (Files.exists(backupDir) && !Files.exists(targetEngineDir)) {
-              restoreTensorRtBackup(backupDir, targetEngineDir, e);
-            }
-            throw e;
-          }
-        }
-        try {
-          moveTensorRtDirectory(stagingDir, targetEngineDir);
-        } catch (IOException e) {
-          if (Files.exists(backupDir) && !Files.exists(targetEngineDir)) {
-            restoreTensorRtBackup(backupDir, targetEngineDir, e);
-          }
-          throw e;
-        }
-        deleteRecursively(backupDir);
+        replaceTensorRtEngineFiles(stagingDir, targetEngineDir, backupDir);
         recordTensorRt(
             MaintenanceObservation.STAGE_INSTALL,
             MaintenanceObservation.OUTCOME_SUCCESS,
@@ -7934,6 +7901,7 @@ public final class KataGoRuntimeHelper {
             e);
         throw e;
       }
+      deleteTensorRtLeftover(stagingDir);
     } catch (IOException e) {
       deleteRecursively(stagingDir);
       throw e;
@@ -7941,27 +7909,62 @@ public final class KataGoRuntimeHelper {
   }
 
   /**
-   * Copy the colocated runtime before swapping so failure or cancellation preserves the old
-   * install.
+   * Replaces only the files the staged package brings. Everything else in the engine folder stays
+   * where it is: the NVIDIA runtime beside the engine, and configs and weights the user keeps
+   * there. The replaced files wait in {@code backupDir} until every new file is in place, so a
+   * failure puts them back. The engine manifest leaves first and arrives last: an interrupted
+   * replacement has no manifest and is offered for repair again.
    */
-  private static void keepPackagedRuntime(
-      Path replacedDir, Path stagingDir, DownloadSession session) throws IOException {
-    if (!Files.isDirectory(replacedDir)) {
-      return;
+  private static void replaceTensorRtEngineFiles(
+      Path stagingDir, Path targetEngineDir, Path backupDir) throws IOException {
+    List<String> names = new ArrayList<String>();
+    try (Stream<Path> staged = Files.list(stagingDir)) {
+      staged.forEach(file -> names.add(file.getFileName().toString()));
     }
-    try (java.nio.file.DirectoryStream<Path> entries = Files.newDirectoryStream(replacedDir)) {
-      for (Path entry : entries) {
-        session.throwIfCancelled();
-        String name = entry.getFileName().toString();
-        boolean runtime =
-            name.toLowerCase(Locale.ROOT).endsWith(".dll")
-                || name.equals(NVIDIA_RUNTIME_MANIFEST_NAME)
-                || name.equals("licenses");
-        Path target = stagingDir.resolve(name);
-        if (runtime && !Files.exists(target)) {
-          copyTensorRtDirectory(entry, target);
+    names.remove(TENSORRT_ENGINE_MANIFEST_NAME);
+    names.add(0, TENSORRT_ENGINE_MANIFEST_NAME);
+    Files.createDirectories(targetEngineDir);
+    List<String> replaced = new ArrayList<String>();
+    for (String name : names) {
+      if (Files.exists(targetEngineDir.resolve(name))) {
+        replaced.add(name);
+      }
+    }
+    try {
+      Files.createDirectories(backupDir);
+      for (String name : replaced) {
+        moveTensorRtFile(targetEngineDir.resolve(name), backupDir.resolve(name));
+      }
+      for (int index = names.size() - 1; index >= 0; index--) {
+        String name = names.get(index);
+        moveTensorRtFile(stagingDir.resolve(name), targetEngineDir.resolve(name));
+      }
+    } catch (IOException | RuntimeException e) {
+      for (int index = names.size() - 1; index >= 0; index--) {
+        String name = names.get(index);
+        Path target = targetEngineDir.resolve(name);
+        if (replaced.contains(name)) {
+          restoreTensorRtFile(backupDir.resolve(name), target, e);
+        } else {
+          deleteTensorRtLeftover(target);
         }
       }
+      // A file that could not be moved back keeps its backup.
+      deleteTensorRtLeftover(backupDir);
+      throw e;
+    }
+    // Windows keeps the old executable of a running engine; the new engine is installed anyway.
+    for (String name : replaced) {
+      deleteTensorRtLeftover(backupDir.resolve(name));
+    }
+    deleteTensorRtLeftover(backupDir);
+  }
+
+  /** Deletes a file or an empty directory, or leaves it when it is in use or not empty. */
+  private static void deleteTensorRtLeftover(Path path) {
+    try {
+      Files.deleteIfExists(path);
+    } catch (IOException ignored) {
     }
   }
 
@@ -7977,8 +7980,8 @@ public final class KataGoRuntimeHelper {
     requireValidDirectedTensorRtTarget(context);
   }
 
-  private static void moveTensorRtDirectory(Path source, Path target) throws IOException {
-    TensorRtDirectoryMove override = tensorRtDirectoryMoveForTests;
+  private static void moveTensorRtFile(Path source, Path target) throws IOException {
+    TensorRtFileMove override = tensorRtFileMoveForTests;
     if (override != null) {
       override.move(source, target);
       return;
@@ -7986,43 +7989,28 @@ public final class KataGoRuntimeHelper {
     Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
   }
 
-  private static void restoreTensorRtBackup(
-      Path backupDir, Path targetEngineDir, IOException installFailure) {
+  private static void restoreTensorRtFile(Path backup, Path target, Exception installFailure) {
+    if (!Files.exists(backup)) {
+      return; // The failure came before this file was moved away.
+    }
     try {
-      moveTensorRtDirectory(backupDir, targetEngineDir);
+      moveTensorRtFile(backup, target);
       return;
     } catch (IOException restoreFailure) {
       installFailure.addSuppressed(restoreFailure);
-      if (!Files.exists(backupDir) && Files.isRegularFile(targetEngineDir.resolve("katago.exe"))) {
+      if (!Files.exists(backup)) {
         return;
       }
     }
-
     try {
-      copyTensorRtDirectory(backupDir, targetEngineDir);
-      if (!Files.isRegularFile(targetEngineDir.resolve("katago.exe"))) {
-        throw new IOException("Restored TensorRT backup did not contain katago.exe");
+      TensorRtFileCopy override = tensorRtFileCopyForTests;
+      if (override != null) {
+        override.copy(backup, target);
+      } else {
+        Files.copy(backup, target, StandardCopyOption.REPLACE_EXISTING);
       }
     } catch (IOException fallbackFailure) {
       installFailure.addSuppressed(fallbackFailure);
-    }
-  }
-
-  private static void copyTensorRtDirectory(Path source, Path target) throws IOException {
-    TensorRtDirectoryCopy override = tensorRtDirectoryCopyForTests;
-    if (override != null) {
-      override.copy(source, target);
-      return;
-    }
-    try (Stream<Path> paths = Files.walk(source)) {
-      for (Path sourcePath : (Iterable<Path>) paths::iterator) {
-        Path targetPath = target.resolve(source.relativize(sourcePath));
-        if (Files.isDirectory(sourcePath)) {
-          Files.createDirectories(targetPath);
-        } else {
-          Files.copy(sourcePath, targetPath, StandardCopyOption.REPLACE_EXISTING);
-        }
-      }
     }
   }
 
@@ -8324,7 +8312,7 @@ public final class KataGoRuntimeHelper {
           && asset.sourceCommit().equals(manifest.get("Source commit"))
           && hasValidSourceRepositoryManifest(manifest, asset)
           && asset.zlibLinkage().equals(manifest.get("Zlib linkage"))
-          && hasValidOptionalCompanionManifest(manifest)
+          && hasWellFormedCompanionEntry(manifest)
           && expectedExecutableSha256.equalsIgnoreCase(sha256(enginePath, cancelled));
     } catch (IOException e) {
       return false;
@@ -8343,14 +8331,18 @@ public final class KataGoRuntimeHelper {
         && !manifest.containsKey("Engine release tag");
   }
 
-  /** A TensorRT engine stays current with the previous pin's companion, as startup accepts it. */
-  private static boolean hasValidOptionalCompanionManifest(Map<String, String> manifest) {
+  /**
+   * The engine's own manifest may list the companion beside it. Only the form of that entry matters
+   * to the engine: whether the companion is a pinned one is decided where the companion is checked,
+   * so an outdated companion does not make a current engine outdated.
+   */
+  private static boolean hasWellFormedCompanionEntry(Map<String, String> manifest) {
     String companion = manifest.get("HumanSL companion");
     String recorded = manifest.get("HumanSL companion SHA-256");
     return companion == null
         || (HUMAN_SL_CUDA_COMPANION_NAME.equals(companion)
             && recorded != null
-            && recorded.equals(acceptedHumanSlCompanionSha256(recorded, true)));
+            && recorded.matches("[0-9a-f]{64}"));
   }
 
   static String tensorRtEngineManifestText() {
