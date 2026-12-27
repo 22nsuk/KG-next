@@ -9463,6 +9463,11 @@ class EngineManagerLifecycleReservationTest {
     active.setAccessible(true);
     try (PairGame game = new PairGame(root, "KataGo", null)) {
       Leelaz engine = Lizzie.leelaz;
+      // Its reader ends the start, and forgets an unused move, after it has let go of the engine.
+      // It takes the next reply only when it is done with that.
+      CountDownLatch started = new CountDownLatch(1);
+      engine.afterItsReplies(() -> true, started::countDown);
+      assertTrue(started.await(5, TimeUnit.SECONDS));
       int before = game.told("A", "").size();
       active.set(null, allocate(EngineManager.EngineGameOwnerTransaction.class));
       try {
