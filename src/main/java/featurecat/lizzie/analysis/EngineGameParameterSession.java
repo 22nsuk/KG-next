@@ -615,16 +615,15 @@ public final class EngineGameParameterSession {
     }
   }
 
-  /**
-   * Whether an engine in use gets its own parameters back, and drops the board of the user. An
-   * engine game that has begun meanwhile brings its engines its own board.
-   */
+  /** Whether an engine in use gets its own parameters back, and drops the board of the user. */
   public static boolean keepsTheBoardFromAnEngine() {
-    Leelaz primary = Lizzie.leelaz;
-    Leelaz secondary = Lizzie.leelaz2;
-    return ((primary != null && primary.isGettingItsParametersBack())
-            || (secondary != null && secondary.isGettingItsParametersBack()))
-        && !EngineManager.hasActiveEngineGameTransaction();
+    return keepsTheBoardFrom(Lizzie.leelaz) || keepsTheBoardFrom(Lizzie.leelaz2);
+  }
+
+  /** Not if the next game has begun meanwhile, which brings its engines its own board. */
+  private static boolean keepsTheBoardFrom(Leelaz engine) {
+    EngineGameParameterSession restoring = engine == null ? null : engine.parametersBeingRestored();
+    return restoring != null && !EngineManager.isEngineGameOfOtherParametersOn(restoring);
   }
 
   private void restoreOriginals() {
@@ -658,9 +657,10 @@ public final class EngineGameParameterSession {
         }
       }
       // From here on these engines drop the moves they are sent, and may have dropped some already.
+      // A game that begins after this check replaces the history.
       Board shown = Lizzie.board;
+      BoardHistoryList history = shown == null ? null : shown.getHistory();
       if (shown != null && keepsTheBoardFromAnEngine()) {
-        BoardHistoryList history = shown.getHistory();
         shown.engineLacksTheBoard(history, shown.capturePonderForHistoryReplacement());
         sendBoard = () -> shown.sendBoardAfterParameterRestore(history);
       }

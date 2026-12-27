@@ -159,6 +159,9 @@ public class Board {
 
   private volatile PendingAlignment pendingAlignment;
 
+  /** What a failed restore has left to the next one. No restore is at work for it. */
+  private volatile PendingAlignment leftAlignment;
+
   /** GUI adoption leaves navigation local until an acknowledged restore reaches this history. */
   public void requireEngineAlignment() {
     requireEngineAlignment(null);
@@ -3527,6 +3530,7 @@ public class Board {
     private final Runnable successfulDisposition;
     private boolean skipSuccessfulDisposition;
     private PendingAlignment alignment;
+    private PonderResume resumeIfUnconfirmed;
 
     private HistoryNavigationRestore(
         Board owner,
@@ -3565,6 +3569,18 @@ public class Board {
                 : new PonderResume(primaryEngineGeneration, primaryEngine.engineIncarnationSnapshot()));
         owner.pendingAlignment = alignment;
       }
+      return this;
+    }
+
+    /**
+     * Takes the place of the restore of a navigation. Unless this one confirms the board either, the
+     * analysis that the navigation was to resume is left to the next restore.
+     */
+    private HistoryNavigationRestore takeOverNavigationAlignment(boolean resumesPonder) {
+      resumeIfUnconfirmed = owner.pendingRestorePonder();
+      alignment = new PendingAlignment(
+          owner.history, true, null, resumesPonder ? PonderResume.forPrimary(primaryEngine) : null);
+      owner.pendingAlignment = alignment;
       return this;
     }
 
@@ -3649,7 +3665,9 @@ public class Board {
       if (alignment == null || successfulDisposition == null) return;
       synchronized (owner) {
         if (owner.pendingAlignment == alignment) {
-          owner.pendingAlignment = new PendingAlignment(alignment.history(), true, null);
+          owner.leftAlignment =
+              new PendingAlignment(alignment.history(), true, null, resumeIfUnconfirmed);
+          owner.pendingAlignment = owner.leftAlignment;
         }
       }
     }
@@ -3686,7 +3704,9 @@ public class Board {
         if (alignment != null) {
           if (owner.pendingAlignment != alignment
               || !primaryEngine.isStillBeside(capturedMirror)
-              || alignment.resumePonder().reader() != primaryEngine.engineIncarnationSnapshot()) {
+              || (alignment.resumePonder() != null
+                  && alignment.resumePonder().reader()
+                      != primaryEngine.engineIncarnationSnapshot())) {
             discardPendingPonder();
             return;
           }
@@ -4080,8 +4100,9 @@ public class Board {
         ? pending.resumePonder() : null;
   }
 
+  /** Whether a restore is at work that lets the analysis go on by itself. */
   public boolean hasPendingRestorePonder() {
-    return pendingRestorePonder() != null;
+    return pendingAlignment != leftAlignment && pendingRestorePonder() != null;
   }
 
   public synchronized PonderResume capturePonderForHistoryReplacement() {
@@ -4366,7 +4387,14 @@ public class Board {
     synchronized (this) {
       if (!submitOrdinaryEngineForwarding(engine, () -> true)) return null;
       if (handback != null && (!handback.isCurrent() || engine != Lizzie.leelaz)) return null;
-      boolean resumePonder = handback == null && engine.isPondering();
+      // The restore of a navigation that this one replaces can no longer let the analysis go on.
+      boolean replacesNavigation =
+          navigationOwnsAlignment()
+              && engine == Lizzie.leelaz
+              && !loadEngine
+              && engine.isStillBeside(mirror);
+      boolean resumePonder =
+          engine.isPondering() || (replacesNavigation && pendingRestorePonder() != null);
       Optional<ExactSnapshotEngineRestore.PreparedRestore> exact =
           fromRoot
               ? Optional.empty()
@@ -4400,17 +4428,27 @@ public class Board {
           loadEngine
               ? () -> Lizzie.initializeAfterVersionCheck(isEngineGame, engine)
               : resumePonder ? engine::ponder : null;
+      Runnable handBack = null;
       if (handback != null) {
         BoardHistoryNode node = history.getCurrentHistoryNode();
         long revision = getContextRevision();
-        disposition = () -> SwingUtilities.invokeLater(() -> {
+        handBack = () -> SwingUtilities.invokeLater(() -> {
           if (Lizzie.board == this && getContextRevision() == revision
               && history.getCurrentHistoryNode() == node
               && engine.isStillBeside(mirror) && handback.isCurrent())
             confirmed.run();
         });
+        disposition = handBack;
       }
-      return new HistoryNavigationRestore(
+      if (replacesNavigation) {
+        Runnable next = handBack;
+        disposition = () -> {
+          // An analysis that was asked for in the meantime has not reached the engine.
+          if (resumePonder || engine.isPondering()) engine.ponderIfAnalysisControlAllows();
+          if (next != null) next.run();
+        };
+      }
+      HistoryNavigationRestore restore = new HistoryNavigationRestore(
           this,
           engine,
           mirror,
@@ -4421,6 +4459,9 @@ public class Board {
           commands,
           discard,
           disposition);
+      return replacesNavigation && (exact.isEmpty() || !exact.get().hasUnsupportedSetup())
+          ? restore.takeOverNavigationAlignment(resumePonder)
+          : restore;
     }
   }
 
@@ -5457,6 +5498,8 @@ public class Board {
         restore = pendingAlignment;
       }
     }
+    // The record can bring analysis, and an update of the replaced one stops here.
+    setMovelistAll();
     notifyReadBoardHistoryOverwritten();
     scheduleOnlineRestore(restore, true);
   }

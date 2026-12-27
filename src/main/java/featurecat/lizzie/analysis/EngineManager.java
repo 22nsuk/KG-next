@@ -5029,6 +5029,7 @@ public class EngineManager {
       accepted = canUseCatalog(catalog);
       if (accepted && prepared != null) {
         prepared.initialStartupSynchronization.afterClose = keepCatalogDuringStart();
+        restarts.put(main, prepared.initialStartupSynchronization.admission);
       }
     }
     if (!accepted) {
@@ -5147,6 +5148,10 @@ public class EngineManager {
 
   private static void turnOffSecondary(Leelaz secondary) {
     secondary.normalQuit();
+    forgetSecondary(secondary);
+  }
+
+  private static void forgetSecondary(Leelaz secondary) {
     if (Lizzie.leelaz2 == secondary) currentEngineNo2 = -1;
     secondary.notPondering();
     secondary.clearBestMoves();
@@ -5158,10 +5163,12 @@ public class EngineManager {
    * thread.
    */
   static void turnOffSecondaryWithoutBoard(Leelaz secondary, Object incarnation) {
-    if (secondaryInUse() != secondary || !secondary.isCurrentLiveEngineIncarnation(incarnation)) {
+    if (secondaryInUse() != secondary
+        || !secondary.isCurrentLiveEngineIncarnation(incarnation)
+        || !secondary.normalQuitIfCurrentIncarnation(incarnation)) {
       return;
     }
-    turnOffSecondary(secondary);
+    forgetSecondary(secondary);
     if (Menu.engineMenu2 != null) {
       Menu.engineMenu2.setText(Lizzie.resourceBundle.getString("Menu.noEngine"));
     }
@@ -6640,6 +6647,9 @@ public class EngineManager {
   /** Starts without a switch transaction that keep the list. Guarded by the selection lock. */
   private int startsKeepingCatalog;
 
+  /** The last restart of the primary (true) and the secondary. Guarded by the selection lock. */
+  private final Map<Boolean, InitialEngineSyncAdmission> restarts = new java.util.HashMap<>();
+
   /**
    * An engine start has stopped its previous engine, or never had one, so ending it because of a
    * save would leave no engine at all. It keeps the list and the numbers it was accepted with until
@@ -6760,7 +6770,10 @@ public class EngineManager {
   private EngineSwitchTransaction tryBeginEngineSwitchTransaction(
       boolean main, int targetIndex, Leelaz targetEngine) {
     return changeEngineAuthority(() -> {
-      if (awaitsSavedCatalog()) return null;
+      // A restart has no transaction. While it holds its engine, a selection would be refused only
+      // after it has replaced the restart in the tracker, and the restart could not end any more.
+      InitialEngineSyncAdmission restart = restarts.get(main);
+      if (awaitsSavedCatalog() || (restart != null && restart.isActive())) return null;
       return tryBeginEngineSwitchTransaction(
           main,
           targetIndex,
@@ -12723,7 +12736,7 @@ public class EngineManager {
               engineSwitchUiToken(lifecycleRestore));
           return;
         }
-        confirmLifecycleBoardSynchronization(
+        confirmRestartedBoardSynchronization(
             lifecycleRestore,
             target,
             () -> {
@@ -12789,7 +12802,7 @@ public class EngineManager {
         releaseLifecycle.run();
         return;
       }
-      confirmLifecycleBoardSynchronization(
+      confirmRestartedBoardSynchronization(
           lifecycleRestore,
           target,
           () -> {
@@ -12829,6 +12842,65 @@ public class EngineManager {
                   releaseLifecycle,
                   engineSwitchUiToken(lifecycleRestore)));
     };
+  }
+
+  /** The restarted engine confirms the board first, so it stays when only the other one fails. */
+  private void confirmRestartedBoardSynchronization(
+      PreparedLifecycleRestore lifecycleRestore,
+      Leelaz target,
+      Runnable onSuccess,
+      java.util.function.BiConsumer<Leelaz, String> onFailure) {
+    confirmLifecycleBoardSynchronization(
+        lifecycleRestore,
+        target,
+        onSuccess,
+        (failedEngine, detail) -> {
+          if (failedEngine == null && isRestartedAndConfirmed(lifecycleRestore, target)) {
+            // The user turned the other one off, or does not want to wait for it.
+            onSuccess.run();
+            return;
+          }
+          if (failedEngine == null || failedEngine == target) {
+            onFailure.accept(failedEngine, detail);
+            return;
+          }
+          try {
+            failOtherEngineBoardSynchronization(failedEngine, detail);
+          } finally {
+            try {
+              onSuccess.run();
+            } finally {
+              showEngineSynchronizationFailure(failedEngine, detail);
+            }
+          }
+        });
+  }
+
+  /** Not if the engine belongs to a later change by now, such as another restart of it. */
+  private boolean isRestartedAndConfirmed(PreparedLifecycleRestore restore, Leelaz target) {
+    return restore != null
+        && restore.targetConfirmed
+        && target.isStarted()
+        && target.isLoaded()
+        && (engineSwitchUiTracker.isSwitching(restore.engineSwitchUiToken, true)
+            || engineSwitchUiTracker.isSwitching(restore.engineSwitchUiToken, false));
+  }
+
+  /** The other engine goes on with the board; this one is already out of use. */
+  void engineLostItsBoard(Leelaz engine, String detail) {
+    invalidateUnavailableEngineUiState(engine, detail);
+    showEngineSynchronizationFailure(engine, detail);
+  }
+
+  private void failOtherEngineBoardSynchronization(Leelaz failedEngine, String detail) {
+    failedEngine.isLoaded = false;
+    invalidateUnavailableEngineUiState(failedEngine, detail);
+    try {
+      failedEngine.markLifecycleBoardSynchronizationFailed(
+          detail, failedEngine.hasUnrestoredReadBoardGmaState());
+    } catch (RuntimeException | Error cleanupFailure) {
+      cleanupFailure.printStackTrace();
+    }
   }
 
   private void confirmLifecycleBoardSynchronization(
@@ -15244,6 +15316,7 @@ public class EngineManager {
     private volatile boolean engineSwitchUiMain;
     private volatile boolean engineSwitchUiCompletionAtLifecycleFence;
     private volatile EngineSwitchTransaction engineSwitchTransaction;
+    private volatile boolean targetConfirmed;
     private List<Leelaz> switchCatalog;
     private InitialEngineStartupSynchronization initialStartupSynchronization;
 
@@ -15387,6 +15460,7 @@ public class EngineManager {
               onSuccess.run();
               return;
             }
+            targetConfirmed = true;
             confirmBoardSynchronizationOnce(
                 mirrorEngine,
                 onSuccess,
@@ -16723,6 +16797,14 @@ public class EngineManager {
   public static boolean isEngineGameWoundUp() {
     synchronized (ENGINE_SELECTION_STATE_LOCK) {
       return activeEngineGameTransaction == null && retiringEngineGameTransaction == null;
+    }
+  }
+
+  /** Whether a game goes on that is not the one whose engines this session gives back. */
+  static boolean isEngineGameOfOtherParametersOn(EngineGameParameterSession parameters) {
+    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+      return activeEngineGameTransaction != null
+          && activeEngineGameTransaction.parameters != parameters;
     }
   }
 
