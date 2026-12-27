@@ -7015,18 +7015,22 @@ class EngineManagerEngineGameStateMachineTest {
     assertSame(startupStatus, Lizzie.engineStartupStatus.snapshot());
 
     manager.releaseStage(EngineManager.DeferredEngineGameRecoveryStage.READINESS);
-    assertTrue(manager.stageEntered(EngineManager.DeferredEngineGameRecoveryStage.CONFIRMATION));
-    manager.releaseStage(EngineManager.DeferredEngineGameRecoveryStage.CONFIRMATION);
-    assertTrue(manager.recoveryFinished.await(2, TimeUnit.SECONDS));
-    assertFalse(black.suppressesGlobalEnginePresentation(recoveryIncarnation));
+    assertFalse(
+        manager.entered[EngineManager.DeferredEngineGameRecoveryStage.CONFIRMATION.ordinal()].await(
+            300, TimeUnit.MILLISECONDS),
+        "the board must wait for the commands that follow the name");
 
-    // This callback was created while the binding was quarantined but executes only after the
-    // recovery batch releases its output barrier. Its frozen authority must remain isolated even
-    // though the successfully recovered binding is now eligible for a future exact game owner.
+    // This callback was created while the binding was quarantined. Its frozen authority must remain
+    // isolated, although the successfully recovered binding is then eligible for a future exact
+    // game owner.
     black.releaseStartupPostWorker.countDown();
     black.startupPostWorker.join(2_000L);
     assertFalse(black.startupPostWorker.isAlive());
     assertNull(black.startupPostWorkerFailure.get());
+    assertTrue(manager.stageEntered(EngineManager.DeferredEngineGameRecoveryStage.CONFIRMATION));
+    manager.releaseStage(EngineManager.DeferredEngineGameRecoveryStage.CONFIRMATION);
+    assertTrue(manager.recoveryFinished.await(2, TimeUnit.SECONDS));
+    assertFalse(black.suppressesGlobalEnginePresentation(recoveryIncarnation));
     startupCommands = black.commandText();
     assertFalse(startupCommands.contains("getpda"));
     assertFalse(startupCommands.contains("getdympdacap"));
