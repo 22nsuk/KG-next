@@ -172,7 +172,7 @@ Python 검사도 실행한다. 이 모듈은 portable scripts 그룹에서 repos
 측정 기록 예외는 실행 코드나 설정에 적용하지 않는다. `docs/`의 다른 JSON·CSV,
 코드·테스트·자원·엔진 카탈로그·빌드 도구·설정·알 수 없는 경로가 하나라도 바뀌면
 기존 전체 검사를 실행한다. merge queue의 `merge_group`도 항상 전체 검사를 실행하고, main push는
-아래 절의 조건을 모두 확인했을 때만 생략한다. merge queue 이벤트 지원은 queue를 활성화하는 설정이 아니다.
+아래 절의 기록을 확인했을 때만 생략한다. merge queue 이벤트 지원은 queue를 활성화하는 설정이 아니다.
 문서 PR에서는 native Windows·Java·desktop 실행을 생략하므로 플랫폼 검증을
 문서 PR마다 반복하지 않으며, 문서 소비 검사와 병합 후 main 전체 검사가 그 범위를 맡는다.
 
@@ -180,18 +180,17 @@ Python 검사도 실행한다. 이 모듈은 portable scripts 그룹에서 repos
 
 strict 규칙 때문에 병합한 내용은 PR에서 시험한 내용과 같다. 2026-12-23 이후 main 병합 85번이 모두 그랬고,
 main CI가 실패한 11번은 같은 내용이 PR에서는 통과했다. main CI는 다음 PR의 CI와 동시 job 한도 20개를 나눠
-써서, 겹치면 PR이 2~5분 더 걸렸다. 그래서 다음을 **모두** 확인한 main push는 실행 job을 건너뛴다.
+써서, 겹치면 PR이 2~5분 더 걸렸다. 그래서 이미 시험한 내용의 main push는 실행 job을 건너뛴다.
 
-- push가 직전 main에 PR 하나를 병합한 커밋 하나다.
-- PR의 head가 직전 main을 모두 담고 있고, 병합한 트리가 head의 트리와 같다.
-- 그 head의 PR CI(`ci.yml`)가 성공했다. GitHub API로 확인한다.
-- PR이 문서만 바꾼 것이 아니다. 문서 PR은 실행 job을 돌리지 않았으므로 main이 맡는다.
-- `pom.xml`, Maven wrapper(`mvnw`, `.mvn/`), `.github/`가 바뀌지 않았다. PR은 main이 저장한 Maven 캐시를
-  읽기만 하므로, 캐시의 내용이나 이름이 바뀌는 병합은 main에서 돌려 저장한다.
-
-하나라도 아니거나 git·API 조회가 실패하면 전체를 실행한다. 이유는 `repository-checks`의 "Select required CI
-execution" 단계에 적힌다. 건너뛴 push도 `repository-checks`와 `ci-required`는 실행한다.
-
+- 근거: 모든 실행 job이 성공하면 `ci-required`가 시험한 트리(파일 내용 전체의 Git 해시)를 이름에 넣은 artifact
+  `ci-passed-tree-<트리>`를 14일 동안 남긴다. main push는 자기 트리의 기록이 있고 그 `ci.yml` 실행이 성공으로
+  끝났을 때만 건너뛴다. PR의 head SHA나 성공 표시는 근거로 쓰지 않는다. PR의 CI는 head가 아니라 base에 합친
+  결과를 시험하고, 문서만 바꾼 PR은 실행 job 없이 성공하기 때문이다.
+- 예외: `MAIN_RUN_PATHS`(`pom.xml`, Maven wrapper, `.github/`, 네이티브 엔진 빌드 스크립트)가 바뀐 push는 기록이 있어도
+  전체를 실행한다. PR이 저장한 캐시는 다른 PR이 읽지 못하므로, 캐시의 키가 바뀌는 병합은 main에서 저장해야 한다.
+- 기록이 없거나 git·API 조회가 실패하면 전체를 실행한다. 이유는 `repository-checks`의 "Select required CI
+  execution" 단계에 적힌다. 건너뛴 push도 `repository-checks`와 `ci-required`는 실행한다.
+- 한계: 러너 이미지가 바뀌어도 네이티브 엔진 캐시의 키가 바뀐다. 다음 전체 main 실행까지 PR마다 그 엔진을 3~5분 빌드한다.
 - 대가: main에서 되풀이하던 만큼 불안정한 시험을 찾을 기회가 줄어든다. 불안정한 시험은 PR CI에서 찾는다.
 - 보완: 릴리스할 커밋은 [수동으로 전체를 실행한다](#릴리스할-커밋에-전체-main-ci가-없는-경우).
 - main push끼리는 서로 취소하지 않는다. 건너뛰는 push가 앞의 전체 실행을 취소하면 그 커밋의 결과와 캐시가 남지 않는다.
@@ -297,7 +296,7 @@ main에 있는 동안, 게이트가 `auto`로 분류한 PR은 사람의 병합 �
 
 1. 수정 PR의 정확한 head/테스트 병합 커밋에서 `ci-required`와 선택된 실행들을
    확인한다. 이 변경은 워크플로 파일을 수정하므로 네 보조 검사가 모두 필요하다.
-2. 승인된 병합 후 해당 main SHA의 push CI 성공도 확인한다.
+2. 승인된 병합 후 해당 main SHA의 push CI에서 실행 job이 `skipped`가 아니라 성공했는지도 확인한다.
 3. 현재 repository ruleset/branch protection을 읽고 원래 설정을 보존한다.
    접근 오류를 보호 설정 부재로 해석하지 않는다. 이미 같은 이름의 규칙이 있으면
    무작정 새 규칙을 중복 생성하거나 기존 규칙을 덮어쓰지 않는다.
@@ -360,8 +359,8 @@ GitHub Actions 실행이나 서버 규칙 활성화의 증거가 아니다.
 ## 운영 변경 판단
 
 - 플랫폼별 실제 네이티브 동작과 Java 17 호환성은 중복으로 간주하지 않는다.
-- PR 전체 diff를 검사하고 merge queue는 전체 검증을 유지한다. main push는 같은 내용이 PR에서 통과한 것을
-  확인했을 때만 생략한다.
+- PR 전체 diff를 검사하고 merge queue는 전체 검증을 유지한다. main push는 모든 실행 job이
+  같은 트리에서 성공한 기록이 있을 때만 생략한다.
 - 사례 수 자체를 고정하기보다 이름별 실행·성공과 선택 목록의 중복·부분집합 관계를 검사한다.
   전체 JUnit 보고서의 실패·오류는 Maven 종료 코드와 별도로 거부한다. Headless에서 허용된
   선택적 GUI skip과 명시한 필수 사례의 skip은 구별한다.

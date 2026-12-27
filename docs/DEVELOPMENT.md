@@ -368,7 +368,7 @@ push CI 时，按[合并策略](CI_MERGE_POLICY.md)对同一 SHA 手动运行完
 
 - 为 `main` 要求 `ci-required`，检查来源限定为 GitHub Actions；启用合并前与最新 main 同步的严格检查。
 - 将规则同时应用于管理员，不配置日常绕过。要求通过 PR 合并；本提案不增加审批人数、签名或线性历史要求。
-- 先确认修复后的 PR 在当前 head/测试合并提交上通过，再合并修复并等待该 main SHA 的 push CI 成功，然后启用规则。
+- 先确认修复后的 PR 在当前 head/测试合并提交上通过，再合并修复并确认该 main SHA 的 push CI 中执行 job 实际成功（不是 `skipped`），然后启用规则。
 - 启用前后重新读取 [main 状态](https://api.github.com/repos/22nsuk/KG-next/branches/main) 和
   [ruleset 列表](https://api.github.com/repos/22nsuk/KG-next/rulesets)，在仓库设置和 PR 合并框确认
   目标、检查来源、严格模式和管理员适用范围。权限错误或无法读取不能解释为“没有保护”。

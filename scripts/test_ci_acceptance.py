@@ -247,75 +247,74 @@ class GitDiffTest(unittest.TestCase):
         self.git("merge", "-q", "--no-ff", "-m", "merge", "topic")
         return head, {"before": before, "after": self.git("rev-parse", "HEAD")}
 
+    def tree(self, commit="HEAD"):
+        return self.git("rev-parse", commit + "^{tree}")
+
     def runs_all(self, event, passed=None, **environment):
-        """Whether the push runs every job, when GitHub says that CI passed for the head ``passed``."""
+        """Whether the push runs every job, when GitHub knows that they passed on the tree ``passed``."""
         environment = {"GITHUB_REF": "refs/heads/main",
                        "GITHUB_SHA": self.git("rev-parse", "HEAD")} | environment
         with mock.patch.dict(os.environ, environment), mock.patch("builtins.print"), \
-                mock.patch.object(ci, "passed_in_pull_request", side_effect=lambda head: head == passed):
+                mock.patch.object(ci, "passed_on_tree", side_effect=lambda tree: tree == passed):
             return ci.acceptance_required("push", event, self.repo)
 
-    def test_a_merge_of_a_tested_pull_request_is_not_repeated(self):
+    def test_a_tree_that_every_job_passed_on_is_not_repeated(self):
         head, event = self.merge("src/main/java/New.java", "docs/guide.md")
-        self.assertFalse(self.runs_all(event, head))
-        self.assertTrue(self.runs_all(event), "GitHub knows no successful run")
-        for wrong in ({}, event | {"after": head}, event | {"before": head}):
-            self.assertTrue(self.runs_all(wrong, head), wrong)
+        self.assertFalse(self.runs_all(event, self.tree()))
+        self.assertTrue(self.runs_all(event), "GitHub knows no such run")
+        for wrong in ({}, event | {"after": head}, event | {"before": "0" * 40}):
+            self.assertTrue(self.runs_all(wrong, self.tree()), wrong)
         for environment in ({"GITHUB_REF": "refs/heads/topic"}, {"GITHUB_SHA": head}):
-            self.assertTrue(self.runs_all(event, head, **environment), environment)
+            self.assertTrue(self.runs_all(event, self.tree(), **environment), environment)
 
-    def test_a_merge_that_differs_from_the_tested_tree_runs_all(self):
+    def test_a_tree_that_ci_did_not_see_runs_all(self):
         head, event = self.merge("src/main/java/New.java", onto="src/main/java/Other.java")
-        self.assertTrue(self.runs_all(event, head), "main had another commit")
-
-    def test_a_head_without_the_latest_main_runs_all_even_with_the_same_tree(self):
-        # CI may have tested it with an older main, so the tree it ran on is not known.
-        head, event = self.merge("src/main/java/New.java", "src/main/java/Same.java", onto="src/main/java/Same.java")
-        self.assertEqual(self.git("rev-parse", "HEAD^{tree}"), self.git("rev-parse", f"{head}^{{tree}}"))
-        self.assertTrue(self.runs_all(event, head))
-
-    def test_a_merge_changed_by_hand_runs_all(self):
-        head, event = self.merge("src/main/java/New.java")
+        self.assertTrue(self.runs_all(event, self.tree(head)), "main had another commit")
         self.write("src/main/java/New.java", "by hand\n")
+        tested = self.tree()
         self.git("add", "--all")
         self.git("commit", "-q", "--amend", "-m", "merge")
-        self.assertTrue(self.runs_all(event | {"after": self.git("rev-parse", "HEAD")}, head))
+        self.assertTrue(self.runs_all(event | {"after": self.git("rev-parse", "HEAD")}, tested))
 
-    def test_a_push_without_a_single_merge_runs_all(self):
-        head, event = self.merge("src/main/java/New.java")
-        self.assertTrue(self.runs_all(event | {"before": self.git("commit-tree", "-m", "x", "HEAD^{tree}")}, head))
-        self.write("src/main/java/Direct.java", "direct\n")
-        direct = self.commit()
-        self.assertTrue(self.runs_all({"before": event["after"], "after": direct}, direct))
-
-    def test_what_the_pull_request_did_not_run_or_save_runs_on_main(self):
-        for path in ("docs/guide.md", "pom.xml", "mvnw", ".mvn/wrapper/maven-wrapper.properties",
-                     ".github/workflows/ci.yml", ".github/actions/maven-setup/action.yml"):
+    def test_what_the_caches_of_main_depend_on_runs_on_main(self):
+        for path in ("pom.xml", "mvnw", "mvnw.cmd", ".mvn/wrapper/maven-wrapper.properties",
+                     ".github/workflows/ci.yml", ".github/actions/maven-setup/action.yml",
+                     "scripts/build_katago_windows.py", "scripts/katago_windows_dependencies.json",
+                     "scripts/katago_source_targets.py"):
             with self.subTest(path=path):
-                self.git("switch", "-q", "main")
                 self.git("reset", "-q", "--hard", self.base)
-                self.git("branch", "-qD", "topic") if self.git("branch", "--list", "topic") else None
-                head, event = self.merge(path)
-                self.assertTrue(self.runs_all(event, head))
+                self.write(path, "changed\n")
+                self.write("src/main/java/New.java", "class New {}\n")
+                after = self.commit()
+                self.assertTrue(self.runs_all({"before": self.base, "after": after}, self.tree()))
 
     def test_a_failed_question_to_github_runs_all(self):
         _, event = self.merge("src/main/java/New.java")
         for failure in (OSError("no gh"), subprocess.CalledProcessError(1, "gh"),
-                        subprocess.TimeoutExpired("gh", 60), ValueError("not JSON"), KeyError("workflow_runs")):
+                        subprocess.TimeoutExpired("gh", 60), ValueError("not JSON"), KeyError("artifacts")):
             with self.subTest(failure=failure), mock.patch("builtins.print"), \
                     mock.patch.dict(os.environ, {"GITHUB_REF": "refs/heads/main", "GITHUB_SHA": event["after"]}), \
-                    mock.patch.object(ci, "passed_in_pull_request", side_effect=failure):
+                    mock.patch.object(ci, "passed_on_tree", side_effect=failure):
                 self.assertTrue(ci.acceptance_required("push", event, self.repo))
 
-    def test_only_a_successful_pull_request_run_of_the_head_counts(self):
-        run = {"head_sha": self.base, "event": "pull_request", "conclusion": "success"}
-        for runs, passed in (([run], True), ([], False), ([run | {"head_sha": "0" * 40}], False),
-                             ([run | {"event": "push"}], False), ([run | {"conclusion": "failure"}], False)):
-            answer = mock.Mock(stdout=json.dumps({"workflow_runs": runs}))
-            with self.subTest(runs=runs), mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "owner/project"}), \
-                    mock.patch.object(ci.subprocess, "run", return_value=answer) as gh:
-                self.assertEqual(ci.passed_in_pull_request(self.base), passed)
-                self.assertIn(f"head_sha={self.base}", gh.call_args.args[0][2])
+    def test_only_the_record_of_a_successful_ci_run_counts(self):
+        tree = self.tree()
+        record = {"name": ci.PASSED_TREE + tree, "workflow_run": {"id": 7}}
+        run = {"conclusion": "success", "path": ".github/workflows/ci.yml"}
+        for artifacts, answer, passed in (
+            ([record], run, True), ([], run, False), ([record | {"name": ci.PASSED_TREE + "0" * 40}], run, False),
+            ([record], run | {"conclusion": "failure"}, False), ([record], run | {"conclusion": None}, False),
+            ([record], run | {"path": ".github/workflows/other.yml"}, False),
+        ):
+            def gh(command, **_):
+                path = command[2].removeprefix("repos/owner/project/actions/")
+                answers = {f"artifacts?name={ci.PASSED_TREE}{tree}&per_page=100": {"artifacts": artifacts},
+                           "runs/7": answer}
+                return mock.Mock(stdout=json.dumps(answers[path]))
+            with self.subTest(artifacts=artifacts, run=answer), \
+                    mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "owner/project"}), \
+                    mock.patch.object(ci.subprocess, "run", side_effect=gh):
+                self.assertEqual(ci.passed_on_tree(tree), passed)
 
     def test_documentation_commit_skips(self):
         self.write("docs/한국어 문서.md", "documentation\n")
@@ -386,12 +385,22 @@ class CliTest(unittest.TestCase):
         return subprocess.run([sys.executable, str(ROOT / "scripts/ci_acceptance.py"), command],
                               cwd=ROOT, env=environment, capture_output=True, text=True)
 
-    def test_valid_and_invalid_gate_exit_codes(self):
-        self.assertEqual(self.run_cli("check", NEEDS_JSON=json.dumps(results())).returncode, 0)
-        for payload in (results("true", "skipped"), {}, [], None):
-            with self.subTest(payload=payload):
-                self.assertNotEqual(self.run_cli("check", NEEDS_JSON=json.dumps(payload)).returncode, 0)
-        self.assertNotEqual(self.run_cli("check", NEEDS_JSON="not json").returncode, 0)
+    def test_gate_exit_codes_and_the_tree_that_every_job_passed_on(self):
+        tree = subprocess.run(["git", "rev-parse", "HEAD^{tree}"], cwd=ROOT, check=True,
+                              capture_output=True, text=True).stdout.strip()
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "output"
+            def check(needs):
+                output.unlink(missing_ok=True)
+                code = self.run_cli("check", NEEDS_JSON=needs, GITHUB_OUTPUT=str(output)).returncode
+                return code == 0, output.read_text() if output.exists() else ""
+            self.assertEqual(check(json.dumps(results())), (True, f"passed_tree={tree}\n"))
+            # The jobs did not run for a document change, so no push may refer to it.
+            self.assertEqual(check(json.dumps(results("false", "skipped"))), (True, ""))
+            for payload in (results("true", "skipped"), results("true", "failure"), {}, [], None):
+                with self.subTest(payload=payload):
+                    self.assertEqual(check(json.dumps(payload)), (False, ""))
+            self.assertEqual(check("not json"), (False, ""))
 
     def test_plan_writes_one_boolean_output(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -626,6 +635,27 @@ printf '%s' "$answer"
         self.assertIn("NEEDS_JSON: ${{ toJSON(needs) }}", gate)
         self.assertIn("python3 scripts/ci_acceptance.py check", gate)
 
+    def test_the_gate_records_the_tree_only_after_every_job_passed(self):
+        gate = (WORKFLOWS / "ci.yml").read_text().split("\n  ci-required:\n", 1)[1]
+        check, record = gate.split("        run: python3 scripts/ci_acceptance.py check\n", 1)
+        self.assertIn("        id: required\n", check)
+        self.assertIn("        if: ${{ steps.required.outputs.passed_tree }}\n", record)
+        self.assertIn(f"          name: {ci.PASSED_TREE}${{{{ steps.required.outputs.passed_tree }}}}\n", record)
+        # Without the record main runs everything, so it must not fail the required check.
+        self.assertIn("        continue-on-error: true\n", record)
+        self.assertNotIn("continue-on-error", check)
+
+    def test_a_change_to_a_file_in_a_cache_key_runs_on_main(self):
+        files = [*WORKFLOWS.glob("*.yml"), *(ROOT / ".github/actions").rglob("action.yml")]
+        called = {"ci.yml", *WORKFLOW_FILES.values(), "action.yml"}
+        keys = {name for file in files if file.name in called
+                for arguments in re.findall(r"hashFiles\(([^)]*)\)", file.read_text(encoding="utf-8"))
+                for name in re.findall(r"'([^']+)'", arguments)}
+        self.assertIn("pom.xml", keys)
+        for name in keys:
+            with self.subTest(file=name):
+                self.assertTrue(any(ci.fnmatchcase(name, pattern) for pattern in ci.MAIN_RUN_PATHS))
+
     def test_only_execution_jobs_are_conditional_on_the_repository_plan(self):
         text = (WORKFLOWS / "ci.yml").read_text()
         jobs = dict(re.findall(r"^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:|\Z)", text,
@@ -677,10 +707,10 @@ printf '%s' "$answer"
                 child = (WORKFLOWS / name).read_text()
                 triggers = child.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
                 self.assertEqual(triggers.strip(), "workflow_call:\n  workflow_dispatch:")
-                # Called jobs inherit the caller's context. Each main CI recovery gets its own
-                # child's group; direct dispatch and other existing events keep their event/ref key.
+                # Called jobs inherit the caller's context. Each CI run on main gets its own
+                # child's group; pull requests and direct dispatch keep their event/ref key.
                 self.assertIn(
-                    "${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' "
+                    "${{ github.event_name }}-${{ github.event_name != 'pull_request' "
                     "&& github.workflow == 'CI' && github.run_id || github.ref }}",
                     child,
                 )
