@@ -7,6 +7,7 @@ import featurecat.lizzie.logging.EngineObservation;
 import featurecat.lizzie.logging.ObservationText;
 import featurecat.lizzie.util.CommandLaunchHelper;
 import featurecat.lizzie.util.HiddenEngineCommand;
+import featurecat.lizzie.util.KataGoEngineLocation;
 import featurecat.lizzie.util.KataGoRuntimeHelper;
 import featurecat.lizzie.util.Utils;
 import java.io.BufferedReader;
@@ -436,7 +437,7 @@ public final class GtpConfigurationProbe {
       builder.command(
           KataGoRuntimeHelper.withMissingOnnxOptions(
               builder.command(),
-              KataGoRuntimeHelper.resolveCommandExecutable(builder.command()),
+              KataGoEngineLocation.bootstrapExecutable(builder.command(), builder.directory()),
               builder.directory(),
               () -> false));
       Process process;
