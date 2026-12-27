@@ -1693,15 +1693,19 @@ class EngineManagerLifecycleReservationTest {
 
   /** Until the returned file is gone, the engine in front does not get its own parameters back. */
   private static Path holdsTheParameters(PairGame game, AtomicBoolean fails) throws Exception {
-    Leelaz front = Lizzie.leelaz;
-    Path hold = GameGtpFixture.hold(game.directory, front.oriEnginename);
+    return holdsTheParameters(game, fails, Lizzie.leelaz);
+  }
+
+  private static Path holdsTheParameters(PairGame game, AtomicBoolean fails, Leelaz engine)
+      throws Exception {
+    Path hold = GameGtpFixture.hold(game.directory, engine.oriEnginename);
     Files.writeString(hold, "kata-set-params");
     fails.set(false);
     assertTrue(game.pair.manager.retryEngineGameSave().get(15, TimeUnit.SECONDS));
-    awaitCondition(() -> !front.isLifecycleFree(), game::toString, 15);
+    awaitCondition(() -> !engine.isLifecycleFree(), game::toString, 15);
     // Until then the engine still reads what it was sent before.
     awaitCondition(
-        () -> game.lastTold(front).startsWith("kata-set-params"),
+        () -> game.lastTold(engine).startsWith("kata-set-params"),
         game::toString,
         15);
     return hold;
@@ -1964,6 +1968,57 @@ class EngineManagerLifecycleReservationTest {
       if (process == front.currentEngineIncarnation()) {
         assertEquals(0, ((PairGameFrame) Lizzie.frame).restoreFailures);
       }
+    }
+  }
+
+  /**
+   * The engine in front was not in the engine game. The one beside it was, and still gets its own
+   * parameters back when the game with the user begins.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"moves", "moves while the board is sent", "moves afterwards"})
+  void anEngineThatWasNotInTheEngineGameIsAskedForItsFirstMove(
+      String user, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      AtomicBoolean fails = new AtomicBoolean(true);
+      playsAGameThatIsNotSaved(game, fails);
+      String player = Lizzie.leelaz.oriEnginename;
+      game.pair.choose("B", true);
+      game.pair.choose(player, false);
+      Leelaz front = Lizzie.leelaz;
+      Leelaz restored = Lizzie.leelaz2;
+      Path hold = holdsTheParameters(game, fails, restored);
+      game.startsAgain(0, true, false);
+      awaitCondition(() -> Lizzie.frame.allowPlaceStone, () -> "not begun, " + game, 15);
+      assertFalse(restored.isLifecycleFree());
+      assertTrue(front.isLifecycleFree());
+      Path confirmation = GameGtpFixture.hold(game.directory, "B");
+      if (user.endsWith("is sent")) {
+        int boards = game.told("B", "clear_board").size();
+        Files.writeString(confirmation, "name");
+        Files.delete(hold);
+        awaitCondition(
+            () -> game.told("B", "clear_board").size() > boards
+                && game.lastTold(front).equals("name"),
+            game::toString,
+            15);
+      }
+      if (user.endsWith("afterwards")) {
+        Files.delete(hold);
+        awaitCondition(
+            () -> restored.isLifecycleFree() && !Lizzie.board.isEngineAlignmentPending(),
+            game::toString,
+            15);
+      }
+      game.userPlays(9, 9);
+      Files.deleteIfExists(hold);
+      Files.deleteIfExists(confirmation);
+
+      game.awaitNoEngineGame();
+      game.awaitAsked("B", 1);
+      theEnginesAnswer(game, player, 1);
+      assertEquals("{K10=B, R4=W}", PairGame.shown());
+      assertEquals(0, ((PairGameFrame) Lizzie.frame).restoreFailures);
     }
   }
 
