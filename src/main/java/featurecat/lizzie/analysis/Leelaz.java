@@ -3317,12 +3317,14 @@ public class Leelaz {
    * Like {@link #tryBeginLifecycleCompletion}, for an engine that is to get its own parameters
    * back. If somebody else has this engine, returns null and runs {@code whenFree} once nobody has
    * it any more, before the engine does anything else. That may be under engine locks, and yet
-   * another owner may have come first.
+   * another owner may have come first. A web trial has every engine until it ends, although it holds
+   * no reservation after its start. An analysis that goes on after the trial does so just before.
    */
   LifecycleCompletionClaim beginParameterRestore(
       EngineGameParameterSession parameters, Runnable whenFree) {
     synchronized (engineArbitrationLock()) {
-      LifecycleCompletionClaim claim = tryBeginLifecycleCompletion(parameters, null);
+      LifecycleCompletionClaim claim =
+          isWebTrialEngineBusy() ? null : tryBeginLifecycleCompletion(parameters, null);
       if (claim == null) awaitLifecycleLocked(whenFree);
       return claim;
     }

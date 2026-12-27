@@ -2328,11 +2328,17 @@ class EngineManagerLifecycleReservationTest {
       awaitCondition(
           () -> engines.stream().noneMatch(Leelaz::isLifecycleFree), game::toString, 15);
       isNext.countDown();
-      Thread.sleep(500L);
       for (int i = 0; i < 2; i++) {
+        Leelaz engine = engines.get(i);
+        Object process = processes.get(i);
+        awaitCondition(
+            () ->
+                waitsToGetItsParametersBack(engine)
+                    || !engine.isCurrentLiveEngineIncarnation(process),
+            game::toString,
+            15);
         assertTrue(
-            engines.get(i).isCurrentLiveEngineIncarnation(processes.get(i)),
-            engines.get(i).oriEnginename + " was ended");
+            engine.isCurrentLiveEngineIncarnation(process), engine.oriEnginename + " was ended");
       }
       for (Path hold : holds) Files.delete(hold);
 
@@ -6521,6 +6527,100 @@ class EngineManagerLifecycleReservationTest {
         Double komi) {
       super.resendMoveToEngineFromRoot(engine, mirror, loadEngine, isEngineGame, moves, komi);
       sentByARestart();
+    }
+  }
+
+  /** A web trial keeps every engine, and after its start without a reservation. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void theParametersOfTheLastEngineGameStayUntilAWebTrialEnds(
+      boolean analyses, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    WebBoardManager previousManager = Lizzie.webBoardManager;
+    EngineFollowController previousController = Lizzie.engineFollowController;
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      AtomicBoolean fails = new AtomicBoolean(true);
+      playsAGameThatIsNotSaved(game, fails);
+      Leelaz front = Lizzie.leelaz;
+      List<Leelaz> engines = List.of(game.created.get("A"), game.created.get("C"));
+      List<Object> processes = engines.stream().map(Leelaz::currentEngineIncarnation).toList();
+      if (analyses) {
+        takeBack(2);
+        SwingUtilities.invokeAndWait(front::ponder);
+      } else if (front.isPondering()) pressAnalyze();
+      EngineFollowController controller = new EngineFollowController(new LeelazEngineCommandSink());
+      WebBoardManager manager = new WebBoardManager();
+      manager.setEngineFollowController(controller);
+      Lizzie.engineFollowController = controller;
+      Lizzie.webBoardManager = manager;
+      BoardHistoryNode shown = Lizzie.board.getHistory().getCurrentHistoryNode();
+      assertTrue(manager.enterTrial("visitor", shown));
+      controller.awaitIdle();
+      awaitCondition(() -> front.isPondering() == analyses, game::toString, 15);
+      int[] before = new int[2];
+      for (int i = 0; i < 2; i++) before[i] = game.told(engines.get(i).oriEnginename, "").size();
+
+      fails.set(false);
+      assertTrue(game.pair.manager.retryEngineGameSave().get(15, TimeUnit.SECONDS));
+      for (int i = 0; i < 2; i++) {
+        Leelaz engine = engines.get(i);
+        int start = before[i];
+        awaitCondition(
+            () ->
+                waitsToGetItsParametersBack(engine)
+                    || !parameterWrites(game, engine, start).isEmpty(),
+            game::toString,
+            15);
+        assertEquals(List.of(), parameterWrites(game, engine, start), "written during the trial");
+      }
+      assertTrue(manager.isEngineOperationExcludedByTrial());
+
+      manager.exitTrial("visitor");
+      awaitCondition(
+          () -> !EngineManager.hasUnrestoredEngineGameParameters(), game::toString, 15);
+      for (int i = 0; i < 2; i++) {
+        Leelaz engine = engines.get(i);
+        assertTrue(engine.isCurrentLiveEngineIncarnation(processes.get(i)));
+        // The game has set both to 0. These are the values from before it.
+        assertEquals(
+            List.of(
+                "kata-set-params {\"analysisWideRootNoise\":\"0.04\"}",
+                "kata-set-params {\"playoutDoublingAdvantage\":\"0\"}"),
+            parameterWrites(game, engine, before[i]));
+      }
+      assertEquals(0, ((PairGameFrame) Lizzie.frame).restoreFailures);
+    } finally {
+      Lizzie.webBoardManager = previousManager;
+      Lizzie.engineFollowController = previousController;
+    }
+  }
+
+  private static List<String> parameterWrites(PairGame game, Leelaz engine, int from) {
+    List<String> told = game.told(engine.oriEnginename, "");
+    return told.subList(from, told.size()).stream()
+        .filter(line -> line.startsWith("kata-set-param"))
+        .toList();
+  }
+
+  /** The last engine game has asked for this engine, which somebody else has. */
+  private static boolean waitsToGetItsParametersBack(Leelaz engine) {
+    try {
+      Field lock = Leelaz.class.getDeclaredField("engineArbitrationLock");
+      Field waiters = Leelaz.class.getDeclaredField("lifecycleWaiters");
+      lock.setAccessible(true);
+      waiters.setAccessible(true);
+      synchronized (lock.get(engine)) {
+        List<?> waiting = (List<?>) waiters.get(engine);
+        return waiting != null
+            && waiting.stream()
+                .anyMatch(
+                    waiter ->
+                        waiter
+                            .getClass()
+                            .getName()
+                            .startsWith(EngineGameParameterSession.class.getName()));
+      }
+    } catch (ReflectiveOperationException failure) {
+      throw new AssertionError(failure);
     }
   }
 
