@@ -351,6 +351,30 @@ class CudaInt8SupportTest {
   }
 
   @Test
+  void onlyTheEnginesOwnWarningIsAFailedCalibration() {
+    // The answer to "version" holds what -override-version was given (gtp.cpp).
+    for (String typed :
+        List.of(
+            "= Test build: INT8 calibration failed: comparison",
+            PREFIX + "= Test build: INT8 calibration failed: comparison")) {
+      assertEquals(Optional.empty(), CudaInt8Support.classifyFailureLine(typed), typed);
+    }
+    // Control: the warning, with the time stamp and with logTimeStamp = false (logger.cpp). The
+    // engine goes on whatever the reason, so a CUDA error in it is no other failure.
+    String warning = "WARNING: Cuda backend: INT8 calibration failed: ";
+    for (String logged :
+        List.of(
+            PREFIX + warning + "bad allocation",
+            ": " + warning + "bad allocation",
+            PREFIX + warning + "CUDA Error, for cudaMemcpy file x.cpp, error out of memory")) {
+      assertEquals(
+          Optional.of(FailureReason.CALIBRATION_FAILED),
+          CudaInt8Support.classifyFailureLine(logged),
+          logged);
+    }
+  }
+
+  @Test
   void valueCheckBoundIsTheBoardAreaPlusKomiPlusOne() {
     assertEquals(19 * 19 + 7.5 + 1, CudaInt8Support.scoreBound(19, 19, 7.5));
     assertEquals(13 * 13 + 6.5 + 1, CudaInt8Support.scoreBound(13, 13, -6.5));
@@ -428,9 +452,10 @@ class CudaInt8SupportTest {
             CudaInt8Support.probeSignature(engine, model, config, "616.92", ada, fusedOff))) {
       assertNotEquals(base, changed);
     }
-    assertTrue(base.startsWith("v2|"));
+    assertTrue(base.startsWith("v3|"));
 
     String marker = CudaInt8Support.disableSignature(engine, "616.92", ada);
+    assertTrue(marker.startsWith("v2|"), "a new probe version keeps the markers in force");
     assertEquals(marker, CudaInt8Support.disableSignature(engine, "616.92", ada));
     assertFalse(marker.contains(model.toString()));
     assertNotEquals(marker, CudaInt8Support.disableSignature(otherEngine, "616.92", ada));
