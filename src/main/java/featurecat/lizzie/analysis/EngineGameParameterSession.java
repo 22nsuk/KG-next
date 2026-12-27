@@ -178,16 +178,22 @@ public final class EngineGameParameterSession {
   }
 
   /**
-   * Restores the batch's processes once a retired game leaves the batch idle. The stop path calls
+   * Restores the batch's processes once a retired game has ended the batch. The stop path calls
    * this before releasing the participants; retirement completion and the successor continuation
    * are fallbacks for failed, cancelled or between-games endings and must not block their caller.
    * While a successor or a newer batch is active, the newer game's opening restores this batch
    * first.
+   *
+   * <p>No game follows one that has ended without a result. That one ends the batch even while the
+   * user still sees it as going on, as after the end of an engine: nobody calls this again when the
+   * user stops it.
    */
   static void restoreIfBatchEnded(EngineGameOwnerTransaction transaction, boolean async) {
     EngineGameParameterSession session = transaction.parameters;
     if (session == null
-        || (Lizzie.engineGame != null
+        || (transaction.product != null
+            && transaction.product.alreadyCompleted()
+            && Lizzie.engineGame != null
             && !(Lizzie.engineGame.current() instanceof EngineGameSnapshot.Idle))) {
       return;
     }

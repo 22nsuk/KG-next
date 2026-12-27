@@ -8216,6 +8216,8 @@ public class EngineManager {
                   expectedPrimaryGeneration,
                   retainedForegroundLifecycleOwner,
                   deadlineNanos);
+          // From here on, as the game may end before it has set any of them.
+          if (!plan.genmove()) transaction.parameters = manager.engineGameParameterSession;
           if (!manager.canUseCatalog(catalog)) return null;
           if (productModule != null) {
             if (Lizzie.engineGame != productModule
@@ -16895,8 +16897,17 @@ public class EngineManager {
 
   /** Until then its engines take no board, though the game may be decided already. */
   public static boolean isEngineGameWoundUp() {
+    return engineGameNotWoundUp() == null;
+  }
+
+  /** An engine that has ended during the game is still started again after it, or null. */
+  private static EngineGameOwnerTransaction engineGameNotWoundUp() {
     synchronized (ENGINE_SELECTION_STATE_LOCK) {
-      return activeEngineGameTransaction == null && retiringEngineGameTransaction == null;
+      if (activeEngineGameTransaction != null) return activeEngineGameTransaction;
+      if (retiringEngineGameTransaction != null) return retiringEngineGameTransaction;
+      return activeEngineGameRecoveryBatch == null
+          ? null
+          : activeEngineGameRecoveryBatch.transaction;
     }
   }
 
@@ -16910,13 +16921,7 @@ public class EngineManager {
 
   /** Runs {@code action} then; returns false, and does not run it, if that is so already. */
   public static boolean runOnceEngineGameIsWoundUp(Runnable action) {
-    EngineGameOwnerTransaction game;
-    synchronized (ENGINE_SELECTION_STATE_LOCK) {
-      game =
-          activeEngineGameTransaction != null
-              ? activeEngineGameTransaction
-              : retiringEngineGameTransaction;
-    }
+    EngineGameOwnerTransaction game = engineGameNotWoundUp();
     if (game == null) return false;
     game.retirementCompleted.thenRun(action);
     return true;

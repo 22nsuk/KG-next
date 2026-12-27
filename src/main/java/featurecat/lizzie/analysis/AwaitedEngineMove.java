@@ -140,7 +140,7 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
    */
   static boolean mayAsk(Leelaz engine) {
     AwaitedEngineMove earlier = engine.unansweredMove;
-    if (earlier != null && engine.isCurrentLiveEngineIncarnation(earlier.answering)) return false;
+    if (earlier != null && earlier.isBeingAnswered()) return false;
     if (!engine.holdsUnusedMove) return true;
     // Every restore for it has failed so far, or is still at work.
     sendTheBoardAgain(engine);
@@ -167,6 +167,11 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
   void sendingTo(Object incarnation) {
     answering = incarnation;
     engine.unansweredMove = this;
+  }
+
+  /** Whether the process that it was sent to still thinks about it, wanted or not. */
+  boolean isBeingAnswered() {
+    return engine.isCurrentLiveEngineIncarnation(answering);
   }
 
   void notAnswered() {

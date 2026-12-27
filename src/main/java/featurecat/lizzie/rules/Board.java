@@ -233,9 +233,13 @@ public class Board {
       leftAlignment = pendingAlignment;
       return null;
     }
-    // The end of the game has stopped the analysis. It only goes on for a user who has moved on.
-    boolean moved = isNewRecord || history.getCurrentHistoryNode() != history.getMainEnd();
-    return prepareHistoryNavigationRestore(false, moved);
+    // The end of the game has stopped the analysis. It only goes on for a user who has moved on, or
+    // who has begun a game or an analysis since.
+    boolean goesOn =
+        isNewRecord
+            || history.getCurrentHistoryNode() != history.getMainEnd()
+            || Lizzie.leelaz.isAnalysisToGoOn();
+    return prepareHistoryNavigationRestore(false, goesOn);
   }
 
   public synchronized boolean isEngineAlignmentPending() {

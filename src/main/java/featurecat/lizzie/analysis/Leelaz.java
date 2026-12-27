@@ -400,6 +400,12 @@ public class Leelaz {
   // private List<MoveData> bestMovesTemp;
   // public boolean canGetGenmoveInfo = false;
   private boolean underPonder = false;
+
+  /**
+   * The end of an engine game has stopped the analysis, which is still switched on, and nobody has
+   * asked for it since.
+   */
+  private volatile boolean stoppedByEndOfEngineGame;
   public boolean canGetSummaryInfo = false;
   // public boolean canGetChatInfo = false;
   // public boolean canGetGenmoveInfoGen = false;
@@ -3030,12 +3036,32 @@ public class Leelaz {
         && captureCurrentRestoreDependencyLocked().lineage.pendingRestoreOwners.get() > 0;
   }
 
+  /**
+   * Whether the analysis is to go on by itself when the engine has the board again. It is not if
+   * the end of an engine game has stopped it, nor for a move of the user in a game in which the
+   * engine does not think meanwhile.
+   */
+  public boolean isAnalysisToGoOn() {
+    return isPondering
+        && !stoppedByEndOfEngineGame
+        && (!Lizzie.frame.isAnaPlayingAgainstLeelaz || searchesNowInAnalysisGame());
+  }
+
   /** Whether the stones of a new game may be asked for; see AwaitedEngineMove. */
   public boolean isReadyForHandicap() {
     return !owesHandicapStones()
         && !isGettingItsParametersBack()
         && !lacksTheBoard()
         && AwaitedEngineMove.isAtTheBoard(this);
+  }
+
+  /** Whether this process still owes a move or the stones of a handicap game, wanted or not. */
+  private boolean isChoosingAMove() {
+    AwaitedEngineMove move = unansweredMove;
+    ManualGenmoveRequest manual = manualGenmoveRequestOwner;
+    return (move != null && move.isBeingAnswered())
+        || (manual != null && isCurrentLiveEngineIncarnation(manual.binding))
+        || owesHandicapStones();
   }
 
   /** Its position is not known until it has replied, also when the game is over by then. */
@@ -3068,10 +3094,12 @@ public class Leelaz {
   public void startSearchOfAnalysisGame() {
     if (Lizzie.config.UsePureNetInGame && !isheatmap) toggleHeatmap(false);
     Pondering();
-    if (Lizzie.config.playponder
-        || Lizzie.board.getHistory().isBlacksTurn() != Lizzie.frame.playerIsBlack) {
-      ponder();
-    }
+    if (searchesNowInAnalysisGame()) ponder();
+  }
+
+  private static boolean searchesNowInAnalysisGame() {
+    return Lizzie.config.playponder
+        || Lizzie.board.getHistory().isBlacksTurn() != Lizzie.frame.playerIsBlack;
   }
 
   boolean isLifecycleFree() {
@@ -3317,11 +3345,18 @@ public class Leelaz {
    * Like {@link #tryBeginLifecycleCompletion}, for an engine that is to get its own parameters
    * back. If somebody else has this engine, returns null and runs {@code whenFree} once nobody has
    * it any more, before the engine does anything else. That may be under engine locks, and yet
-   * another owner may have come first.
+   * another owner may have come first. The same goes for an engine that chooses a move: it reads
+   * nothing until then, and would be taken out of use for not replying in time. That it is done is
+   * noticed a moment later.
    */
   LifecycleCompletionClaim beginParameterRestore(
       EngineGameParameterSession parameters, Runnable whenFree) {
     synchronized (engineArbitrationLock()) {
+      // Within the lock, which the request for a move needs as well.
+      if (isChoosingAMove()) {
+        runOnceOver(this::isChoosingAMove, whenFree);
+        return null;
+      }
       LifecycleCompletionClaim claim = tryBeginLifecycleCompletion(parameters, null);
       if (claim == null) awaitLifecycleLocked(whenFree);
       return claim;
@@ -15966,6 +16001,7 @@ public class Leelaz {
     if (transaction == null) {
       return;
     }
+    stoppedByEndOfEngineGame = true;
     RuntimeException failure =
         new IllegalStateException("Engine-game transaction ended before command output write");
     List<QueuedCommand> cancelled = new ArrayList<>();
@@ -26841,6 +26877,7 @@ public class Leelaz {
   public void analyzeAvoid(
       String type, String coordList, int untilMove, boolean addPlayer, boolean blackToPlay) {
     if (shouldRejectCommandDuringLifecycleCompletion()) return;
+    stoppedByEndOfEngineGame = false;
     if (!isPondering && !resumingIdlePonder()) {
       isPondering = true;
       startPonderTime = System.currentTimeMillis();
@@ -26870,6 +26907,7 @@ public class Leelaz {
 
   public void analyzeAvoid(String parameters) {
     if (shouldRejectCommandDuringLifecycleCompletion()) return;
+    stoppedByEndOfEngineGame = false;
     if (!isPondering) {
       isPondering = true;
       startPonderTime = System.currentTimeMillis();
@@ -26899,6 +26937,8 @@ public class Leelaz {
   }
 
   public void ponder(boolean addPlayer, boolean blackToPlay) {
+    // Also if it is refused below, as while the engine gets its own parameters back.
+    stoppedByEndOfEngineGame = false;
     if (currentScoringConflict(readerStreamBinding) != null) {
       notPondering();
       return;
@@ -27221,6 +27261,7 @@ public class Leelaz {
   }
 
   public void Pondering() {
+    stoppedByEndOfEngineGame = false;
     isPondering = true;
   }
 
@@ -28357,7 +28398,7 @@ public class Leelaz {
     resetHeatmapData();
     if (isheatmap) {
       sendHeatCommand();
-      isPondering = true;
+      Pondering();
     } else {
       Lizzie.board.clearBestHeatMove();
       if (isPondering) {
