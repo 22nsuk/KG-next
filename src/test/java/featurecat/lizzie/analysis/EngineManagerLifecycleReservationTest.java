@@ -7701,6 +7701,140 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** What is written to an engine from now on, which a test may hold up or have fail once. */
+  private static final class WatchedOutput extends java.io.BufferedOutputStream {
+    private final String command;
+    private final boolean fails;
+    private final CountDownLatch reached = new CountDownLatch(1);
+    private final CountDownLatch goesOn = new CountDownLatch(1);
+    private final List<String> writtenWithTheBoard = new CopyOnWriteArrayList<>();
+
+    private WatchedOutput(Leelaz engine, String command, boolean fails) throws Exception {
+      super((java.io.OutputStream) getLeelazField(engine, "outputStream"));
+      this.command = command;
+      this.fails = fails;
+      Object binding = getLeelazField(engine, "readerStreamBinding");
+      java.lang.reflect.Field output = binding.getClass().getDeclaredField("output");
+      output.setAccessible(true);
+      output.set(binding, this);
+      setLeelazField(engine, "outputStream", this);
+    }
+
+    @Override
+    public void write(byte[] bytes, int offset, int length) throws IOException {
+      String line = new String(bytes, offset, length).trim().replaceFirst("^\\d+ ", "");
+      if (Thread.holdsLock(Lizzie.board)) writtenWithTheBoard.add(line);
+      if (reached.getCount() > 0 && line.startsWith(command)) {
+        reached.countDown();
+        if (fails) throw new IOException("the test lets this write fail");
+        try {
+          goesOn.await();
+        } catch (InterruptedException interrupted) {
+          throw new IOException(interrupted);
+        }
+      }
+      super.write(bytes, offset, length);
+    }
+  }
+
+  private static void awaitNoMoveRequest(PairGame game, Leelaz engine) throws Exception {
+    Object binding = getLeelazField(engine, "readerStreamBinding");
+    java.lang.reflect.Field request = binding.getClass().getDeclaredField("moveRequest");
+    request.setAccessible(true);
+    awaitCondition(
+        () -> {
+          try {
+            return request.get(binding) == null;
+          } catch (IllegalAccessException failure) {
+            throw new AssertionError(failure);
+          }
+        },
+        game::toString,
+        15);
+  }
+
+  /** It takes nothing for a while. What it has to be told waits, in order, and nothing else does. */
+  @ParameterizedTest
+  @CsvSource({
+    "KataGo, name, R4", "KataGo, undo, R4", "KataGo, play, R4", "Gnugo, name, R4",
+    "Golaxy, name, R4", "KataGo, name, pass", "KataGo, name, resign"
+  })
+  void theMoveOfThePrimaryCountsWhileTheSecondaryReadsNothing(
+      String program, String stuck, String move, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, program, "B")) {
+      playUntilThePairThinks(game);
+      Leelaz primary = Lizzie.leelaz;
+      setLeelazField(primary, "msg", allocate(VisibleMessage.class));
+      game.replies("B", "S5");
+      awaitCondition(() -> game.known("B").contains("S5=W"), game::toString, 15);
+      awaitNoMoveRequest(game, Lizzie.leelaz2);
+      WatchedOutput output = new WatchedOutput(Lizzie.leelaz2, stuck, false);
+      try {
+        game.replies("A", move);
+        assertTrue(output.reached.await(15, TimeUnit.SECONDS), game::toString);
+        awaitCondition(() -> primary.unansweredMove == null && !primary.isThinking, game::toString);
+        CountDownLatch free = new CountDownLatch(1);
+        new Thread(
+                () -> {
+                  synchronized (Lizzie.board) {
+                    free.countDown();
+                  }
+                })
+            .start();
+        assertTrue(free.await(5, TimeUnit.SECONDS), "somebody keeps the board");
+        String white = move.equals("R4") ? ", R4=W" : "";
+        assertEquals("{C17=B, D16=B, Q16=W" + white + "}", PairGame.shown());
+        if (move.equals("R4")) {
+          SwingUtilities.invokeLater(() -> Lizzie.board.place(4, 4, Stone.BLACK));
+          awaitCondition(() -> PairGame.shown().contains("E15=B"), game::toString);
+        }
+        assertEquals(List.of(), output.writtenWithTheBoard);
+      } finally {
+        output.goesOn.countDown();
+      }
+      if (!move.equals("R4")) {
+        game.awaitEverywhere("{C17=B, D16=B, Q16=W}");
+        assertEquals(move.equals("pass") ? "PASS D16 Q16 C17" : "D16 Q16 C17", movesOf(game, "B"));
+        return;
+      }
+      for (String engine : List.of("A", "B")) game.awaitAsked(engine, 3);
+      assertEquals("E15 R4 D16 Q16 C17", movesOf(game, "B"));
+      game.replies("A", "T3");
+      game.replies("B", "T4");
+      game.awaitEverywhere("{C17=B, D16=B, E15=B, Q16=W, R4=W, T3=W}");
+      assertEquals(List.of(), output.writtenWithTheBoard);
+    }
+  }
+
+  /** The engine never sees that command, so it has another board, and gets all of it again. */
+  @ParameterizedTest
+  @CsvSource({
+    "KataGo, undo", "KataGo, play", "Gnugo, undo", "Gnugo, play", "Golaxy, undo",
+    // Nothing fails.
+    "KataGo, no such command"
+  })
+  void aSecondaryThatACommandDoesNotReachGetsTheBoard(
+      String program, String lost, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, program, "B")) {
+      playUntilThePairThinks(game);
+      Leelaz secondary = Lizzie.leelaz2;
+      game.replies("B", "S5");
+      awaitCondition(() -> game.known("B").contains("S5=W"), game::toString, 15);
+      awaitNoMoveRequest(game, secondary);
+      WatchedOutput output = new WatchedOutput(secondary, lost, true);
+      game.replies("A", "R4");
+      game.awaitEverywhere("{C17=B, D16=B, Q16=W, R4=W}");
+      assertEquals(lost.equals("no such command") ? 1 : 0, output.reached.getCount());
+      assertSame(secondary, EngineManager.secondaryInUse());
+      game.userPlays(4, 4);
+      for (String engine : List.of("A", "B")) game.awaitAsked(engine, 3);
+      game.replies("A", "T3");
+      game.replies("B", "T4");
+      game.awaitEverywhere("{C17=B, D16=B, E15=B, Q16=W, R4=W, T3=W}");
+    }
+  }
+
   /** The secondary is turned off after the first of the commands that bring it to that move. */
   @ParameterizedTest
   @CsvSource({"KataGo, R4", "Gnugo, R4", "KataGo, resign"})
