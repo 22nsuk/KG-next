@@ -6968,11 +6968,14 @@ class EngineManagerEngineGameStateMachineTest {
     retry.failClose(new AssertionError("controlled post-recovery cleanup probe"));
   }
 
-  @Test
-  void recoveryBindingQuarantinesAsyncBootstrapConfigAndOrdinaryAnalysisOutput()
+  /** The board waits for the commands that follow the name, or the recovery fails without them. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void recoveryBindingQuarantinesAsyncBootstrapConfigAndOrdinaryAnalysisOutput(boolean inTime)
       throws Exception {
     RecoveryGateEngineManager manager =
         installManager(new RecoveryGateEngineManager(allEngines(), false));
+    if (!inTime) manager.readinessTimeoutMillis = 50L;
     activeTransaction(manager, gameInfo(), black, 0);
     black.enableDeferredRecoveryStart = true;
     black.blockStartupPostActionWorker();
@@ -7015,18 +7018,36 @@ class EngineManagerEngineGameStateMachineTest {
     assertSame(startupStatus, Lizzie.engineStartupStatus.snapshot());
 
     manager.releaseStage(EngineManager.DeferredEngineGameRecoveryStage.READINESS);
-    assertTrue(manager.stageEntered(EngineManager.DeferredEngineGameRecoveryStage.CONFIRMATION));
-    manager.releaseStage(EngineManager.DeferredEngineGameRecoveryStage.CONFIRMATION);
-    assertTrue(manager.recoveryFinished.await(2, TimeUnit.SECONDS));
-    assertFalse(black.suppressesGlobalEnginePresentation(recoveryIncarnation));
+    CountDownLatch confirmation =
+        manager.entered[EngineManager.DeferredEngineGameRecoveryStage.CONFIRMATION.ordinal()];
+    if (inTime) {
+      assertFalse(confirmation.await(300, TimeUnit.MILLISECONDS), "went on without the commands");
+    } else {
+      assertTrue(manager.recoveryFinished.await(2, TimeUnit.SECONDS));
+      assertNotNull(manager.recoveryFailureDetail);
+    }
+    assertEquals(0, black.startupPostCommandsSent.get());
+    String commandsBefore = black.commandText();
 
-    // This callback was created while the binding was quarantined but executes only after the
-    // recovery batch releases its output barrier. Its frozen authority must remain isolated even
-    // though the successfully recovered binding is now eligible for a future exact game owner.
+    // This callback was created while the binding was quarantined, and may run only after a failed
+    // recovery has closed the engine. Its frozen authority must remain isolated even though a
+    // recovered binding is then eligible for a future exact game owner.
     black.releaseStartupPostWorker.countDown();
     black.startupPostWorker.join(2_000L);
     assertFalse(black.startupPostWorker.isAlive());
-    assertNull(black.startupPostWorkerFailure.get());
+    if (inTime) {
+      assertNull(black.startupPostWorkerFailure.get());
+      assertEquals(1, black.startupPostCommandsSent.get());
+      assertTrue(manager.stageEntered(EngineManager.DeferredEngineGameRecoveryStage.CONFIRMATION));
+      manager.releaseStage(EngineManager.DeferredEngineGameRecoveryStage.CONFIRMATION);
+      assertTrue(manager.recoveryFinished.await(2, TimeUnit.SECONDS));
+      assertNull(manager.recoveryFailureDetail);
+      assertFalse(black.suppressesGlobalEnginePresentation(recoveryIncarnation));
+    } else {
+      assertEquals(1L, confirmation.getCount());
+      assertEquals(commandsBefore, black.commandText());
+      assertFalse(black.isLoaded());
+    }
     startupCommands = black.commandText();
     assertFalse(startupCommands.contains("getpda"));
     assertFalse(startupCommands.contains("getdympdacap"));
@@ -7627,6 +7648,14 @@ class EngineManagerEngineGameStateMachineTest {
     private final CountDownLatch recoveryFinished = new CountDownLatch(1);
     private volatile EngineManager.EngineGameDeferredRecovery recovery;
     private volatile String recoveryFailureDetail;
+    private volatile long readinessTimeoutMillis;
+
+    @Override
+    protected long engineSynchronizationTimeoutMillis(Leelaz engine) {
+      return readinessTimeoutMillis > 0
+          ? readinessTimeoutMillis
+          : super.engineSynchronizationTimeoutMillis(engine);
+    }
 
     private RecoveryGateEngineManager(List<Leelaz> engines, boolean deferRollback) {
       super(engines);
@@ -7719,6 +7748,7 @@ class EngineManagerEngineGameStateMachineTest {
     private ByteArrayOutputStream commandOutput;
     private volatile CountDownLatch responseSettled;
     private volatile CountDownLatch releaseSettledResponse;
+    private final AtomicInteger startupPostCommandsSent = new AtomicInteger();
     private volatile CountDownLatch startupPostWorkerEntered;
     private volatile CountDownLatch releaseStartupPostWorker;
     private volatile CountDownLatch startupPostCommandsEntered;
@@ -8170,6 +8200,7 @@ class EngineManagerEngineGameStateMachineTest {
 
     @Override
     void afterStartupPostActionCommandsForTest() {
+      startupPostCommandsSent.incrementAndGet();
       if (startupPostCommandsEntered == null) {
         return;
       }

@@ -48,6 +48,9 @@ public final class GameGtpFixture {
   private boolean goesOn;
   private String breadth = "0.04";
   private String advantage = "0";
+  private String rules =
+      "{\"ko\":\"POSITIONAL\",\"scoring\":\"AREA\",\"tax\":\"NONE\",\"suicide\":true"
+          + ",\"hasButton\":false,\"whiteHandicapBonus\":\"0\",\"friendlyPassOk\":false}";
 
   private GameGtpFixture(Path directory, String name, String program) {
     this.directory = directory;
@@ -126,6 +129,11 @@ public final class GameGtpFixture {
     return directory.resolve(name + ".analysis");
   }
 
+  /** While this file exists, the engine writes a line to its error stream before it is held. */
+  static Path diagnostic(Path directory, String name) {
+    return directory.resolve(name + ".diagnostic");
+  }
+
   /** Has an engine that is held go on until the next {@code name}, and takes the file away. */
   static Path goOn(Path directory, String name) {
     return directory.resolve(name + ".goOn");
@@ -202,6 +210,10 @@ public final class GameGtpFixture {
         continue;
       }
       if (words[0].equals("name")) goesOn = false;
+      if (Files.exists(diagnostic(directory, name)) && isHeld(words[0])) {
+        System.err.println("a diagnostic");
+        System.err.flush();
+      }
       while (!goesOn && isHeld(words[0])) {
         goesOn = take(goOn(directory, name)) != null;
         Thread.sleep(5L);
@@ -228,6 +240,7 @@ public final class GameGtpFixture {
           for (String point : handicapStones().split(" ")) play(point, "B");
         }
         case "loadsgf" -> load(Files.readString(Path.of(command.substring(8).trim())));
+        case "kata-set-rules" -> rules = command.substring("kata-set-rules ".length());
         default -> {}
       }
       writePosition();
@@ -245,6 +258,7 @@ public final class GameGtpFixture {
               String value = words[1].equals("analysisWideRootNoise") ? breadth : advantage;
               yield " {\"value\":" + value + ",\"configuredValue\":\"" + value + "\"}";
             }
+            case "kata-get-rules" -> " " + rules;
             case "fixed_handicap", "place_free_handicap" -> " " + handicapStones();
             case "list_commands" ->
                 " "
