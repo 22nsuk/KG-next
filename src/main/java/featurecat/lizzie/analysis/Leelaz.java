@@ -15654,6 +15654,11 @@ public class Leelaz {
                 cleanupFailure, () -> rememberRecentLine(recentStderrLines, diagnostic));
         cleanupFailure =
             runEngineCleanupStep(cleanupFailure, () -> System.err.println(diagnostic));
+        boolean follows = queuedCommand.onResponse instanceof FollowPrimary;
+        if (follows && !physicalWriteCompleted) {
+          // The engine lacks the command, as if it had refused it.
+          ((FollowPrimary) queuedCommand.onResponse).sendTheBoardInstead();
+        }
         if (e instanceof Error) {
           // Settlement must wake an exact startup waiter, but broadening this boundary must not
           // downgrade JVM Errors for ordinary command callers that historically observed them.
@@ -15664,7 +15669,7 @@ public class Leelaz {
             || queuedCommand.failOnSendError) {
           throw commandFailure;
         }
-        deferredResponse = queuedCommand.onResponse;
+        deferredResponse = follows ? null : queuedCommand.onResponse;
         runEngineCleanupStep(cleanupFailure, () -> noteCommandFailed(pendingHandler));
       } finally {
         if (analysisOutputBindingLocked) {
@@ -22612,20 +22617,22 @@ public class Leelaz {
   /**
    * To be called with the lock of the board when this primary has chosen its move in a game, or has
    * resigned, which is null. The secondary was asked as well, and has played a move of its own or
-   * is still going to. Nobody waits for it: what it has to be told takes its place in its queue.
+   * is still going to. Nobody waits for it: what it has to be told takes its place in its queue,
+   * and is written by another thread, as one that reads nothing would keep the board locked.
    */
   void bringSecondaryTo(String color, String move) {
     Leelaz secondary = defaultCopyRecipient();
     ReaderStreamBinding binding = secondary == null ? null : secondary.readerStreamBinding;
     if (binding == null) return;
+    boolean defer = DEFER_COMMAND_TRANSPORT.get() == null;
+    if (defer) DEFER_COMMAND_TRANSPORT.set(true);
     try {
       // Its reply shows that the secondary has chosen, even if no move came of that.
       secondary.sendCommand("name", null, null, false, false, null, false, binding);
       secondary.follow("undo", move, binding);
       if (move != null) secondary.follow("play " + color.toUpperCase() + " " + move, move, binding);
-    } catch (RuntimeException failure) {
-      // As when it ends at this moment. The move of this engine counts all the same.
-      secondary.new FollowPrimary(move, binding).sendTheBoardInstead();
+    } finally {
+      if (defer) DEFER_COMMAND_TRANSPORT.remove();
     }
   }
 
