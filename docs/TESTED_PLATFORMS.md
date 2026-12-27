@@ -34,7 +34,7 @@
 | `linux-x64-cpu.zip` | Linux x64 | `Build verified` | 整合包继续提供 | 需要真实 Linux 桌面反馈 |
 | `linux-x64-opencl.zip` | Linux x64 + OpenCL | `Build verified` | OpenCL 包继续提供 | 需要真实 Linux OpenCL 反馈 |
 | `linux-x64-nvidia-cuda12.zip` | Linux x64 + NVIDIA | `Build verified` | NVIDIA CUDA 包继续提供 | 需要真实 Linux NVIDIA 反馈 |
-| `windows-x64-experimental-openvino-portable.zip` | Windows x64 + Intel | `Needs report` | 官方资产、包结构和启动器纳入 CI | 需要 Intel CPU/iGPU/NPU 真机反馈 |
+| `windows-x64-experimental-openvino-portable.zip` | Windows x64 + Intel | `Needs report` | 官方资产、包结构和启动器纳入 CI | 需要 Intel GPU/NPU 真机反馈 |
 | `windows-x64-experimental-rocm-gfx103x-portable.zip` | Windows x64 + AMD RDNA2 | `Needs report` | ROCm 架构包及数据目录纳入 CI | 需要 RDNA2 真机反馈 |
 | `windows-x64-experimental-rocm-gfx110x-portable.zip` | Windows x64 + AMD RDNA3 | `Needs report` | ROCm 架构包及数据目录纳入 CI | 需要 RDNA3 桌面显卡反馈 |
 | `windows-x64-experimental-rocm-gfx1151-portable.zip` | Windows x64 + AMD RDNA3.5 | `Needs report` | ROCm 架构包及数据目录纳入 CI | 需要对应 APU/NPU 真机反馈 |
