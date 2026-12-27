@@ -5278,6 +5278,26 @@ public class Leelaz {
     }
   }
 
+  /**
+   * Marks the engine unavailable if {@code asked} is still its process, also once that has ended.
+   * After a later change, not if it has taken its latest board, or while that change {@code
+   * isAsked} for it and nothing was refused.
+   */
+  boolean markUnavailableAfterFailure(Object asked, boolean isAfterLaterChange, boolean isAsked) {
+    synchronized (engineArbitrationLock()) {
+      synchronized (commandQueue()) {
+        if (readerStreamBinding != asked) return false;
+        AnalysisStateLineage lineage = captureCurrentRestoreDependencyLocked().lineage;
+        if (isAfterLaterChange
+            && (isAsked ? !lineage.isFailed() : lineage.hasSuccessfulResponses())) {
+          return false;
+        }
+        isLoaded = false;
+        return true;
+      }
+    }
+  }
+
   private void shutdownExecutor(ScheduledExecutorService service) {
     if (service == null) {
       return;

@@ -6257,18 +6257,6 @@ public class EngineManager {
       return current.token == token && current.phase == EngineSwitchUiPhase.SWITCHING;
     }
 
-    /**
-     * Not once a later change of the same place has begun, which cannot begin while this runs. The
-     * engines, even the same one, belong to that change then.
-     */
-    synchronized boolean runUnlessSuperseded(long token, boolean main, Runnable action) {
-      if (token > 0L && current(main).token > token) {
-        return false;
-      }
-      action.run();
-      return true;
-    }
-
     private void set(boolean main, EngineSwitchUiSnapshot snapshot) {
       if (main) {
         primary = snapshot;
@@ -12688,6 +12676,8 @@ public class EngineManager {
                           lifecycleRestore.awaitedMirror,
                           readyPublication);
                   terminalPublication.run();
+                } catch (SupersededChange superseded) {
+                  // Only let go of what this holds. The caller can be the reader of an engine.
                 } catch (RuntimeException | Error failure) {
                   settlementFailure = failure;
                   settlementFailure =
@@ -12737,6 +12727,10 @@ public class EngineManager {
     }
     if (explicitRestart && !isMain && target != null) {
       return () -> {
+        if (Lizzie.leelaz2 != target && isSuperseded(lifecycleRestore)) {
+          releaseLifecycle.run();
+          return;
+        }
         if (Lizzie.leelaz2 != target || !canBeAskedForItsBoard(lifecycleRestore, target)) {
           failLifecycleBoardSynchronization(
               target,
@@ -12760,6 +12754,8 @@ public class EngineManager {
                 target.setResponseUpToDate();
                 commitEngineSelectionAtFinalFence(lifecycleRestore);
                 completeEngineSwitchUi(lifecycleRestore);
+              } catch (SupersededChange superseded) {
+                // Only let go of what this holds.
               } catch (RuntimeException | Error failure) {
                 failLifecycleFinalInitialization(
                     target, isMain, lifecycleRestore, targetWasUnrestored, failure);
@@ -12788,6 +12784,8 @@ public class EngineManager {
             commitEngineSelectionAtFinalFence(lifecycleRestore);
           }
           completeEngineSwitchUi(lifecycleRestore);
+        } catch (SupersededChange superseded) {
+          // Only let go of what this holds.
         } catch (RuntimeException | Error failure) {
           failLifecycleFinalInitialization(
               target, isMain, lifecycleRestore, targetWasUnrestored, failure);
@@ -12797,6 +12795,10 @@ public class EngineManager {
       };
     }
     return () -> {
+      if (Lizzie.leelaz != target && isSuperseded(lifecycleRestore)) {
+        releaseLifecycle.run();
+        return;
+      }
       if (Lizzie.leelaz != target || !canBeAskedForItsBoard(lifecycleRestore, target)) {
         if (explicitRestart) {
           failLifecycleBoardSynchronization(
@@ -12839,6 +12841,8 @@ public class EngineManager {
               }
               commitEngineSelectionAtFinalFence(lifecycleRestore);
               completeEngineSwitchUi(lifecycleRestore);
+            } catch (SupersededChange superseded) {
+              // Only let go of what this holds.
             } catch (RuntimeException | Error failure) {
               failLifecycleFinalInitialization(
                   target, isMain, lifecycleRestore, targetWasUnrestored, failure);
@@ -12913,9 +12917,7 @@ public class EngineManager {
 
   private boolean failOtherEngineBoardSynchronization(
       PreparedLifecycleRestore change, Leelaz failedEngine, String detail) {
-    if (!runUnlessSuperseded(change, () -> failedEngine.isLoaded = false)) {
-      return false;
-    }
+    if (!failsWith(change, failedEngine)) return false;
     invalidateUnavailableEngineUiState(failedEngine, detail);
     try {
       failedEngine.markLifecycleBoardSynchronizationFailed(
@@ -12998,22 +13000,56 @@ public class EngineManager {
         && engineSwitchUiTracker.current(!main).token < change.engineSwitchUiToken;
   }
 
-  private void requireNotSuperseded(PreparedLifecycleRestore change) {
-    if (change != null
-        && change.engineSwitchUiToken > 0L
-        && !engineSwitchUiTracker.isSwitching(
-            change.engineSwitchUiToken, change.engineSwitchUiMain)) {
-      throw new IllegalStateException("Engine switch was superseded before final initialization");
+  /** The engines belong to a later change of the same place. Nothing has failed. */
+  private static final class SupersededChange extends IllegalStateException {
+    private SupersededChange(String detail) {
+      super(detail);
     }
   }
 
-  private boolean runUnlessSuperseded(PreparedLifecycleRestore change, Runnable action) {
-    if (change == null) {
-      action.run();
+  private boolean isSuperseded(PreparedLifecycleRestore change) {
+    return change != null
+        && change.engineSwitchUiToken > 0L
+        && !engineSwitchUiTracker.isSwitching(
+            change.engineSwitchUiToken, change.engineSwitchUiMain);
+  }
+
+  private void requireNotSuperseded(PreparedLifecycleRestore change) {
+    if (isSuperseded(change)) {
+      throw new SupersededChange("Engine switch was superseded before final initialization");
+    }
+  }
+
+  /**
+   * Takes an engine that has failed out of use. A failure speaks only of the process that this
+   * change asked, and once a later change has begun, not of a board that it was sent since.
+   */
+  private boolean failsWith(PreparedLifecycleRestore change, Leelaz engine) {
+    Object asked = change == null ? null : change.askedProcessOf(engine);
+    if (asked == null) {
+      engine.isLoaded = false;
       return true;
     }
-    return engineSwitchUiTracker.runUnlessSuperseded(
-        change.engineSwitchUiToken, change.engineSwitchUiMain, action);
+    return engine.markUnavailableAfterFailure(
+        asked, isSuperseded(change), isAskedByLaterChange(change, engine));
+  }
+
+  /** The later change tells then whether the engine has the board. */
+  private boolean isAskedByLaterChange(PreparedLifecycleRestore change, Leelaz engine) {
+    for (boolean main : new boolean[] {true, false}) {
+      EngineSwitchUiSnapshot later = engineSwitchUiTracker.current(main);
+      if (later.phase == EngineSwitchUiPhase.SWITCHING
+          && later.token > change.engineSwitchUiToken
+          && (engine == later.targetEngineIdentity
+              || engine == (main ? Lizzie.leelaz2 : Lizzie.leelaz))) {
+        EngineSwitchTransaction transaction = engineSwitchTransaction.get();
+        // To choose the engine that is there already does not ask it.
+        return transaction == null
+            || transaction.uiToken != later.token
+            || transaction.previousEngine != transaction.targetEngine;
+      }
+    }
+    return false;
   }
 
   private void failLifecycleFinalInitialization(
@@ -13023,15 +13059,10 @@ public class EngineManager {
       boolean targetWasUnrestored,
       Throwable failure) {
     String detail = engineSwitchFailureDetail(failure);
-    if (!runUnlessSuperseded(
-        lifecycleRestore,
-        () -> {
-          if (target != null) target.isLoaded = false;
-        })) {
-      return;
-    }
+    boolean targetFails = target != null && failsWith(lifecycleRestore, target);
     failEngineSwitchUi(engineSwitchUiToken(lifecycleRestore, target, isMain), isMain, detail);
-    if (target != null) {
+    if (targetFails) {
+      invalidateUnavailableEngineUiState(target, detail);
       try {
         target.markLifecycleBoardSynchronizationFailed(detail, targetWasUnrestored);
       } catch (RuntimeException | Error cleanupFailure) {
@@ -13057,24 +13088,25 @@ public class EngineManager {
         // The engine belongs to a later change, such as another restart of it.
         return;
       }
-      if (!runUnlessSuperseded(
-          lifecycleRestore,
-          () -> {
-            target.isLoaded = false;
-            if (failedEngine != null) failedEngine.isLoaded = false;
-          })) {
-        return;
-      }
+      // The change fails with the other engine, but a later one may have that change's target.
+      boolean targetFails =
+          (failedEngine == target || !isSuperseded(lifecycleRestore))
+              && failsWith(lifecycleRestore, target);
+      boolean otherFails =
+          failedEngine != null
+              && failedEngine != target
+              && failsWith(lifecycleRestore, failedEngine);
       failEngineSwitchUi(engineSwitchUiToken, detail);
-      if (failedEngine != null && failedEngine != target) {
+      if (targetFails) {
+        invalidateUnavailableEngineUiState(target, detail);
+        try {
+          target.markLifecycleBoardSynchronizationFailed(detail, targetWasUnrestored);
+        } catch (RuntimeException | Error cleanupFailure) {
+          cleanupFailure.printStackTrace();
+        }
+      }
+      if (otherFails) {
         invalidateUnavailableEngineUiState(failedEngine, detail);
-      }
-      try {
-        target.markLifecycleBoardSynchronizationFailed(detail, targetWasUnrestored);
-      } catch (RuntimeException | Error cleanupFailure) {
-        cleanupFailure.printStackTrace();
-      }
-      if (failedEngine != null && failedEngine != target) {
         try {
           failedEngine.markLifecycleBoardSynchronizationFailed(
               detail, failedEngine.hasUnrestoredReadBoardGmaState());
@@ -13082,8 +13114,8 @@ public class EngineManager {
           cleanupFailure.printStackTrace();
         }
       }
-      if (!Leelaz.BOARD_NO_LONGER_AWAITED.equals(detail)) {
-        showEngineSynchronizationFailure(target, detail);
+      if ((targetFails || otherFails) && !Leelaz.BOARD_NO_LONGER_AWAITED.equals(detail)) {
+        showEngineSynchronizationFailure(targetFails ? target : failedEngine, detail);
       }
     } finally {
       releaseLifecycle.run();
@@ -13125,10 +13157,11 @@ public class EngineManager {
     if (lifecycleRestore == null || lifecycleRestore.engineSwitchUiToken <= 0L) {
       return;
     }
-    if (!canExecuteSwitch(lifecycleRestore)
-        || !engineSwitchUiTracker.isSwitching(
-            lifecycleRestore.engineSwitchUiToken, lifecycleRestore.engineSwitchUiMain)) {
-      throw new IllegalStateException("Engine switch was superseded before final commit");
+    if (isSuperseded(lifecycleRestore)) {
+      throw new SupersededChange("Engine switch was superseded before final commit");
+    }
+    if (!canExecuteSwitch(lifecycleRestore)) {
+      throw new IllegalStateException("Engine list changed before final switch commit");
     }
     if (lifecycleRestore.engineSwitchUiMain) {
       if (!commitPrimaryEngineSelection(
@@ -13157,6 +13190,9 @@ public class EngineManager {
     AtomicReference<EngineStartupStatus.PreparedNotification> readyNotification =
         new AtomicReference<>();
     synchronized (ENGINE_SELECTION_STATE_LOCK) {
+      if (isSuperseded(lifecycleRestore)) {
+        throw new SupersededChange("Engine switch was superseded before final commit");
+      }
       boolean main = lifecycleRestore.engineSwitchUiMain;
       Leelaz targetEngine = lifecycleRestore.targetEngine;
       EngineSwitchTransaction transaction = lifecycleRestore.engineSwitchTransaction;
@@ -13165,10 +13201,8 @@ public class EngineManager {
           || transaction.targetIndex != lifecycleRestore.engineSwitchUiIndex
           || transaction.targetEngine != targetEngine
           || transaction.main != main
-          || targetEngine != (main ? Lizzie.leelaz : Lizzie.leelaz2)
-          || !engineSwitchUiTracker.isSwitching(
-              lifecycleRestore.engineSwitchUiToken, main)) {
-        throw new IllegalStateException("Engine switch was superseded before final commit");
+          || targetEngine != (main ? Lizzie.leelaz : Lizzie.leelaz2)) {
+        throw new IllegalStateException("Engine switch lost its authority before final commit");
       }
       Runnable exactTerminalCommit =
           () -> {
@@ -13196,7 +13230,7 @@ public class EngineManager {
                         })
                     .orElseThrow(
                         () ->
-                            new IllegalStateException(
+                            new SupersededChange(
                                 "Engine switch UI authority changed before final commit"));
             activeSnapshot.set(committed);
           };
@@ -15590,6 +15624,10 @@ public class EngineManager {
       // If this one fails, the engine before takes its place.
       EngineSwitchTransaction transaction = engineSwitchTransaction;
       if (transaction != null) transaction.targetEngineIncarnation = awaitedTarget;
+    }
+
+    private Object askedProcessOf(Leelaz engine) {
+      return engine == targetEngine ? awaitedTarget : awaitedMirror;
     }
 
     /** The one with the board that the engines were asked for last. */
