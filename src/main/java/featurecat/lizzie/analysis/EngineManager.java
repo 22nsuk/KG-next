@@ -2715,6 +2715,7 @@ public class EngineManager {
         }
       }
     }
+      EngineGameParameterSession parameters = engineGameParameterSession;
       if (gameAtStart != null && !gameAtStart.genmove()) {
       // 分析模式对战
         ArrayList<Movelist> startList = prepareEngineGameBoard(firstTime, true, gameAtStart);
@@ -2754,6 +2755,7 @@ public class EngineManager {
                     gameTransaction, blackSynchronization, whiteSynchronization)) {
                 return;
               }
+              if (!awaitParametersOfEarlierGames(gameTransaction, parameters)) return;
               if (startList != null) {
                 try {
                   Thread.sleep(1000);
@@ -2839,7 +2841,6 @@ public class EngineManager {
             gameTransaction, blackSynchronization, whiteSynchronization)) {
           return null;
         }
-        EngineGameParameterSession precedingParameters = engineGameParameterSession;
         Runnable runnable =
                   new Runnable() {
                     public void run() {
@@ -2847,18 +2848,7 @@ public class EngineManager {
                     gameTransaction, blackSynchronization, whiteSynchronization)) {
                   return;
                 }
-                try {
-                  if (precedingParameters != null) {
-                    precedingParameters.restoreAndWait(engineGameStartupTimeoutMillis());
-                  }
-                } catch (InterruptedException interrupted) {
-                  Thread.currentThread().interrupt();
-                  failEngineGameTransaction(
-                      gameTransaction,
-                      new IllegalStateException("Engine-game genmove startup was interrupted", interrupted));
-                  return;
-                }
-                if (!isCurrentEngineGameTransaction(gameTransaction)) return;
+                if (!awaitParametersOfEarlierGames(gameTransaction, parameters)) return;
                 if (startList != null) {
                         try {
                     Thread.sleep(1000);
@@ -2958,6 +2948,26 @@ public class EngineManager {
       gameTransaction.workers.remove(startupThread);
       startupLease.close();
     }
+  }
+
+  /**
+   * Waits until the engines have their own parameters back from an earlier batch. That goes on as
+   * soon as the engines have the board of this game, and they refuse all other commands meanwhile.
+   */
+  private boolean awaitParametersOfEarlierGames(
+      EngineGameOwnerTransaction transaction, EngineGameParameterSession parameters) {
+    try {
+      if (parameters != null) {
+        parameters.awaitEarlierGames(transaction.isGenmove(), engineGameStartupTimeoutMillis());
+      }
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      failEngineGameTransaction(
+          transaction,
+          new IllegalStateException("Engine-game startup was interrupted", interrupted));
+      return false;
+    }
+    return isCurrentEngineGameTransaction(transaction);
   }
 
   private boolean dispatchPreparedEngineGameStart(

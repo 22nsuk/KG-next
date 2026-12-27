@@ -25,6 +25,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.swing.SwingUtilities;
@@ -107,6 +108,12 @@ public final class EngineGameParameterSession {
   private final AtomicBoolean restoreClaimed = new AtomicBoolean();
   private final CompletableFuture<Void> restored = new CompletableFuture<>();
 
+  /** Those that this session has not taken yet to restore them. Guarded by this. */
+  private final List<Original> untaken = new ArrayList<>();
+
+  /** Those that are not restored yet. The last one completes {@link #restored}. */
+  private final AtomicInteger unfinished = new AtomicInteger();
+
   /** Replaced under this monitor; admission reads the immutable snapshot without taking it. */
   private volatile List<Original> originals = List.of();
 
@@ -156,8 +163,8 @@ public final class EngineGameParameterSession {
   /**
    * Session for a new analysis batch. A genmove batch retains only the predecessor so startup can
    * wait for its restoration before sending time or search commands; it never installs that session
-   * on the genmove owner. An analysis batch restores its predecessor before capturing any
-   * parameters.
+   * on the genmove owner. The start of an analysis game waits for its predecessor in the same
+   * place, see {@link #awaitEarlierGames}.
    */
   static EngineGameParameterSession forBatch(
       featurecat.lizzie.enginegame.EngineGamePlan plan,
@@ -306,10 +313,10 @@ public final class EngineGameParameterSession {
    * and auto-load) are captured as the values to restore when the batch ends. A participant that
    * cannot take a parameter (not KataGo, or a dedicated-PDA engine for aggressiveness) is left
    * alone only when the opening value is zero. Throws when a participant cannot be captured, set or
-   * confirmed; the game must not start then.
+   * confirmed; the game must not start then. The engines are free of earlier batches by now, see
+   * {@link #awaitEarlierGames}.
    */
   void applyOpening(EngineGameOwnerTransaction owner) throws InterruptedException {
-    finishPredecessor(owner.manager.engineGameStartupTimeoutMillis());
     owner.parameters = this;
     Game next = new Game(owner);
     boolean[] capturing = new boolean[2];
@@ -579,29 +586,97 @@ public final class EngineGameParameterSession {
 
   // ---- Batch restore -------------------------------------------------------------------
 
-  /** Restores the batch's captured processes once. Safe to call from every batch-ending path. */
+  /**
+   * Restores the batch's captured processes once. Safe to call from every batch-ending path. A
+   * process that somebody else has, such as the next game, is restored when that one lets go of it,
+   * which this does not wait for.
+   */
   void restoreOnce() {
     if (!restoreClaimed.compareAndSet(false, true)) {
       return;
     }
-    try {
-      EngineGameParameterSession previous = predecessor;
-      if (previous != null) previous.restoreAsync();
-      restoreOriginals();
-    } finally {
-      restored.complete(null);
-      Menu.requestBreadthAdmissionRefresh();
-      SwingUtilities.invokeLater(SetKataEngines::refreshOpenDialogs);
+    EngineGameParameterSession previous = predecessor;
+    if (previous != null) previous.restoreAsync();
+    List<Original> records;
+    synchronized (this) {
+      records = originals;
+      game = null;
+      untaken.addAll(records);
+      unfinished.set(records.size());
     }
+    // Hold every live participant that is free until all of them are restored. The game may already
+    // be saved and Idle, but ordinary commands must not interleave with these writes.
+    Map<Original, Leelaz.LifecycleCompletionClaim> taken = new LinkedHashMap<>();
+    for (Original original : records) take(original, taken);
+    restoreTaken(taken);
   }
 
   void restoreAsync() {
     if (restoreClaimed.get()) {
       return;
     }
-    Thread worker = new Thread(this::restoreOnce, "engine-game-parameter-restore");
+    startRestoreWorker(this::restoreOnce);
+  }
+
+  private static void startRestoreWorker(Runnable restore) {
+    Thread worker = new Thread(restore, "engine-game-parameter-restore");
     worker.setDaemon(true);
     worker.start();
+  }
+
+  /**
+   * Adds the process to {@code taken}, with null if it cannot be restored. One that somebody else
+   * has is not added. This then goes on by itself when that one lets go of it, even if the process
+   * has ended meanwhile.
+   */
+  private void take(
+      Original original, Map<Original, Leelaz.LifecycleCompletionClaim> taken) {
+    Leelaz engine = original.engine();
+    Leelaz.LifecycleCompletionClaim claim = null;
+    if (engine.isCurrentLiveEngineIncarnation(original.incarnation())) {
+      claim = engine.beginParameterRestore(this, () -> takeReleased(original));
+      if (claim == null && !engine.hasUnrestoredReadBoardGmaState()) return;
+    }
+    boolean isFirst;
+    synchronized (this) {
+      isFirst = untaken.remove(original);
+    }
+    if (isFirst) taken.put(original, claim);
+    else if (claim != null) claim.abandonBeforeFence();
+  }
+
+  /** Takes it at once, before anybody searches with it. The caller may hold engine locks. */
+  private void takeReleased(Original original) {
+    synchronized (this) {
+      if (!untaken.contains(original)) return;
+    }
+    Map<Original, Leelaz.LifecycleCompletionClaim> taken = new LinkedHashMap<>();
+    take(original, taken);
+    if (!taken.isEmpty()) startRestoreWorker(() -> restoreTaken(taken));
+  }
+
+  private void restoreTaken(Map<Original, Leelaz.LifecycleCompletionClaim> taken) {
+    try {
+      restoreOriginals(taken);
+    } finally {
+      if (unfinished.addAndGet(-taken.size()) == 0) {
+        restored.complete(null);
+        Menu.requestBreadthAdmissionRefresh();
+        SwingUtilities.invokeLater(SetKataEngines::refreshOpenDialogs);
+      }
+    }
+  }
+
+  /**
+   * Waits for the restoration of earlier batches, before a game sends more than its board. For a
+   * genmove game this session is the earlier one itself, see {@link #forBatch}.
+   */
+  void awaitEarlierGames(boolean genmove, long timeoutMillis) throws InterruptedException {
+    if (genmove) {
+      restoreAndWait(timeoutMillis);
+    } else {
+      finishPredecessor(timeoutMillis);
+    }
   }
 
   /** Waits for restoration before a later batch uses the same participant processes. */
@@ -626,34 +701,24 @@ public final class EngineGameParameterSession {
     return restoring != null && !EngineManager.isEngineGameOfOtherParametersOn(restoring);
   }
 
-  private void restoreOriginals() {
-    List<Original> records;
-    synchronized (this) {
-      records = originals;
-      game = null;
-    }
+  private void restoreOriginals(Map<Original, Leelaz.LifecycleCompletionClaim> taken) {
     List<String> failures = new ArrayList<>();
-    Map<Original, Leelaz.LifecycleCompletionClaim> claims = new LinkedHashMap<>();
+    Map<Original, Leelaz.LifecycleCompletionClaim> claims = new LinkedHashMap<>(taken);
+    claims.values().removeIf(Objects::isNull);
     Runnable sendBoard = () -> {};
     try {
-      // Hold every live participant until both restores finish. The game may already be saved
-      // and Idle, but ordinary commands must not interleave with these borrowed-parameter writes.
-      for (Original original : records) {
+      for (Original original : taken.keySet()) {
+        if (claims.containsKey(original)) continue;
         if (!original.engine().isCurrentLiveEngineIncarnation(original.incarnation())) {
           String gone = original.label() + ": " + text("EngineGameParameters.processChanged");
           failures.add(gone);
           LOG.warn("Engine-game parameter restore failed: {}", gone);
-          continue;
-        }
-        Leelaz.LifecycleCompletionClaim claim =
-            original.engine().tryBeginLifecycleCompletion(this, null);
-        if (claim == null) {
+        } else {
+          // It takes no commands until it is started again.
           failRestore(
               original,
               original.label() + ": " + text("EngineGameParameters.updateFailedDetail"),
               failures);
-        } else {
-          claims.put(original, claim);
         }
       }
       // From here on these engines drop the moves they are sent, and may have dropped some already.
