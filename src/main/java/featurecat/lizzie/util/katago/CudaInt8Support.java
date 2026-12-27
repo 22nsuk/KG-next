@@ -65,17 +65,21 @@ public final class CudaInt8Support {
   // Up to KataGo a51f2e03 INT8 covers the two kinds of projections separately, and an engine that
   // cannot run it stops. From KG-next's KataGo pull request 107 one line covers the whole model, and
   // an engine that cannot run it says why and goes on in FP16. Both generations are in use.
-  static final String QKV_LINE = "using INT8 for attention QKV projections";
-  static final String FFN_LINE = "using INT8 for transformer FFN projections";
-  static final String GRAPHS_LINE = "using CUDA graphs for forward passes";
+  // The colon keeps the name of a model or folder, which the engine also logs, from reading as one
+  // of the lines that turn INT8 on: Windows, where INT8 can turn on, allows no colon in a name.
+  static final String QKV_LINE = ": using INT8 for attention QKV projections";
+  static final String FFN_LINE = ": using INT8 for transformer FFN projections";
+  static final String GRAPHS_LINE = ": using CUDA graphs for forward passes";
   static final String KERNELS_UNUSABLE = "INT8 kernels are not usable here";
   static final String NO_CUTLASS = "compiled without CUTLASS";
   static final String ATTENTION_SHAPE_REJECTED = "INT8 does not support this attention shape";
   static final String FFN_SHAPE_REJECTED = "INT8 does not support this FFN shape";
-  static final String BLOCKS_LINE = "using INT8 for transformer blocks";
+  static final String BLOCKS_LINE = ": using INT8 for transformer blocks";
   static final String NOT_USED = "not using INT8, since ";
   static final String BUILD_WITHOUT_INT8 = "ignoring cudaUseInt8 = true";
-  static final String CALIBRATION_FAILED = "INT8 calibration failed: ";
+  // From the end of the log's time stamp on: the engine also logs text the user typed, such as the
+  // answer to "version".
+  static final String CALIBRATION_FAILED = ": WARNING: Cuda backend: INT8 calibration failed: ";
 
   private static final Pattern WINDOWS_DRIVER = Pattern.compile("^(\\d+)\\.(\\d+)$");
   private static final Pattern COMPUTE_CAPABILITY = Pattern.compile("^\\d+\\.\\d+$");
@@ -350,9 +354,6 @@ public final class CudaInt8Support {
     boolean success =
         finished && exitCode == 0 && throughput && !parserFailure && failureLine.isEmpty();
     if (success) {
-      if (text.contains(CALIBRATION_FAILED)) {
-        return outcome(ProbeVerdict.FAILED, expectGraphs, graphs, lineWith(text, CALIBRATION_FAILED));
-      }
       // Each NN server thread logs its own line, so one that does not use INT8 decides.
       String notUsed = lineWith(text, NOT_USED);
       if (notUsed.isEmpty()) notUsed = lineWith(text, BUILD_WITHOUT_INT8);
@@ -415,18 +416,21 @@ public final class CudaInt8Support {
     RUNTIME_CUDA_ERROR,
     RUNTIME_NONFINITE,
     RUNTIME_IMPLAUSIBLE_VALUE,
+    CALIBRATION_FAILED,
     PROBE_FAILED,
     BENCHMARK_FAILED
   }
 
   /**
    * Classifies one engine output line of a run that KG-next started with INT8. The first rule
-   * that matches decides: the INT8 startup rejection, a CUDA error, a non-finite network output,
-   * then any other NN server thread failure.
+   * that matches decides: the INT8 startup rejection, an INT8 calibration that failed for any reason
+   * (the engine goes on in FP16), a CUDA error, a non-finite network output, then any other NN
+   * server thread failure.
    */
   public static Optional<FailureReason> classifyFailureLine(String line) {
     if (line == null || line.isEmpty()) return Optional.empty();
     if (line.contains("cudaUseInt8=true but")) return Optional.of(FailureReason.STARTUP_REJECTED);
+    if (line.contains(CALIBRATION_FAILED)) return Optional.of(FailureReason.CALIBRATION_FAILED);
     if (line.contains("CUDA Error, for") || line.contains("illegal memory access")) {
       return Optional.of(FailureReason.RUNTIME_CUDA_ERROR);
     }
@@ -512,7 +516,8 @@ public final class CudaInt8Support {
    * The key of a probe result: the engine, the model, every configuration file KataGo reads (the
    * {@code -config} files in order and the files they include), the driver and GPUs, and the
    * {@code -override-config} values the probe ran with, as the launch passes them. A change to any
-   * of them runs the probe again.
+   * of them runs the probe again. So does a new version at its start, which goes up when {@link
+   * #classifyProbe} reads the same output differently; {@link #disableSignature} has its own.
    */
   public static String probeSignature(
       Path engine,
@@ -521,7 +526,7 @@ public final class CudaInt8Support {
       String normalizedDriver,
       Hardware hardware,
       List<String> overrides) {
-    StringBuilder signature = new StringBuilder("v2");
+    StringBuilder signature = new StringBuilder("v3");
     appendFile(signature, "engine", engine);
     appendFile(signature, "model", model);
     appendFile(signature, "config", configFiles.isEmpty() ? null : configFiles.get(0));

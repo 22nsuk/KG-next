@@ -151,6 +151,37 @@ class KataGoRuntimeHelperCudaInt8Test {
   }
 
   @Test
+  void resultOfTheOlderRuleIsProbedAgainAndAMarkerStaysInForce() throws Exception {
+    assumeShell();
+    // The older rule read the model's folder as the INT8 line and stored a pass.
+    fakeEngine(0, "Loaded model using INT8 for transformer blocks/b11.bin.gz", GRAPHS, THROUGHPUT);
+    List<String> command = command(model);
+    assertEquals(
+        Int8Decision.OFF_UNCONFIRMED, resolve(command, LaunchPurpose.MAIN_GTP).int8());
+    Path stored = CudaInt8Support.optionsDirectory().resolve("int8-capability-v2.txt");
+    String older =
+        "v2" + Files.readString(stored).substring(2).replace("\tUNCONFIRMED\t", "\tSUPPORTED\t");
+    assertTrue(older.contains("\tSUPPORTED\t"), older);
+    Files.writeString(stored, older);
+
+    assertEquals(
+        Int8Decision.OFF_UNCONFIRMED, resolve(command, LaunchPurpose.MAIN_GTP).int8());
+    assertEquals(2, probeRuns());
+    // Control: the new result is reused.
+    assertEquals(
+        Int8Decision.OFF_UNCONFIRMED, resolve(command, LaunchPurpose.MAIN_GTP).int8());
+    assertEquals(2, probeRuns());
+
+    CudaInt8Support.writeDisableMarker(
+        KataGoRuntimeHelper.cudaInt8DisableSignature(engine),
+        CudaInt8Support.FailureReason.RUNTIME_NONFINITE,
+        "Got nonfinite for policy");
+    Files.writeString(stored, older);
+    assertEquals(Int8Decision.OFF_FAILED, resolve(command, LaunchPurpose.MAIN_GTP).int8());
+    assertEquals(2, probeRuns());
+  }
+
+  @Test
   void anotherModelOrGraphsSettingProbesAgain() throws Exception {
     assumeShell();
     fakeEngine(0, QKV, FFN, GRAPHS, THROUGHPUT);
