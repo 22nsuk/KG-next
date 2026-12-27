@@ -3,6 +3,7 @@ package featurecat.lizzie.analysis;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -16,6 +17,8 @@ import featurecat.lizzie.gui.NewAnaGameDialog;
 import featurecat.lizzie.gui.NewGameDialog;
 import featurecat.lizzie.gui.SubBoardRenderer;
 import featurecat.lizzie.rules.Board;
+import featurecat.lizzie.rules.BoardHistoryList;
+import featurecat.lizzie.rules.BoardHistoryNode;
 import featurecat.lizzie.rules.RulesLayerTestHarness;
 import featurecat.lizzie.rules.SGFParser;
 import featurecat.lizzie.rules.Stone;
@@ -915,7 +918,7 @@ class NewGameOtherEngineTest {
   private static final class Question
       implements Runnable, java.util.function.Consumer<Runnable> {
     private int asked;
-    private Runnable whenAccepted;
+    private boolean yes;
 
     @Override
     public void run() {
@@ -925,7 +928,60 @@ class NewGameOtherEngineTest {
     @Override
     public void accept(Runnable whenAccepted) {
       asked++;
-      this.whenAccepted = whenAccepted;
+      if (yes) Lizzie.board.takeUpEngineAlignment();
+    }
+  }
+
+  /** The old engine does not take the record that is still shown. The game is for the other one. */
+  @ParameterizedTest
+  @ValueSource(strings = {"genmove", "analysis"})
+  void aRecordThatFailsMeanwhileDoesNotEndAGameThatWaitsForItsEngine(String mode)
+      throws Exception {
+    BoardHistoryNode root = Lizzie.board.getHistory().getStart();
+    pressOk(mode, chosen, "new");
+    Thread.sleep(300);
+    assertTheGameWaits();
+    Lizzie.board.requireEngineAlignment();
+    field(LizzieFrame.class, "pendingKifuEngineSyncRoot").set(frame, root);
+    java.lang.reflect.Method fails =
+        LizzieFrame.class.getDeclaredMethod(
+            "failImportedPositionSync", BoardHistoryNode.class,
+            BoardHistoryList.SessionRulesTarget.class, Leelaz.class,
+            long.class, Leelaz.class, RuntimeException.class);
+    fails.setAccessible(true);
+    SwingUtilities.invokeAndWait(
+        () -> {
+          try {
+            fails.invoke(
+                frame, root, Lizzie.board.getHistory().captureSessionRules(), Lizzie.leelaz,
+                Lizzie.capturePrimaryEngineGeneration(Lizzie.leelaz),
+                Lizzie.leelaz.activeComparisonEngine(), new IllegalStateException("not taken"));
+          } catch (ReflectiveOperationException failure) {
+            throw new AssertionError(failure);
+          }
+        });
+    assertNull(field(LizzieFrame.class, "pendingKifuEngineSyncRoot").get(frame));
+    assertTheGameWaits();
+    chosen.comeUp();
+    String firstMove = mode.equals("analysis") ? "ponder" : "genmove b";
+    await(firstMove, () -> chosen.commands.contains(firstMove));
+    assertEquals(0, frame.notices);
+  }
+
+  /** The restore of the record has failed. It is sent once more when the game begins. */
+  @ParameterizedTest
+  @ValueSource(strings = {"go on", "new"})
+  void anAnalysisGameFromARecordThatTheEngineLacksSendsIt(String kind) throws Exception {
+    Lizzie.board.requireEngineAlignment();
+    Lizzie.board.leaveEngineAlignment();
+    try {
+      pressOk("analysis", current, kind);
+      assertTrue(frame.isAnaPlayingAgainstLeelaz);
+      if (kind.equals("new")) return;
+      assertEquals(3, movesOnTheBoard());
+      assertTrue(Lizzie.board.isOnItsWay(), "the record is not sent");
+    } finally {
+      frame.shutdownKifuEngineSyncCoordinator();
     }
   }
 
@@ -949,8 +1005,10 @@ class NewGameOtherEngineTest {
     assertEquals(1, question.asked, "the user is not asked");
     assertNoGame(0);
     assertEquals(3, movesOnTheBoard());
-    // The user has said yes, and the engine has the board.
-    SwingUtilities.invokeAndWait(question.whenAccepted);
+    // The user says yes, and the engine gets the board.
+    question.yes = true;
+    pressOk("analysis", current, kind);
+    assertEquals(2, question.asked);
     assertTrue(frame.isAnaPlayingAgainstLeelaz);
     assertEquals(3, movesOnTheBoard());
   }
