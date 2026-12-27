@@ -342,7 +342,7 @@ release workflow/checklist identity、macOS signing security 以及 publisher/wo
 Linux/Xvfb 与原生 Windows 两个 matrix leg。
 Windows 脚本 job 依次运行 `windows/repository` 与 `windows/scripts`，摘要独立上传。
 两平台 Java job 保留全量测试、`LoggingProviderSmokeIT`、shaded JAR 和 JaCoCo（报告保留 7 天）；
-验证成功但 coverage artifact 缺失仍失败。两者各分 `engine`、`lifecycle` 与 `rest` 三个 matrix leg，artifact 名以 leg 名结尾，
+验证成功但 coverage artifact 缺失仍失败。两者各分 `engine`、`lifecycle-1`、`lifecycle-2` 与 `rest` 四个 matrix leg，artifact 名以 leg 名结尾，
 每份 coverage 报告只反映本 leg 的测试。`java-linux` 的 job 日志已有 Maven 列出的失败用例，
 失败时另外上传 `java-linux-test-reports-<leg>`（surefire/failsafe 报告，保留 14 天），保留堆栈和用例输出。单独执行的 desktop/races、engine-process、
 Java 17、macOS clipboard、Fox、B11、native move-focus 和 `run_acceptance.py` UI/实引擎验收只保留

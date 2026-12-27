@@ -328,6 +328,12 @@ class RunLocalCiTest(unittest.TestCase):
             step, = run_local_ci.build_steps("portable", "mvn", None, None, "desktop", part)
             self.assertIn(f"-Dtest={run_local_ci.surefire_test_selection(selections)}", step.command)
 
+    def test_the_powershell_wrapper_takes_every_part(self):
+        wrapper = (run_local_ci.REPO_ROOT / "scripts" / "run_local_ci.ps1").read_text(encoding="utf-8")
+        values = re.search(r"\[ValidateSet\(([^)]*)\)\]\s+\[string\]\$Part = 'All'", wrapper)[1]
+        parts = dict.fromkeys(part for parts in run_local_ci.GROUP_PARTS.values() for part in parts)
+        self.assertEqual(["all", *parts], [value.strip(" '").lower() for value in values.split(",")])
+
     def test_a_part_of_another_group_is_rejected(self):
         for group, part in (("scripts", "rest"), ("java", "races"), ("desktop", "engine"), ("desktop", "lifecycle-1"), ("desktop-races", "races")):
             with self.subTest(group=group, part=part), patch("sys.stderr"), self.assertRaises(SystemExit):
