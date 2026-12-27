@@ -6309,7 +6309,8 @@ class EngineManagerLifecycleReservationTest {
               } catch (IllegalAccessException failure) {
                 throw new AssertionError(failure);
               }
-              return analysis.get() != null;
+              // The window has the analysis before that has started.
+              return analysis.get() != null && analysis.get().isActive();
             },
             () -> "the record is not analysed, " + game,
             15);
