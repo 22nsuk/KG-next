@@ -336,7 +336,7 @@ Actions 的 `ci.yml` 对所有 PR 执行 `repository-checks` 和 `ci-required`�
 release workflow/checklist identity、macOS signing security 以及 publisher/workflow fixture；
 这些模块已移出 portable scripts 组，因此完整 CI 也只执行一次。
 只有根目录 Markdown、`docs/` 下 Markdown/reStructuredText，以及 `docs/performance/` 下非执行的 CSV/JSON 测量记录改动可跳过其余执行 job；其他 JSON/CSV 不在例外内。
-含代码、资源、配置或未知路径的 PR，以及所有 main push 和 merge_group，仍执行
+含代码、资源、配置或未知路径的 PR、merge_group，以及无法确认同一内容已在 PR 中通过的 main push，仍执行
 `script-tests`、`windows-script-tests`、`java-linux`、`java17-web`、
 `java-windows`、`desktop-smoke`，以及 `engine-process` 的
 Linux/Xvfb 与原生 Windows 两个 matrix leg。
@@ -351,14 +351,15 @@ TensorRT UI 也沿用这一设置。各组失败时仍尝试上传本组摘要�
 `target/engine-process-smoke` 下的报告、日志和探针证据。
 
 `ci-required` 由 `ci_acceptance.py` 统一核验 repository 及所有选中的执行 job。
-repository 及文档消费检查必须成功；只有成功的文档专用判定才允许其余 job 跳过。
+repository 及文档消费检查必须成功；只有判定为仅改文档的 PR，或内容已在 PR 中通过的 main push，才允许其余 job 跳过
+（条件见[合并策略](CI_MERGE_POLICY.md)）。
 失败、取消、必需执行的跳过、缺失或未知结果均不能通过，dependency 列表不一致也失败。
 workflow 自身保持无路径过滤，汇总 gate 始终依赖其他所有 job 并使用 `always()`。
 macOS runner 经常未分配，所以 `native-clipboard-macos` 不在 CI 里，由 `macos-check.yml` 每天在 main 上运行；
 改动 macOS 行为的 PR 在合并前手动运行它，发布前在该提交上确认它成功（见 [CI 合并策略](CI_MERGE_POLICY.md)）。
 Native Windows Engine Acceptance 补齐 Maven 依赖缓存，固定 native CPU 引擎仅在精确缓存未命中时构建，每次仍重新 audit、打包并执行原生用例。
-发布只接受目标 SHA 在 main 上同一次完整且成功的 `ci.yml` 运行（通常由 push 触发）；
-自动合并没有触发 push CI 时，只接受[合并策略](CI_MERGE_POLICY.md)限定的同一 SHA 恢复运行。
+发布只接受目标 SHA 在 main 上同一次完整且成功的 `ci.yml` 运行；push CI 跳过了执行 job，或自动合并没有触发
+push CI 时，按[合并策略](CI_MERGE_POLICY.md)对同一 SHA 手动运行完整 CI。
 
 该检查是否作为合并条件强制执行，取决于目标仓库的分支保护或 ruleset 设置；仅定义 workflow
 不会自动启用分支保护。fork 的设置需要单独确认，不能从上游仓库的保护状态或检查名称推断。
@@ -367,12 +368,12 @@ Native Windows Engine Acceptance 补齐 Maven 依赖缓存，固定 native CPU �
 
 - 为 `main` 要求 `ci-required`，检查来源限定为 GitHub Actions；启用合并前与最新 main 同步的严格检查。
 - 将规则同时应用于管理员，不配置日常绕过。要求通过 PR 合并；本提案不增加审批人数、签名或线性历史要求。
-- 先确认修复后的 PR 在当前 head/测试合并提交上通过，再合并修复并等待该 main SHA 的 push CI 成功，然后启用规则。
+- 先确认修复后的 PR 在当前 head/测试合并提交上通过，再合并修复并确认该 main SHA 的 push CI 中执行 job 实际成功（不是 `skipped`），然后启用规则。
 - 启用前后重新读取 [main 状态](https://api.github.com/repos/22nsuk/KG-next/branches/main) 和
   [ruleset 列表](https://api.github.com/repos/22nsuk/KG-next/rulesets)，在仓库设置和 PR 合并框确认
   目标、检查来源、严格模式和管理员适用范围。权限错误或无法读取不能解释为“没有保护”。
 - Fox、B11、Native Windows Engine Acceptance 和 Acceptance integration 通过 workflow_call 接入 CI，不再独立按 PR 路径触发。
-  常规文档文本 PR 只执行 repository 与汇总 gate；其他变更及 main push/merge_group 全部执行。
+  常规文档文本 PR 和内容已在 PR 中通过的 main push 只执行 repository 与汇总 gate；其他变更及 merge_group 全部执行。
   不要将可跳过的执行 job 单独设为必需状态。规则模板、启用与回退步骤见
   [CI 合并策略](CI_MERGE_POLICY.md)。提交模板不会自动启用服务器规则。
 
