@@ -1978,10 +1978,12 @@ class OnlineDialogLatePacketTest {
 
     @Override public void close() throws Exception {
       Lizzie.frame.isPlayingAgainstLeelaz = false;
-      Lizzie.frame.isAnaPlayingAgainstLeelaz = false;
-      // A start that still waits sees at its next look that there is no game any more.
+      // A start that still waits sees at its next look that there is no game any more. One of a
+      // game by analysis comes to its end by itself, but only a game that is still on is stopped
+      // there: without its mark the start would stay pending.
       await(() -> !Lizzie.frame.isHumanGameStartPending()
           && field(LizzieFrame.class, "pendingAnalysisGame").get(Lizzie.frame) == null);
+      Lizzie.frame.isAnaPlayingAgainstLeelaz = false;
       drain();
       LizzieFrame.toolbar = previous;
       Lizzie.engineManager = previousManager;
