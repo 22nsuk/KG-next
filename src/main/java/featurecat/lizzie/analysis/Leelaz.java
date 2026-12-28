@@ -402,8 +402,8 @@ public class Leelaz {
   private boolean underPonder = false;
 
   /**
-   * The end of an engine game has switched the analysis off. It goes on with the next position that
-   * is shown, unless it is asked for or stopped before.
+   * The end of an engine game has stopped the analysis, which is still switched on, and the user
+   * has neither asked for it nor moved since.
    */
   private volatile boolean stoppedByEndOfEngineGame;
   public boolean canGetSummaryInfo = false;
@@ -1183,7 +1183,7 @@ public class Leelaz {
       failed = true;
       if (binding != readerStreamBinding || binding.terminated) return;
       engineStateUnrestored = true;
-      switchAnalysisOff();
+      isPondering = false;
       invalidateAnalysisInfoPayloadForLocalStateChange(false);
       if (state != null) {
         state.pendingAdoption = false;
@@ -3120,33 +3120,14 @@ public class Leelaz {
    * nothing if this engine already searches the board.
    */
   public void goOnWithAnalysis() {
-    if (isPondering && !searchesTheShownBoard()) {
+    if (isPondering && !stoppedByEndOfEngineGame && !searchesTheShownBoard()) {
       ponderIfAnalysisControlAllows();
     }
   }
 
-  /** Another position is shown, which is analyzed again if only an engine game stopped that. */
+  /** Another position is shown, which is analyzed again if the analysis is switched on. */
   public void userHasMovedOn() {
-    goOnAfterEngineGame();
-  }
-
-  private void goOnAfterEngineGame() {
-    if (!stoppedByEndOfEngineGame) return;
     stoppedByEndOfEngineGame = false;
-    isPondering = true;
-  }
-
-  private void switchAnalysisOff() {
-    stoppedByEndOfEngineGame = false;
-    isPondering = false;
-  }
-
-  /**
-   * Whether the analysis goes on with what takes the place of this engine or of its work. Unlike
-   * {@link #isPondering()}, also if only the end of an engine game has stopped it.
-   */
-  public boolean isAnalysisToGoOn() {
-    return isPondering || stoppedByEndOfEngineGame;
   }
 
   /** Whether the stones of a new game may be asked for; see AwaitedEngineMove. */
@@ -3351,7 +3332,7 @@ public class Leelaz {
   }
 
   void restoreClosedEngineBoardState(boolean resumePonder) {
-    switchAnalysisOff();
+    isPondering = false;
     restoreRootAfterLifecyclePreparation();
     if (KataGoRuntimeHelper.isBenchmarkEngineSyncSuppressed()) {
       return;
@@ -3434,7 +3415,7 @@ public class Leelaz {
     AutomaticRestartOwner owner = new AutomaticRestartOwner(allowUnrestoredState);
     if (restoreBoard == null) {
       return AutomaticRestartRound.capture(
-          this, null, owner, null, null, null, isAnalysisToGoOn());
+          this, null, owner, null, null, null, isPondering);
     }
     synchronized (restoreBoard) {
       BoardHistoryList history = restoreBoard.getHistory();
@@ -3450,7 +3431,7 @@ public class Leelaz {
           target,
           komi,
           Movelist.copyList(restoreBoard.getMoveList()),
-          isAnalysisToGoOn());
+          isPondering);
     }
   }
 
@@ -4654,7 +4635,7 @@ public class Leelaz {
     isNormalEnd = true;
     started = false;
     isLoaded = false;
-    switchAnalysisOff();
+    isPondering = false;
     String engineId = null;
     if (ownsTransportClose) {
       try {
@@ -7124,7 +7105,7 @@ public class Leelaz {
       if (parsed.rootVisits < 0) {
         activeFocus.pendingAdoption = false;
         activeFocus.paused = true;
-        switchAnalysisOff();
+        isPondering = false;
         COMMAND_DISPATCH_EXECUTOR.execute(() -> {
           if (activeFocus.current()) stopMoveFocusForPause();
         });
@@ -9038,14 +9019,14 @@ public class Leelaz {
                           || (Lizzie.config.stopAtEmptyBoard && emptyBoard))) {
                     stopByLimit = true;
                     stopByPlayouts = true;
-                    switchAnalysisOff();
+                    isPondering = !isPondering;
                     outcome.sendStopCommand = true;
                     outcome.showStopTips = !Lizzie.config.stopAtEmptyBoard && !emptyBoard;
                   } else if (Lizzie.config.limitTime
                       && System.currentTimeMillis() - startPonderTime
                           > Lizzie.config.maxAnalyzeTimeMillis) {
                     stopByLimit = true;
-                    switchAnalysisOff();
+                    isPondering = !isPondering;
                     outcome.sendStopCommand = true;
                     outcome.showStopTips = true;
                   }
@@ -9464,7 +9445,7 @@ public class Leelaz {
               readBoardGmaOwner, readBoardGmaBinding.identity, readBoardGmaBinding.generation);
           isCommandLine = false;
           if (shouldStopPonder && !retainReadBoardNativePonder) {
-            switchAnalysisOff();
+            isPondering = false;
           }
           isThinking = false;
           return;
@@ -9472,7 +9453,7 @@ public class Leelaz {
         AwaitedEngineMove awaited = awaitedMoveReply;
         awaitedMoveReply = null;
         if (awaited == null) {
-          if (shouldStopPonder) switchAnalysisOff();
+          if (shouldStopPonder) isPondering = false;
           isThinking = false;
         } else {
           String reply = params.length > 1 ? params[1] : "";
@@ -16223,10 +16204,7 @@ public class Leelaz {
     if (transaction == null) {
       return;
     }
-    if (isPondering) {
-      stoppedByEndOfEngineGame = true;
-      isPondering = false;
-    }
+    stoppedByEndOfEngineGame = true;
     RuntimeException failure =
         new IllegalStateException("Engine-game transaction ended before command output write");
     List<QueuedCommand> cancelled = new ArrayList<>();
@@ -17393,7 +17371,7 @@ public class Leelaz {
             onReady,
             onClosed,
             exclusiveGtpResponseCommandIds.getAndIncrement());
-    session.wasPondering = isAnalysisToGoOn();
+    session.wasPondering = isPondering();
     session.readerBinding = readerStreamBinding;
     exclusiveGtpSession = session;
     Menu.requestBreadthAdmissionRefresh();
@@ -20588,7 +20566,7 @@ public class Leelaz {
         if (useRemoteCompute && isStarted()) {
           normalQuit();
         }
-        switchAnalysisOff();
+        isPondering = false;
         isLoaded = false;
         canCheckAlive = false;
         requireAutomaticRestartNotCancelled();
@@ -23162,7 +23140,7 @@ public class Leelaz {
       // The game may be over, and the user may have begun an analysis since, or a game by analysis.
       // As long as such a game goes on, the user's own turn is not analyzed.
       boolean goesOn = used || Lizzie.frame.isPlayingAgainstLeelaz;
-      if (stopPonder && goesOn && !resigned) switchAnalysisOff();
+      if (stopPonder && goesOn && !resigned) isPondering = false;
       // The user may have moved again in the meantime.
       if (unansweredMove == null) isThinking = false;
     }
@@ -23365,7 +23343,7 @@ public class Leelaz {
           isInputCommand = false;
           isThinking = false;
           if (Leelaz.this == Lizzie.leelaz && LizzieFrame.menu != null)
-            LizzieFrame.menu.toggleEngineMenuStatus(isPondering, false);
+            LizzieFrame.menu.toggleEngineMenuStatus(isAnalysisOn(), false);
         }
       }
     }
@@ -27518,6 +27496,25 @@ public class Leelaz {
     return isPondering;
   }
 
+  /**
+   * Whether the analysis is on, for all that shows it to the user. Unlike {@link #isPondering()},
+   * not after the end of an engine game has stopped it: it is still switched on then, and goes on
+   * with the next position.
+   */
+  public boolean isAnalysisOn() {
+    return isPondering && !stoppedByEndOfEngineGame;
+  }
+
+  /**
+   * To be called before the user switches the analysis on or off. What the end of an engine game has
+   * stopped is shown as off, so it counts as off. The engine rests already and is told nothing.
+   */
+  public void switchOffAfterEngineGame() {
+    if (!stoppedByEndOfEngineGame) return;
+    isPondering = false;
+    stoppedByEndOfEngineGame = false;
+  }
+
   public void Pondering() {
     analysisGoesOn();
     isPondering = true;
@@ -27529,14 +27526,14 @@ public class Leelaz {
    * analysis, however the analysis goes on.
    */
   private void analysisGoesOn() {
-    goOnAfterEngineGame();
+    stoppedByEndOfEngineGame = false;
     if (this == Lizzie.leelaz && Lizzie.frame != null && Lizzie.frame.isGameByAnalysis()) {
       Lizzie.frame.letAnalysisGoOn();
     }
   }
 
   public void notPondering() {
-    switchAnalysisOff();
+    isPondering = false;
   }
 
   public class WinrateStats {

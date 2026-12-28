@@ -4015,7 +4015,7 @@ public class EngineManager {
                 previousForegroundEngine == null ? "" : previousForegroundEngine.oriEnginename,
                 secondaryInUse ? previousSecondaryEngine.savedEntryId : "",
                 secondaryInUse ? previousSecondaryEngine.oriEnginename : "",
-                previousForegroundEngine != null && previousForegroundEngine.isAnalysisToGoOn());
+                previousForegroundEngine != null && previousForegroundEngine.isPondering());
     int preIndex = stoppedEngines.slot();
     long generation = savedCatalogGeneration();
     ArrayList<EngineData> engineData = Utils.getEngineData();
@@ -5003,7 +5003,7 @@ public class EngineManager {
       return;
     }
     if (rejectSameEngineSelection(index, main)) return;
-    boolean resumePonder = foreground != null && foreground.isAnalysisToGoOn();
+    boolean resumePonder = foreground != null && foreground.isPondering();
     PreparedEngineSwitch prepared;
     try {
       prepared = prepareEngineSwitch(index, main, true, false, null, target, previous);
@@ -10269,6 +10269,9 @@ public class EngineManager {
                             transaction.blackIncarnation = blackIncarnation;
                             transaction.whiteIncarnation = whiteIncarnation;
                             transaction.phase = EngineGamePhase.ACTIVE;
+                            // The end of an earlier game no longer counts for either of them.
+                            transaction.blackEngine.userHasMovedOn();
+                            transaction.whiteEngine.userHasMovedOn();
                             activated.set(true);
                           }
                         }));
@@ -13577,11 +13580,11 @@ public class EngineManager {
     boolean resumePonder =
         foregroundActivation
             || (previousEngine != null
-                && previousEngine.isAnalysisToGoOn())
+                && previousEngine.isPondering())
             || (!isMain
                 && Lizzie.config.isDoubleEngineMode()
                 && Lizzie.leelaz != null
-                && Lizzie.leelaz.isAnalysisToGoOn());
+                && Lizzie.leelaz.isPondering());
     Leelaz proposedRestoreMirror =
         Lizzie.config.isDoubleEngineMode() ? (isMain ? Lizzie.leelaz2 : Lizzie.leelaz) : null;
     // An engine that is off stays selected but cannot follow the board. One that is being started
@@ -16921,7 +16924,7 @@ public class EngineManager {
             + Lizzie.leelaz.oriEnginename);
     changeEngIco(1);
     LizzieFrame.menu.setBtnRankMark();
-    LizzieFrame.menu.toggleEngineMenuStatus(Lizzie.leelaz.isPondering(), false);
+    LizzieFrame.menu.toggleEngineMenuStatus(Lizzie.leelaz.isAnalysisOn(), false);
     if (plan != null && canUseCatalog(catalog)) {
       if (catalog.get(plan.whiteIndex()).isKatago || catalog.get(plan.whiteIndex()).isSayuri)
         Lizzie.board.isPkBoardKataW = true;

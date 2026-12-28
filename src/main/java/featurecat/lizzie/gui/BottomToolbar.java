@@ -1612,7 +1612,7 @@ public class BottomToolbar extends JPanel {
         new ActionListener() {
           public void actionPerformed(ActionEvent e) {
             Lizzie.frame.togglePonderAlone();
-            if (Lizzie.leelaz.isPondering())
+            if (Lizzie.leelaz.isAnalysisOn())
               stopGo.setText(text("BottomToolbar.detail.pause", "暂停"));
             else stopGo.setText(text("BottomToolbar.detail.continue", "继续"));
           }
