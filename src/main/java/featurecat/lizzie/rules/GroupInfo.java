@@ -2,6 +2,7 @@ package featurecat.lizzie.rules;
 
 import featurecat.lizzie.analysis.KataGoRules;
 import featurecat.lizzie.gui.ScoreResult;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * The score of one position. It keeps what it counted, because the board can move on, change its
@@ -17,7 +18,7 @@ public class GroupInfo {
   final int whiteCaptures;
   final int handicapStones;
   /** What an engine told about its rules during this score, for when it is gone or starts again. */
-  KataGoRules rules;
+  final AtomicReference<KataGoRules> rules;
   /** Its position went out of the record, see {@link Board#isOnBoard}. */
   boolean ended;
   public final GroupStatus[][] groupStatus;
@@ -27,7 +28,9 @@ public class GroupInfo {
   public boolean groupHasNextW = false;
   public ScoreResult scoreResult;
 
-  GroupInfo(Object game, int width, int height, BoardData position, int handicapStones) {
+  GroupInfo(
+      Object game, int width, int height, BoardData position, int handicapStones,
+      AtomicReference<KataGoRules> rules) {
     this.game = game;
     this.width = width;
     this.height = height;
@@ -35,6 +38,7 @@ public class GroupInfo {
     blackCaptures = position.blackCaptures;
     whiteCaptures = position.whiteCaptures;
     this.handicapStones = handicapStones;
+    this.rules = rules;
     groupStatus = new GroupStatus[width][height];
   }
 

@@ -36,6 +36,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -116,13 +117,14 @@ public class Board {
   public boolean hasBestHeatMove = false;
   public int bestHeatMoveX;
   public int bestHeatMoveY;
-  public GroupInfo boardGroupInfo;
+  public volatile GroupInfo boardGroupInfo;
+  private static final Object HEARING = new Object();
 
   /**
    * Stands for the game that a score counts. A newer record of the same game keeps it. Another game
    * gets a new one, and so does the same game when it loses the position that a score counted.
    */
-  private Object game = new Object();
+  private volatile Object game = new Object();
   private boolean hasBigBranch = false;
   public boolean isExtremlySmallBoard = false;
   private boolean neverPassedInGame = true;
@@ -5560,6 +5562,7 @@ public class Board {
       if (follow != null) follow.onOnlineHistoryChanged();
     }
     scheduleOnlineRestore(restore, geometryChanged);
+    recountShownScore();
     return diff;
   }
 
@@ -5821,6 +5824,7 @@ public class Board {
     setMovelistAll();
     notifyReadBoardHistoryOverwritten();
     scheduleOnlineRestore(restore, true);
+    recountShownScore();
   }
 
   /** File preparation already resolved its flags; do not rescan or reinterpret its private tree. */
@@ -5873,7 +5877,10 @@ public class Board {
    */
   private void showHistory(BoardHistoryList newList, boolean keepScore) {
     if (history != null) history.setHeadListener(null);
-    history = newList;
+    synchronized (HEARING) {
+      if (keepScore) newList.heardRules().set(history.heardRules().get());
+      history = newList;
+    }
     // Whatever tells the engine of this record is dropped, unless it is a restore of its own.
     if (EngineGameParameterSession.keepsTheBoardFromAnEngine()) {
       engineLacksTheBoard(newList);
@@ -5882,6 +5889,7 @@ public class Board {
     }
     if (keepScore) endScoreOfLostPosition();
     else leaveScoredGame();
+    hearRules();
     newList.setHeadListener(this::followHead);
     followHead(newList.getCurrentHistoryNode(), false);
   }
@@ -5982,14 +5990,15 @@ public class Board {
   }
 
   /**
-   * Writes what this window shows into its game. The komi may have changed since that was counted.
-   * Then nobody has seen what would be written.
+   * Writes what this window shows into its game, unless the score comes out differently by now. Then
+   * nobody has seen what would be written.
    *
    * @return whether the result was written
    */
   public synchronized boolean recordScore(ScoreResult window) {
     if (!isScoredIn(window)) return false;
     ScoreTally seen = window.shown();
+    if (!seen.equals(tally(boardGroupInfo))) return false;
     return history.getGameInfo().setResultOfKomi(seen.komi(), seen.result());
   }
 
@@ -8066,38 +8075,60 @@ public class Board {
     score.scoreResult.setVisible(true);
   }
 
-  /** The primary engine told its rules. The result on display follows, a closed one stays closed. */
-  public void scoreAfterRulesOfEngine() {
+  /** The result on display follows new rules, of the engine or the game. A closed one stays closed. */
+  public void recountShownScore() {
     SwingUtilities.invokeLater(
         () -> {
           GroupInfo score = boardGroupInfo;
-          if (score != null && score.scoreResult != null && score.scoreResult.isVisible()) {
+          if (score != null && score.scoreResult != null && score.scoreResult.isVisible()
+              && !score.scoreResult.shown().equals(tally(score))) {
             showGroupResult();
           }
         });
   }
 
+  /** Writes down what the primary engine has confirmed, if it has, for when it is gone. */
+  public void hearRules() {
+    synchronized (HEARING) {
+      Leelaz engine = Lizzie.leelaz;
+      if (engine != null) hearRules(engine, engine.currentConfirmedRules());
+    }
+  }
+
+  /**
+   * The rules belong to the game and the score that are on the board now. An engine calls this while
+   * it reads its answers, so it must not wait for the board. Lock order: Board, history, HEARING,
+   * and then only the lock for the confirmed rules of an engine.
+   */
+  public void hearRules(Leelaz engine, KataGoRules told) {
+    synchronized (HEARING) {
+      // Rules that do not tell the bonus replace none that do.
+      if (engine != Lizzie.leelaz || ScoreTally.handicapBonus(told, 2).isEmpty()) return;
+      history.heardRules().set(told);
+      GroupInfo score = boardGroupInfo;
+      if (score != null && score.game == game) score.rules.set(told);
+    }
+  }
+
   /**
    * Counts with the rules that the running engine has confirmed, else with those that an engine
-   * told earlier during this score, else with those of the game.
+   * told earlier during this score, else with those of the game, else with those that an engine
+   * told earlier during this game.
    *
    * @return null when the game has left the board. The new one has another komi
    */
-  private ScoreTally tally(GroupInfo score) {
-    // Asked first, because it takes a lock of the engine.
-    Leelaz engine = Lizzie.leelaz;
-    KataGoRules told = engine == null ? null : engine.currentConfirmedRules();
-    synchronized (this) {
-      if (!isScored() || boardGroupInfo != score) return null;
-      int stones = score.handicapStones;
-      if (ScoreTally.handicapBonus(told, stones).isPresent()) score.rules = told;
-      OptionalInt bonus = ScoreTally.handicapBonus(score.rules, stones);
-      if (bonus.isEmpty()) {
-        bonus = ScoreTally.handicapBonus(history.ownRules().orElse(null), stones);
-      }
-      return ScoreTally.count(
-          score, history.getGameInfo().getKomi(), Lizzie.config.useTerritoryInScore, bonus);
+  private synchronized ScoreTally tally(GroupInfo score) {
+    if (!isScored() || boardGroupInfo != score) return null;
+    hearRules();
+    OptionalInt bonus = OptionalInt.empty();
+    for (KataGoRules rules :
+        new KataGoRules[] {
+          score.rules.get(), history.ownRules().orElse(null), history.heardRules().get()
+        }) {
+      if (bonus.isEmpty()) bonus = ScoreTally.handicapBonus(rules, score.handicapStones);
     }
+    return ScoreTally.count(
+        score, history.getGameInfo().getKomi(), Lizzie.config.useTerritoryInScore, bonus);
   }
 
   public void toggleDeadStoneOrEmptyPoint(int coordX, int coordY) {
@@ -8171,20 +8202,18 @@ public class Board {
    *
    * @return whether it did, which needs an engine, even an empty one
    */
-  public boolean countPoints() {
-    Leelaz engine = Lizzie.leelaz;
-    if (engine == null) return false;
-    count(engine.currentConfirmedRules());
+  public synchronized boolean countPoints() {
+    if (Lizzie.leelaz == null) return false;
+    count(new AtomicReference<>());
     return true;
   }
 
   /** The position, its count and the score mode belong together, whatever other threads do. */
-  private synchronized void count(KataGoRules rules) {
+  private synchronized void count(AtomicReference<KataGoRules> rules) {
     GroupInfo groupInfo =
         new GroupInfo(
             game, boardWidth, boardHeight, history.getData(),
-            countHandicapStones(history.getCurrentHistoryNode()));
-    groupInfo.rules = rules;
+            countHandicapStones(history.getCurrentHistoryNode()), rules);
     Stone[] stones = groupInfo.oriStones;
     // groupInfo.markedStatus = new GroupStatus[groupInfo.width][groupInfo.height];
     for (int j = 0; j < groupInfo.height; j++) {
@@ -8210,6 +8239,7 @@ public class Board {
       }
     }
     boardGroupInfo = groupInfo;
+    hearRules();
     Lizzie.frame.isInScoreMode = true;
   }
 

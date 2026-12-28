@@ -260,6 +260,75 @@ class ScoreOfReplacedGameTest {
     assertEquals(shownResult(), result());
   }
 
+  /** The engine tells other rules while the click waits for the board. The control: before it. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aResultWhoseRulesChangeWhileTheClickWaitsIsNotWritten(boolean waits) throws Exception {
+    placeFourHandicapStones();
+    Lizzie.leelaz.recentRulesLine = "= {\"whiteHandicapBonus\":\"0\"}";
+    score();
+    ScoreWindow window = (ScoreWindow) env.board().boardGroupInfo.scoreResult;
+    Thread[] events = new Thread[1];
+    SwingUtilities.invokeAndWait(() -> events[0] = Thread.currentThread());
+    String told = "= {\"whiteHandicapBonus\":\"N\"}";
+    if (waits) {
+      synchronized (env.board()) {
+        SwingUtilities.invokeLater(this::confirm);
+        long end = System.nanoTime() + 10_000_000_000L;
+        while (!waitsToRecord(events[0])) {
+          assertTrue(System.nanoTime() < end, "the click must wait for the board");
+          Thread.onSpinWait();
+        }
+        Lizzie.leelaz.recentRulesLine = told;
+      }
+      SwingUtilities.invokeAndWait(() -> {});
+      assertEquals("", result());
+    } else {
+      Lizzie.leelaz.recentRulesLine = told;
+      SwingUtilities.invokeAndWait(() -> env.board().showGroupResult());
+    }
+    assertEquals(4, window.shown().handicapBonus());
+    SwingUtilities.invokeAndWait(this::confirm);
+    assertEquals(shownResult(), result());
+  }
+
+  /** The server corrects the rules of the same game. That has nothing to do with its komi. */
+  @ParameterizedTest
+  @CsvSource({
+    "a new record, false, true", "a new record, true, true", "a new record, false, false",
+    "the same record, false, true", "the same record, false, false"
+  })
+  void aShownScoreFollowsTheCorrectedRulesOfItsOnlineGame(
+      String update, boolean readKomi, boolean open) throws Exception {
+    Lizzie.config.readKomi = readKomi;
+    String chinese = "(;SZ[9]KM[0.5]HA[4]RU[Chinese]AB[cc][gg][cg][gc];W[ee])";
+    String japanese = chinese.replace("Chinese", "Japanese");
+    OnlineDialog room = room();
+    receive(room, chinese);
+    score();
+    ScoreWindow window = (ScoreWindow) env.board().boardGroupInfo.scoreResult;
+    assertEquals(4, window.shown().handicapBonus());
+    window.visible = open;
+
+    if (update.equals("a new record")) receive(room, japanese);
+    else env.board().syncOnlineHistory(SGFParser.parseSgf(japanese, true), history -> null);
+    SwingUtilities.invokeAndWait(() -> {});
+
+    assertTrue(frame.isInScoreMode);
+    assertEquals(open, window.visible);
+    assertEquals(open ? 0 : 4, window.shown().handicapBonus());
+    if (!open) return;
+    SwingUtilities.invokeAndWait(this::confirm);
+    assertEquals(shownResult(), result());
+  }
+
+  private void placeFourHandicapStones() {
+    for (int[] stone : new int[][] {{2, 2}, {6, 6}, {2, 6}, {6, 2}}) {
+      env.board().place(stone[0], stone[1], Stone.BLACK);
+    }
+    env.board().place(4, 4, Stone.WHITE);
+  }
+
   /** An engine that starts gives its komi while the points are added up or put on display. */
   @ParameterizedTest
   @ValueSource(strings = {"before the points are added up", "while they are put on display"})
@@ -572,10 +641,7 @@ class ScoreOfReplacedGameTest {
     "is replaced by an empty one before it leaves and is counted again, 4"
   })
   void theScoreOfAHandicapGameKeepsItsRules(String engineDoes, int bonus) throws Exception {
-    for (int[] stone : new int[][] {{2, 2}, {6, 6}, {2, 6}, {6, 2}}) {
-      env.board().place(stone[0], stone[1], Stone.BLACK);
-    }
-    env.board().place(4, 4, Stone.WHITE);
+    placeFourHandicapStones();
     var engine = RulesLayerTestHarness.allocate(PonderingEngine.class);
     engine.recentRulesLine = "= {\"whiteHandicapBonus\":\"N\"}";
     Lizzie.leelaz = engine;
@@ -897,6 +963,7 @@ class ScoreOfReplacedGameTest {
 
   private static final class ScoreWindow extends ScoreResult {
     private Runnable whileShown;
+    private boolean visible;
 
     private ScoreWindow() {
       super(null);
@@ -915,7 +982,14 @@ class ScoreOfReplacedGameTest {
     }
 
     @Override
-    public void setVisible(boolean visible) {}
+    public boolean isVisible() {
+      return visible;
+    }
+
+    @Override
+    public void setVisible(boolean shows) {
+      visible = shows;
+    }
   }
 
   private static final class ScoringFrame extends LizzieFrame {
