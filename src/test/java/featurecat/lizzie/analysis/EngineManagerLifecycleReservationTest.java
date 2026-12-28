@@ -6814,8 +6814,13 @@ class EngineManagerLifecycleReservationTest {
           refuses
               ? java + " \"" + rulesEngine(root, "refuses positions too") + "\""
               : pair.command.replace(pair.state.commandLog.toString(), log.toString()));
-      pair.choose("C", false);
       Leelaz primary = Lizzie.leelaz;
+      // Java compiles the engine that refuses positions first, and any program can start slowly.
+      java.util.function.Function<String, java.util.function.Supplier<String>> stuck =
+          step -> () -> step + ": " + pair.stateOf(primary) + ", " + pair.stateOf(secondary);
+      pair.request("C", false);
+      awaitCondition(() -> pair.isChosen("C", false), stuck.apply("C did not start"), 20);
+      assertSame(primary, Lizzie.leelaz);
       assertSame(secondary, Lizzie.leelaz2);
       if (board.equals("position")) {
         BoardData start = BoardData.empty(19, 19);
@@ -6854,7 +6859,9 @@ class EngineManagerLifecycleReservationTest {
                     && Lizzie.leelaz == primary
                     && primary.isLoaded()
                     && !primary.hasExclusiveGtpWorkInProgress()
-                    && !RunningPair.isBeingSynchronized(primary));
+                    && !RunningPair.isBeingSynchronized(primary),
+            stuck.apply("the switch to B did not fail"),
+            20);
         assertSame(secondary, Lizzie.leelaz2);
         assertTrue(secondary.isLoaded());
         // The secondary gets a copy of the request, and does not have the move yet.
@@ -6878,7 +6885,8 @@ class EngineManagerLifecycleReservationTest {
         return;
       }
       RunningPair.askUntilAccepted(() -> primary.genmove("W", false));
-      awaitCondition(() -> pair.timesSent("genmove W") == 1);
+      awaitCondition(
+          () -> pair.timesSent("genmove W") == 1, stuck.apply("A was not asked for one move"), 20);
       List<String> expected = List.of("play B C17", "genmove W");
       assertEquals(expected, pair.movesSentSinceTheLastClear());
       if (!refuses) {
@@ -8161,17 +8169,30 @@ class EngineManagerLifecycleReservationTest {
     }
 
     private void awaitChosen(String name, boolean main) throws Exception {
-      awaitCondition(
-          () -> {
-            Leelaz engine = main ? Lizzie.leelaz : Lizzie.leelaz2;
-            EngineManager.EngineSwitchUiSnapshot shown = manager.engineSwitchUiSnapshot(main);
-            return shown.phase() == EngineManager.EngineSwitchUiPhase.ACTIVE
-                && shown.targetName().equals(name)
-                && engine != null
-                && engine.isLoaded()
-                && !engine.hasExclusiveGtpWorkInProgress()
-                && !isStarting();
-          });
+      awaitCondition(() -> isChosen(name, main));
+    }
+
+    private boolean isChosen(String name, boolean main) {
+      Leelaz engine = main ? Lizzie.leelaz : Lizzie.leelaz2;
+      EngineManager.EngineSwitchUiSnapshot shown = manager.engineSwitchUiSnapshot(main);
+      return shown.phase() == EngineManager.EngineSwitchUiPhase.ACTIVE
+          && shown.targetName().equals(name)
+          && engine != null
+          && engine.isLoaded()
+          && !engine.hasExclusiveGtpWorkInProgress()
+          && !isStarting();
+    }
+
+    private String stateOf(Leelaz engine) {
+      boolean main = engine == Lizzie.leelaz;
+      return engine.oriEnginename
+          + (main ? " primary" : engine == Lizzie.leelaz2 ? " secondary" : " not in use")
+          + (engine.isStarted() ? " started" : "")
+          + (engine.isLoaded() ? " loaded" : "")
+          + (isBeingSynchronized(engine) ? " synchronized" : "")
+          + (engine.hasExclusiveGtpWorkInProgress() ? " busy" : "")
+          + (main ? ", genmove " + timesSent("genmove W") : "")
+          + ", " + manager.engineSwitchUiSnapshot(main).phase();
     }
 
     /** Uses an engine as the secondary, and then another one in its place. */
