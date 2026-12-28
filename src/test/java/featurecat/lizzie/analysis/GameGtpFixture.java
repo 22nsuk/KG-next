@@ -61,6 +61,7 @@ public final class GameGtpFixture {
 
   /** Arguments: the directory shared with the test, the name of the entry, the GTP name. */
   public static void main(String[] args) throws Exception {
+    Runtime.getRuntime().addShutdownHook(new Thread(() -> stay(Path.of(args[0]), args[1])));
     try {
       new GameGtpFixture(Path.of(args[0]), args[1], args[2]).run();
     } catch (Exception failure) {
@@ -76,6 +77,16 @@ public final class GameGtpFixture {
         failure.addSuppressed(unwritten);
       }
       throw failure;
+    }
+  }
+
+  private static void stay(Path directory, String name) {
+    try {
+      Path file = stays(directory, name);
+      String self = String.valueOf(ProcessHandle.current().pid());
+      while (Files.exists(file) && Files.readString(file).equals(self)) Thread.sleep(20L);
+    } catch (IOException | InterruptedException ended) {
+      // The test is over.
     }
   }
 
@@ -122,6 +133,11 @@ public final class GameGtpFixture {
    */
   static Path hold(Path directory, String name) {
     return directory.resolve(name + ".hold");
+  }
+
+  /** While this file names the process of the engine, that ignores every request to end. */
+  static Path stays(Path directory, String name) {
+    return directory.resolve(name + ".stays");
   }
 
   /** With this file, an analysis goes on until the next command, and names the reply as best move. */

@@ -1058,25 +1058,352 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /**
+   * The engine may lack the size of the board, the komi or the commands of the user then. It must
+   * not get into use, and nobody may wait for it any longer.
+   */
   @ParameterizedTest
-  @ValueSource(strings = {"lost", "switched", "restarted"})
-  void theBoardComesEvenIfTheStartFailsBeforeItsLastCommand(
-      String how, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+  @CsvSource({"lost, false", "switched, false", "restarted, false", "restarted, true"})
+  void nobodyWaitsForAStartThatFailsBeforeItsLastCommand(
+      String how, boolean ignoresItsEnd, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
     try (PairGame game = new PairGame(root, "KataGo", null)) {
       String stones = analyzesOneMove(game);
+      Leelaz before = Lizzie.leelaz;
       String name = how.equals("switched") ? "C" : "A";
       OrderedStartLeelaz started = game.created.get(name);
       Executable wait = untilTheBoardWaitsOrComes(game, name);
+      List<String> told = game.pair.manager.failuresTold;
+      told.clear();
+      int starts = game.told(name, "list_commands").size();
+      CountDownLatch failed = new CountDownLatch(1);
+      if (how.equals("lost")) {
+        processOf(started).destroyForcibly().waitFor();
+        awaitCondition(() -> !started.isStarted(), () -> "still running, " + game, 15);
+        awaitCondition(this::showsAFailedStart, () -> "shows no failure, " + game, 15);
+      }
       started.beforeCommand(
           "boardsize 19",
           () -> {
             wait.execute();
+            if (ignoresItsEnd) {
+              Files.writeString(
+                  GameGtpFixture.stays(game.directory, name),
+                  String.valueOf(processOf(started).pid()));
+            }
+            failed.countDown();
             throw new IllegalStateException("The start fails before its last command");
           });
-      toldUntilTheBoardIsConfirmed(game, name, how);
-      game.awaitEverywhere(stones);
-      assertSame(started, Lizzie.leelaz);
+      startAgain(game, how);
+      awaitLatch(failed);
+      awaitCondition(
+          () -> !started.hasExclusiveGtpWorkInProgress() && !started.isStarted(),
+          () -> "somebody still waits, " + game,
+          5);
+      assertFalse(started.isLoaded(), () -> "in use, " + game);
+      Process ended = processOf(started);
+      assertTrue(ended.waitFor(5, TimeUnit.SECONDS), "the process goes on");
+      if (how.equals("switched")) {
+        awaitCondition(() -> Lizzie.leelaz == before, () -> "not back, " + game, 15);
+        awaitTheReturnToTheEngineBefore(game.pair.manager);
+        game.awaitEverywhere(stones);
+        assertTrue(before.isLoaded(), game::toString);
+      }
+      if (how.equals("restarted")) {
+        awaitCondition(() -> told.equals(List.of("A")), () -> "told of " + told, 5);
+        toldUntilTheBoardIsConfirmed(game, name, how);
+        game.awaitEverywhere(stones);
+        starts++;
+      }
+      Thread.sleep(300L);
+      assertTrue(told.size() <= 1, () -> "told of " + told);
+      // Nobody tells of a start that the app made by itself, but the user can see it.
+      if (how.equals("lost")) assertTrue(showsAFailedStart(), game::toString);
+      assertEquals(starts + 1, game.told(name, "list_commands").size(), "started again by itself");
     }
+  }
+
+  /**
+   * While a failed change of the primary brings the engine before back, the other engine cannot
+   * send its first commands. That start fails at once then, tells the user, and can be repeated.
+   */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {"restarted after the change", "restarted during the return", "starts before it"})
+  void theOtherEngineCanBeStartedAgainIfItsStartMeetsTheReturnOfThePrimary(
+      String order, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    for (String each : List.of("A", "B", "C")) {
+      takesRules(root, each);
+      Files.writeString(
+          GameGtpFixture.commands(root.resolve("engines"), each),
+          "known_init\n",
+          java.nio.file.StandardOpenOption.APPEND);
+    }
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      EngineManager manager = game.pair.manager;
+      List<String> told = game.pair.manager.failuresTold;
+      OrderedStartLeelaz engine = game.created.get("B");
+      OrderedStartLeelaz chosen = game.created.get("C");
+      engine.initialCommand = "known_init 2";
+      readyForARecord(game);
+      Lizzie.config.loadSgfLast = true;
+      SwingUtilities.invokeAndWait(
+          () ->
+              featurecat.lizzie.rules.SGFParser.loadFromString(
+                  "(;SZ[13]KM[5.5]RU[Chinese];B[dd];W[jj])"));
+      game.awaitEverywhere(PairGame.shown());
+      told.clear();
+
+      AtomicReference<Throwable> fails = new AtomicReference<>();
+      engine.onStartFailure = fails::set;
+      chosen.mayStart.countDown();
+      Path hold = GameGtpFixture.hold(game.directory, order.endsWith("change") ? "B" : "C");
+      Path holdTheReturn = GameGtpFixture.hold(game.directory, "A");
+      CountDownLatch asked = new CountDownLatch(1);
+      if (order.endsWith("change")) {
+        engine.onConfirmationStart = asked::countDown;
+        Files.writeString(hold, "name");
+      } else {
+        chosen.onConfirmationStart = asked::countDown;
+        chosen.restoreTimeoutMillis = 2000L;
+        Files.writeString(hold, "play clear_board");
+      }
+      // The place of the primary is empty until the engine before is back.
+      Files.writeString(holdTheReturn, "clear_board");
+      game.change(() -> manager.switchEngine(2, true));
+      awaitLatch(asked);
+      if (order.endsWith("return")) awaitTheBeginOfTheReturn(manager);
+      if (order.startsWith("starts")) {
+        engine.beforeCommand("komi 5.5", () -> awaitTheBeginOfTheReturn(manager));
+      }
+      Process first = processOf(engine);
+      if (order.endsWith("change")) {
+        engine.beforeCommand("name", EngineManagerLifecycleReservationTest::awaitTheEmptyPlace);
+      }
+      game.change(manager::reStartEngine2);
+      awaitCondition(() -> fails.get() != null, () -> "the start goes on, " + game, 15);
+      Process ended = processOf(engine);
+      assertNotSame(first, ended);
+      awaitCondition(
+          () -> told.contains("B") && engine.isLifecycleFree() && !engine.isStarted(),
+          () -> "told of " + told + ", " + game,
+          5);
+      assertFalse(engine.isLoaded(), () -> "in use, " + game);
+      assertTrue(ended.waitFor(5, TimeUnit.SECONDS), "the process goes on");
+      assertEquals(EngineManager.EngineSwitchUiPhase.FAILED, phase(game, false));
+
+      Files.deleteIfExists(hold);
+      Files.deleteIfExists(holdTheReturn);
+      OrderedStartLeelaz primary = game.created.get("A");
+      awaitCondition(
+          () -> Lizzie.leelaz == primary && primary.isLoaded(), () -> "not back, " + game, 15);
+      awaitTheReturnToTheEngineBefore(manager);
+      awaitCondition(primary::isLifecycleFree, () -> "still returning, " + game, 15);
+      assertEquals(PairGame.shown(), game.known("A"));
+      assertEquals(1, told.stream().filter("B"::equals).count(), () -> "told of " + told);
+
+      int before = game.told("B", "").size();
+      game.change(manager::reStartEngine2);
+      awaitCondition(
+          () -> phase(game, false) == EngineManager.EngineSwitchUiPhase.ACTIVE,
+          () -> phase(game, false) + ", " + game,
+          15);
+      awaitCondition(engine::isLifecycleFree, () -> "still restarting, " + game, 15);
+      assertTrue(engine.isLoaded(), game::toString);
+      List<String> all = game.told("B", "");
+      List<String> got = all.subList(before, all.size());
+      assertTrue(
+          got.containsAll(List.of("boardsize 13", "komi 5.5", "known_init 2"))
+              && got.stream().anyMatch(line -> line.startsWith("kata-set-rules")),
+          got::toString);
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.place(9, 3, Stone.BLACK));
+      game.awaitEverywhere(PairGame.shown());
+    }
+  }
+
+  /**
+   * The engine to go back to is the one that failed, and cannot be started at that moment. The
+   * place stays empty, but no process may stay behind, and the user can choose the engine again.
+   */
+  @Test
+  void anEngineCanBeChosenAgainAfterItsStartFailed(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    takesRules(root, "A");
+    Files.writeString(
+        GameGtpFixture.commands(root.resolve("engines"), "A"),
+        "known_init\n",
+        java.nio.file.StandardOpenOption.APPEND);
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      EngineManager manager = game.pair.manager;
+      List<String> told = game.pair.manager.failuresTold;
+      OrderedStartLeelaz engine = game.created.get("A");
+      engine.initialCommand = "known_init 2";
+      readyForARecord(game);
+      Lizzie.config.loadSgfLast = true;
+      SwingUtilities.invokeAndWait(
+          () ->
+              featurecat.lizzie.rules.SGFParser.loadFromString(
+                  "(;SZ[13]KM[5.5]RU[Chinese];B[dd];W[jj])"));
+      game.awaitEverywhere(PairGame.shown());
+      told.clear();
+      processOf(engine).destroyForcibly().waitFor();
+      awaitCondition(() -> !engine.isStarted(), () -> "still running, " + game, 15);
+      Set<ProcessHandle> others =
+          ProcessHandle.current().children().collect(java.util.stream.Collectors.toSet());
+
+      engine.beforeCommand(
+          "komi 5.5",
+          () -> {
+            throw new IllegalStateException("The start fails before its last command");
+          });
+      game.change(() -> manager.switchEngine(0, true));
+      awaitCondition(() -> told.contains("A"), () -> "told of " + told + ", " + game, 15);
+      awaitPhase(game, true, EngineManager.EngineSwitchUiPhase.FAILED);
+      awaitTheReturnToTheEngineBefore(manager);
+      awaitCondition(
+          () ->
+              ProcessHandle.current()
+                  .children()
+                  .noneMatch(process -> process.isAlive() && !others.contains(process)),
+          () -> "a process stays behind, " + game,
+          5);
+      assertFalse(engine.isLoaded(), () -> "in use, " + game);
+
+      int before = game.told("A", "").size();
+      game.change(() -> manager.switchEngine(0, true));
+      awaitPhase(game, true, EngineManager.EngineSwitchUiPhase.ACTIVE);
+      awaitCondition(engine::isLifecycleFree, () -> "still changing, " + game, 15);
+      assertTrue(engine.isLoaded(), game::toString);
+      List<String> all = game.told("A", "");
+      List<String> got = all.subList(before, all.size());
+      assertTrue(
+          got.containsAll(List.of("boardsize 13", "komi 5.5", "known_init 2"))
+              && got.stream().anyMatch(line -> line.startsWith("kata-set-rules")),
+          got::toString);
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.place(9, 3, Stone.BLACK));
+      game.awaitEverywhere(PairGame.shown());
+    }
+  }
+
+  /** The user can share the diagnosis, and the commands may hold what is private. */
+  @Test
+  void theDiagnosisOfAFailedStartDoesNotTellTheCommandsOfTheUser(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      game.awaitEverywhere("{}");
+      OrderedStartLeelaz engine = game.created.get("A");
+      String command = "known_init secretOfTheUser";
+      engine.initialCommand = command;
+      engine.beforeCommand(
+          command,
+          () -> {
+            throw new IllegalStateException(
+                "startup command was rejected: " + command, new IOException(command));
+          });
+      // An engine that has replied counts as ready, and its failure is not recorded.
+      Files.writeString(GameGtpFixture.hold(game.directory, "A"), "name");
+      game.change(game.pair.manager::reStartEngine);
+      awaitPhase(game, true, EngineManager.EngineSwitchUiPhase.FAILED);
+      var attempt =
+          (EngineStartupDiagnostics.Attempt) getLeelazField(engine, "startupDiagnosticAttempt");
+      awaitCondition(() -> attempt.snapshot() != null, () -> "no diagnosis, " + game, 5);
+      String diagnosis = attempt.snapshot().toJson() + attempt.snapshot().shareText();
+      assertTrue(diagnosis.contains(IllegalStateException.class.getName()), diagnosis);
+      assertFalse(diagnosis.contains("secretOfTheUser"), diagnosis);
+    }
+  }
+
+  /**
+   * Nobody tells of a start that the app made by itself. The end of the process before may not be
+   * on display either, so the window would go on as if the engine were ready.
+   */
+  @ParameterizedTest
+  @CsvSource({"lost, true", "after a benchmark, true", "secondary, false"})
+  void aFailedStartByTheAppIsShownUntilThePrimaryWorksAgain(
+      String how, boolean isShown, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    boolean primary = !how.equals("secondary");
+    try (PairGame game = new PairGame(root, "KataGo", primary ? null : "B")) {
+      String stones = analyzesOneMove(game);
+      EngineManager manager = game.pair.manager;
+      List<String> told = game.pair.manager.failuresTold;
+      OrderedStartLeelaz engine = game.created.get(primary ? "A" : "B");
+      Process ended = processOf(engine);
+      readySince(engine, 60);
+      told.clear();
+      Lizzie.engineStartupStatus.ready();
+      engine.beforeCommand(
+          "boardsize 19",
+          () -> {
+            throw new IllegalStateException("The start fails before its last command");
+          });
+      if (how.equals("after a benchmark")) {
+        assertTrue(
+            featurecat.lizzie.util.KataGoRuntimeHelper.pauseCurrentAnalysisForBenchmark()
+                .accepted());
+        featurecat.lizzie.util.KataGoRuntimeHelper.restoreAnalysisAfterBenchmark(false);
+      } else {
+        // The check has the event thread before the reader can show the end of the process.
+        SwingUtilities.invokeAndWait(() -> startsAgainAtOnce(manager, engine, ended));
+      }
+      awaitCondition(
+          () ->
+              processOfOrNull(engine) != null
+                  && processOfOrNull(engine) != ended
+                  && !engine.hasExclusiveGtpWorkInProgress()
+                  && !engine.isStarted(),
+          () -> "the start goes on, " + game,
+          15);
+      if (isShown) awaitCondition(this::showsAFailedStart, () -> "shows no failure, " + game, 5);
+      Thread.sleep(300L);
+      var status = Lizzie.engineStartupStatus.snapshot();
+      assertEquals(isShown, showsAFailedStart(), () -> "shows " + status.state);
+      assertEquals("", status.detail);
+      assertEquals(List.of(), told);
+
+      game.change(primary ? manager::reStartEngine : manager::reStartEngine2);
+      awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.ACTIVE);
+      awaitCondition(
+          () -> Lizzie.engineStartupStatus.snapshot().state == EngineStartupStatus.State.READY,
+          () -> "shows " + Lizzie.engineStartupStatus.snapshot().state + ", " + game,
+          15);
+      game.awaitEverywhere(stones);
+    }
+  }
+
+  private static void startsAgainAtOnce(EngineManager manager, Leelaz engine, Process ended) {
+    try {
+      ended.destroyForcibly().waitFor();
+      long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      while (processOf(engine) == ended && System.nanoTime() < until) {
+        if (engine == Lizzie.leelaz) {
+          invokeCheckEngineAlive(manager);
+        } else {
+          var attempt = engine.beginAutomaticEngineRestartAttempt();
+          if (attempt != null) attempt.restartClosedEngine();
+        }
+        Thread.sleep(10L);
+      }
+    } catch (Exception failure) {
+      throw new AssertionError(failure);
+    }
+  }
+
+  private boolean showsAFailedStart() {
+    return Lizzie.engineStartupStatus.snapshot().state
+        == featurecat.lizzie.EngineStartupStatus.State.START_FAILED;
+  }
+
+  private static void awaitTheEmptyPlace() {
+    long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+    while (Lizzie.leelaz != null && System.nanoTime() < until) Thread.onSpinWait();
+    assertNull(Lizzie.leelaz, "the primary stays");
+  }
+
+  private static void awaitTheBeginOfTheReturn(EngineManager manager) throws Exception {
+    Field recovery = EngineManager.class.getDeclaredField("failedRollbackRecovery");
+    recovery.setAccessible(true);
+    var pending = (AtomicReference<?>) recovery.get(manager);
+    awaitCondition(() -> pending.get() != null, () -> "no return to the engine before", 15);
   }
 
   @ParameterizedTest
@@ -6487,8 +6814,13 @@ class EngineManagerLifecycleReservationTest {
           refuses
               ? java + " \"" + rulesEngine(root, "refuses positions too") + "\""
               : pair.command.replace(pair.state.commandLog.toString(), log.toString()));
-      pair.choose("C", false);
       Leelaz primary = Lizzie.leelaz;
+      // Java compiles the engine that refuses positions first, and any program can start slowly.
+      java.util.function.Function<String, java.util.function.Supplier<String>> stuck =
+          step -> () -> step + ": " + pair.stateOf(primary) + ", " + pair.stateOf(secondary);
+      pair.request("C", false);
+      awaitCondition(() -> pair.isChosen("C", false), stuck.apply("C did not start"), 20);
+      assertSame(primary, Lizzie.leelaz);
       assertSame(secondary, Lizzie.leelaz2);
       if (board.equals("position")) {
         BoardData start = BoardData.empty(19, 19);
@@ -6527,7 +6859,9 @@ class EngineManagerLifecycleReservationTest {
                     && Lizzie.leelaz == primary
                     && primary.isLoaded()
                     && !primary.hasExclusiveGtpWorkInProgress()
-                    && !RunningPair.isBeingSynchronized(primary));
+                    && !RunningPair.isBeingSynchronized(primary),
+            stuck.apply("the switch to B did not fail"),
+            20);
         assertSame(secondary, Lizzie.leelaz2);
         assertTrue(secondary.isLoaded());
         // The secondary gets a copy of the request, and does not have the move yet.
@@ -6551,7 +6885,8 @@ class EngineManagerLifecycleReservationTest {
         return;
       }
       RunningPair.askUntilAccepted(() -> primary.genmove("W", false));
-      awaitCondition(() -> pair.timesSent("genmove W") == 1);
+      awaitCondition(
+          () -> pair.timesSent("genmove W") == 1, stuck.apply("A was not asked for one move"), 20);
       List<String> expected = List.of("play B C17", "genmove W");
       assertEquals(expected, pair.movesSentSinceTheLastClear());
       if (!refuses) {
@@ -7834,17 +8169,30 @@ class EngineManagerLifecycleReservationTest {
     }
 
     private void awaitChosen(String name, boolean main) throws Exception {
-      awaitCondition(
-          () -> {
-            Leelaz engine = main ? Lizzie.leelaz : Lizzie.leelaz2;
-            EngineManager.EngineSwitchUiSnapshot shown = manager.engineSwitchUiSnapshot(main);
-            return shown.phase() == EngineManager.EngineSwitchUiPhase.ACTIVE
-                && shown.targetName().equals(name)
-                && engine != null
-                && engine.isLoaded()
-                && !engine.hasExclusiveGtpWorkInProgress()
-                && !isStarting();
-          });
+      awaitCondition(() -> isChosen(name, main));
+    }
+
+    private boolean isChosen(String name, boolean main) {
+      Leelaz engine = main ? Lizzie.leelaz : Lizzie.leelaz2;
+      EngineManager.EngineSwitchUiSnapshot shown = manager.engineSwitchUiSnapshot(main);
+      return shown.phase() == EngineManager.EngineSwitchUiPhase.ACTIVE
+          && shown.targetName().equals(name)
+          && engine != null
+          && engine.isLoaded()
+          && !engine.hasExclusiveGtpWorkInProgress()
+          && !isStarting();
+    }
+
+    private String stateOf(Leelaz engine) {
+      boolean main = engine == Lizzie.leelaz;
+      return engine.oriEnginename
+          + (main ? " primary" : engine == Lizzie.leelaz2 ? " secondary" : " not in use")
+          + (engine.isStarted() ? " started" : "")
+          + (engine.isLoaded() ? " loaded" : "")
+          + (isBeingSynchronized(engine) ? " synchronized" : "")
+          + (engine.hasExclusiveGtpWorkInProgress() ? " busy" : "")
+          + (main ? ", genmove " + timesSent("genmove W") : "")
+          + ", " + manager.engineSwitchUiSnapshot(main).phase();
     }
 
     /** Uses an engine as the secondary, and then another one in its place. */
@@ -19153,6 +19501,7 @@ class EngineManagerLifecycleReservationTest {
       Lizzie.board = board;
       Board.boardWidth = 19;
       Board.boardHeight = 19;
+      Zobrist.init();
       board.getHistory().getGameInfo().setKomiNoMenu(6.5);
       current.started = true;
       current.isLoaded = true;
@@ -19188,6 +19537,7 @@ class EngineManagerLifecycleReservationTest {
       EngineManager.currentEngineNo = previousEngineNo;
       Board.boardWidth = previousBoardWidth;
       Board.boardHeight = previousBoardHeight;
+      Zobrist.init();
     }
   }
 
@@ -25016,6 +25366,9 @@ class EngineManagerLifecycleReservationTest {
     private final AtomicInteger looksAtTheNamedEngine = new AtomicInteger();
 
     /** Does this once, on the thread that sends that command, right before it is sent. */
+    /** Gets what ends a start before its last command. */
+    private volatile java.util.function.Consumer<Throwable> onStartFailure;
+
     private void beforeCommand(String command, Executable action) {
       beforeHeldCommand = action;
       heldCommand = command;
@@ -25031,7 +25384,17 @@ class EngineManagerLifecycleReservationTest {
           throw new IllegalStateException(failure);
         }
       }
-      super.sendCommand(command);
+      try {
+        super.sendCommand(command);
+      } catch (RuntimeException failure) {
+        var once = onStartFailure;
+        if (once != null
+            && Thread.currentThread().getName().equals("lizzie-engine-startup-bootstrap")) {
+          onStartFailure = null;
+          once.accept(failure);
+        }
+        throw failure;
+      }
     }
 
     /**
@@ -26139,6 +26502,7 @@ class EngineManagerLifecycleReservationTest {
       Menu.engineMenu = new SilentJFontMenu();
       Board.boardWidth = 19;
       Board.boardHeight = 19;
+      Zobrist.init();
       EngineManager.isEmpty = false;
       EngineManager.isUpdating = false;
       EngineManager.currentEngineNo = 0;
@@ -26159,6 +26523,7 @@ class EngineManagerLifecycleReservationTest {
       EngineManager.currentEngineNo2 = previousEngineNo2;
       Board.boardWidth = previousBoardWidth;
       Board.boardHeight = previousBoardHeight;
+      Zobrist.init();
     }
   }
 
@@ -26308,6 +26673,7 @@ class EngineManagerLifecycleReservationTest {
       Lizzie.engineStartupStatus.checking("engine.starting", "update replacement");
       Board.boardWidth = 19;
       Board.boardHeight = 19;
+      Zobrist.init();
       EngineManager.isEmpty = false;
       EngineManager.currentEngineNo = 0;
       EngineManager.currentEngineNo2 = doubleEngine ? 1 : -1;
@@ -26434,6 +26800,7 @@ class EngineManagerLifecycleReservationTest {
       EngineManager.currentEngineNo2 = previousEngineNo2;
       Board.boardWidth = previousBoardWidth;
       Board.boardHeight = previousBoardHeight;
+      Zobrist.init();
       restored = true;
       if (!cleanupLifecycleSettled || !cleanupProcessesStopped || !cleanupExecutorsStopped) {
         throw new AssertionError(
@@ -26754,6 +27121,7 @@ class EngineManagerLifecycleReservationTest {
       if (hasNothingToKeep() && (width != Board.boardWidth || height != Board.boardHeight)) {
         Board.boardWidth = width;
         Board.boardHeight = height;
+        Zobrist.init();
         GameInfo before = getHistory().getGameInfo();
         clear(false);
         if (before.hasOwnKomi()) {

@@ -19074,21 +19074,27 @@ public class LizzieFrame extends JFrame {
 
   public void startFinalScore() {
     GroupInfo last = Lizzie.board.boardGroupInfo;
+    boolean countsAgain = isInScoreMode;
+    if (!Lizzie.board.countPoints()) {
+      Utils.showMsg(Lizzie.resourceBundle.getString("LizzieFrame.setParamNoEngineHint"));
+      return;
+    }
     if (last != null && last.scoreResult != null) last.scoreResult.setVisible(false);
-    if (!isInScoreMode) ponderStatusBeforeScore = false;
-    Lizzie.board.countPoints();
+    if (!countsAgain) ponderStatusBeforeScore = false;
     showFinalScore();
   }
 
   /** Shows the score that was just counted. Another game may have taken the board since. */
   public void showFinalScore() {
-    boolean ponders = Lizzie.leelaz.isPondering();
+    // The engine can leave while the score is on display.
+    Leelaz engine = Lizzie.leelaz;
+    boolean ponders = engine != null && engine.isPondering();
     // Asked right before the engine command, which must not be sent under the board lock.
     if (!Lizzie.board.isScored()) return;
     if (ponders) {
       // A score that is counted again finds the analysis stopped, and must not forget it.
       ponderStatusBeforeScore = true;
-      Lizzie.leelaz.togglePonder();
+      engine.togglePonder();
     }
     clearVariationPreviews();
     Lizzie.board.showGroupResult();
@@ -19099,7 +19105,8 @@ public class LizzieFrame extends JFrame {
   }
 
   public void endFinalScore() {
-    if (ponderStatusBeforeScore) Lizzie.leelaz.ponder();
+    Leelaz engine = Lizzie.leelaz;
+    if (ponderStatusBeforeScore && engine != null) engine.ponder();
     isInScoreMode = false;
     clearScore();
     refresh();

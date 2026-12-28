@@ -1592,11 +1592,13 @@ public class Leelaz {
         recordUpdateEngineStartRemoteTransport(this.remoteTransport);
         requireAutomaticRestartNotCancelled();
         this.remoteTransport.start();
-        requireCurrentEngineGameStartupTransaction(engineGameStartupTransaction);
-        initializeStreams(
-            this.remoteTransport.stdout(),
-            this.remoteTransport.stdin(),
-            this.remoteTransport.stderr(), true);
+        EngineTransport connected = this.remoteTransport;
+        attachOrEnd(
+            engineGameStartupTransaction,
+            () ->
+                initializeStreams(
+                    connected.stdout(), connected.stdin(), connected.stderr(), true),
+            connected::close);
         bindCurrentEngineGameStartupIncarnation(engineGameStartupTransaction);
       } catch (IOException e) {
         isDownWithError = true;
@@ -1633,9 +1635,13 @@ public class Leelaz {
       }
       if (loginStatus) {
         this.javaSSHClosed = false;
-        requireCurrentEngineGameStartupTransaction(engineGameStartupTransaction);
-        initializeStreams(
-            this.javaSSH.getStdout(), this.javaSSH.getStdin(), this.javaSSH.getSterr(), true);
+        var connected = this.javaSSH;
+        attachOrEnd(
+            engineGameStartupTransaction,
+            () ->
+                initializeStreams(
+                    connected.getStdout(), connected.getStdin(), connected.getSterr(), true),
+            connected::close);
         bindCurrentEngineGameStartupIncarnation(engineGameStartupTransaction);
       } else {
         isDownWithError = true;
@@ -1805,14 +1811,21 @@ public class Leelaz {
         noteEngineFailed(isSshDiagnostic() ? EngineCommandVisibility.HIDDEN.engineOutput(err) : err);
         return;
       }
-      requireCurrentEngineGameStartupTransaction(engineGameStartupTransaction);
-      initializeStreams(
-          process.getInputStream(),
-          process.getOutputStream(),
-          process.getErrorStream(),
-          processBuilder.directory() == null ? null : processBuilder.directory().toPath(),
-          classifySnapshotFileAccess(launchCommands),
-          true);
+      Process launched = process;
+      Path launchDirectory =
+          processBuilder.directory() == null ? null : processBuilder.directory().toPath();
+      SnapshotFileAccessKind fileAccess = classifySnapshotFileAccess(launchCommands);
+      attachOrEnd(
+          engineGameStartupTransaction,
+          () ->
+              initializeStreams(
+                  launched.getInputStream(),
+                  launched.getOutputStream(),
+                  launched.getErrorStream(),
+                  launchDirectory,
+                  fileAccess,
+                  true),
+          launched::destroyForcibly);
       bindCurrentEngineGameStartupIncarnation(engineGameStartupTransaction);
       if (bundledCommand) {
         updateBundledStartupStage(
@@ -2499,6 +2512,19 @@ public class Leelaz {
     }
   }
 
+  /** Nobody else knows of a process or connection that the engine did not get. */
+  private void attachOrEnd(
+      EngineManager.EngineGameOwnerTransaction transaction, Runnable attach, Runnable end) {
+    try {
+      requireCurrentEngineGameStartupTransaction(transaction);
+      attach.run();
+    } catch (RuntimeException | Error failure) {
+      Throwable endFailure = runEngineCleanupStep(null, end);
+      if (endFailure != null) failure.addSuppressed(endFailure);
+      throw failure;
+    }
+  }
+
   private void dispatchStartupBootstrapCommands(
       EngineManager.EngineGameOwnerTransaction transaction,
       RestartBootstrapReceipt startupReceipt,
@@ -2514,6 +2540,7 @@ public class Leelaz {
                 && !EngineManager.isCurrentEngineGameTransaction(transaction)) {
               return;
             }
+            endFailedStart(binding, failure);
             throw failure;
           } finally {
             if (binding != null) binding.startupCommandsPending = false;
@@ -2530,6 +2557,57 @@ public class Leelaz {
       throw new IllegalStateException(
           "engine-game startup transaction retired before bootstrap dispatch");
     }
+  }
+
+  /**
+   * The engine may lack the size of the board, the komi or the commands of the user, so it has not
+   * started, even if it replies. Whoever waits for it hears of the failure once its process ends.
+   */
+  private void endFailedStart(ReaderStreamBinding binding, Throwable failure) {
+    ExactNormalQuitClaim end = null;
+    EngineStartupStatus.Snapshot shown = null;
+    synchronized (engineArbitrationLock()) {
+      if (binding != null
+          && binding == readerStreamBinding
+          && !binding.terminated
+          && !binding.readerShutdownRequested) {
+        if (binding.startupDiagnostic != null) {
+          // The diagnosis can be shared, and the text of the failure may hold what the user typed.
+          binding.startupDiagnostic.fail(
+              "startup-handshake",
+              "The commands of the start could not all be sent: " + failure.getClass().getName());
+        }
+        binding.endedAsFailedStart = true;
+        // Whoever starts an engine in another way shows the failure, and tells the user.
+        if (isBeingRestartedAutomatically()) shown = Lizzie.engineStartupStatus.snapshot();
+        end = claimFailedRuntimeQuitIfCurrentIncarnation(binding);
+      }
+    }
+    if (end == null) return;
+    try {
+      // It has nothing to save, and may not answer a request to end.
+      finishClaimedFailedStart(binding, end.executors, end.stoppedObservation);
+    } finally {
+      // The end of the process before may be on display already, together with its cause.
+      if (shown != null && !shown.isActionable()) showFailedStart(binding, shown);
+    }
+  }
+
+  /** Unless the primary has changed, was started again or shows something newer. */
+  private void showFailedStart(ReaderStreamBinding binding, EngineStartupStatus.Snapshot shown) {
+    AtomicReference<EngineStartupStatus.PreparedNotification> failed = new AtomicReference<>();
+    Lizzie.runIfPrimaryEngine(
+        this,
+        binding.startupPrimaryEngineGeneration,
+        () -> {
+          synchronized (engineArbitrationLock()) {
+            if (readerStreamBinding != binding) return;
+            failed.set(
+                Lizzie.engineStartupStatus.prepareFailedIfCurrent(
+                    shown, "EngineStartup.failed", "AI failed to start - click to repair", ""));
+          }
+        });
+    if (failed.get() != null) failed.get().run();
   }
 
   private void runStartupBootstrapCommands(
@@ -6085,7 +6163,7 @@ public class Leelaz {
           // unavailable here so callers without an EngineSwitchTransaction do not need an
           // unfenced object-level write, while a stale receipt cannot clobber a rebound runtime.
           isLoaded = false;
-          if (quarantineEngineState) {
+          if (quarantineEngineState && !receipt.binding.endedAsFailedStart) {
             engineStateUnrestored = true;
           }
           restartBootstrapReceipt = null;
@@ -6291,6 +6369,10 @@ public class Leelaz {
     private EngineStartupDiagnostics.Attempt startupDiagnostic;
     /** From the start of this process until all commands of that start are queued. */
     private volatile boolean startupCommandsPending;
+
+    /** Its process has no state that could be wrong, so the engine can be started again. */
+    private volatile boolean endedAsFailedStart;
+
     /**
      * Set at construction, before any output can arrive, from the launch owner's choice. Protected
      * rules may later raise it to HIDDEN; nothing lowers it.

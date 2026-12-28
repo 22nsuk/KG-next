@@ -5975,7 +5975,7 @@ public class Board {
    */
   public synchronized boolean countAgain(ScoreResult window) {
     if (!isScoredIn(window)) return false;
-    countPoints();
+    count(boardGroupInfo.rules);
     return true;
   }
 
@@ -8067,9 +8067,13 @@ public class Board {
   /** Null when the game has left the board. The new one has another komi. */
   private synchronized ScoreTally tally(GroupInfo score) {
     if (!isScored() || boardGroupInfo != score) return null;
+    Leelaz engine = Lizzie.leelaz;
+    String told = engine == null ? null : engine.recentRulesLine;
+    // One that has not started yet has told nothing.
+    if (told != null && !told.isBlank()) score.rules = told;
     return ScoreTally.count(
         score, history.getGameInfo().getKomi(), Lizzie.config.useTerritoryInScore,
-        Lizzie.leelaz.recentRulesLine);
+        score.rules);
   }
 
   public void toggleDeadStoneOrEmptyPoint(int coordX, int coordY) {
@@ -8138,12 +8142,25 @@ public class Board {
     }
   }
 
+  /**
+   * Counts the current position and turns the score mode on.
+   *
+   * @return whether it did. Without an engine nobody knows what the handicap stones are worth
+   */
+  public synchronized boolean countPoints() {
+    Leelaz engine = Lizzie.leelaz;
+    if (engine == null) return false;
+    count(engine.recentRulesLine);
+    return true;
+  }
+
   /** The position, its count and the score mode belong together, whatever other threads do. */
-  public synchronized void countPoints() {
+  private synchronized void count(String rules) {
     GroupInfo groupInfo =
         new GroupInfo(
             game, boardWidth, boardHeight, history.getData(),
             countHandicapStones(history.getCurrentHistoryNode()));
+    groupInfo.rules = rules;
     Stone[] stones = groupInfo.oriStones;
     // groupInfo.markedStatus = new GroupStatus[groupInfo.width][groupInfo.height];
     for (int j = 0; j < groupInfo.height; j++) {
