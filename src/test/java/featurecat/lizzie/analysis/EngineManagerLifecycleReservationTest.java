@@ -10794,6 +10794,86 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /**
+   * The restart hears of the confirmation while the user's next choice still waits for its engines.
+   * That may yet be refused, so the restart fails and tells the user. Once the choice has its
+   * engines, it brings the engine before back with the board, if it fails.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "A, waits for its engines, refused", "B, waits for its engines, refused",
+    "A, waits for its engines, goes on", "B, waits for its engines, goes on",
+    "A, starts its engine, fails", "B, starts its engine, fails"
+  })
+  void aRestartHearsLateWhatItsEngineHasWhileTheNextChoice(
+      String changed, String choice, String then, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      EngineManager manager = game.pair.manager;
+      boolean primary = changed.equals("A");
+      OrderedStartLeelaz engine = game.created.get(changed);
+      OrderedStartLeelaz other = game.created.get(primary ? "B" : "A");
+      OrderedStartLeelaz chosen = game.created.get("C");
+      beginWithTwoStones(game);
+      AtomicReference<Runnable> late = new AtomicReference<>();
+      other.onLateOutcome = (succeeds, fails) -> late.set(succeeds);
+      game.change(() -> change(manager, "restart", primary, 2));
+      awaitCondition(() -> late.get() != null, () -> "no confirmation, " + game, 15);
+      game.pair.manager.toldOfFailure.clear();
+
+      if (choice.startsWith("waits")) {
+        CountDownLatch heard = new CountDownLatch(1);
+        AtomicReference<AutoCloseable> use = new AtomicReference<>();
+        chosen.onReservation =
+            () -> {
+              late.get().run();
+              if (then.equals("refused")) use.set(chosen.beginExclusiveGtpLifecycleReservation());
+              heard.countDown();
+            };
+        if (then.equals("refused")) {
+          game.change(() -> manager.switchEngine(2, primary));
+          awaitLatch(heard);
+          awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.FAILED);
+          use.get().close();
+          assertFalse(engine.isLoaded(), () -> "in use, " + game);
+        } else {
+          chosen.mayStart.countDown();
+          game.change(() -> manager.switchEngine(2, primary));
+          awaitLatch(heard);
+          awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.ACTIVE);
+          assertSame(chosen, primary ? Lizzie.leelaz : Lizzie.leelaz2);
+          assertTrue(chosen.isLoaded() && other.isLoaded(), () -> "not in use, " + game);
+        }
+        awaitCondition(
+            () -> game.pair.manager.toldOfFailure.contains(changed),
+            () -> "told of " + game.pair.manager.toldOfFailure + ", " + game,
+            15);
+      } else {
+        String java = game.pair.command.substring(0, game.pair.command.indexOf(" -cp "));
+        chosen.setEngineCommand(java + " -version");
+        game.change(() -> manager.switchEngine(2, primary));
+        awaitCondition(
+            () -> (primary ? Lizzie.leelaz : Lizzie.leelaz2) == chosen,
+            () -> "not chosen, " + game,
+            15);
+        late.get().run();
+        chosen.mayStart.countDown();
+        awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.FAILED);
+        awaitTheEndOfTheFailedChange(manager);
+        assertFalse(game.pair.manager.toldOfFailure.contains(changed), game::toString);
+        assertTrue(engine.isLoaded(), () -> "not in use, " + game);
+      }
+      awaitCondition(
+          () -> game.created.values().stream().allMatch(Leelaz::isLifecycleFree),
+          () -> "somebody still has an engine, " + game,
+          15);
+      if (!then.equals("refused")) {
+        SwingUtilities.invokeAndWait(() -> Lizzie.board.place(9, 9, Stone.BLACK));
+        awaitTheBoardEverywhere(game);
+      }
+    }
+  }
+
   /** The outcome comes on the reader of the other engine, which an exception would end. */
   @ParameterizedTest
   @CsvSource({
@@ -10969,10 +11049,16 @@ class EngineManagerLifecycleReservationTest {
       Files.delete(hold);
       if (isLate) {
         awaitPhase(game, true, EngineManager.EngineSwitchUiPhase.ACTIVE);
-        awaitCondition(() -> late.get() != null, () -> "no confirmation, " + game, 15);
-        assertEquals(List.of(), game.pair.manager.toldOfFailure);
-        late.get().run();
-        assertFalse(engine.isLoaded(), () -> "in use, " + game);
+        // The restart of an engine that refuses the board may also fail by itself, and tells so.
+        awaitCondition(
+            () -> late.get() != null || game.pair.manager.toldOfFailure.contains("A"),
+            () -> "no outcome, " + game,
+            15);
+        if (late.get() != null) {
+          assertEquals(List.of(), game.pair.manager.toldOfFailure);
+          late.get().run();
+          assertFalse(engine.isLoaded(), () -> "in use, " + game);
+        }
       }
       awaitCondition(
           () -> game.pair.manager.toldOfFailure.contains("A"),
