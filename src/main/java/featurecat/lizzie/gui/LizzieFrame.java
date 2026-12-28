@@ -6390,7 +6390,7 @@ public class LizzieFrame extends JFrame {
   void beginGame(boolean byAnalysis) {
     Leelaz.leaveMoveOfEarlierGame();
     gameHasMoves = false;
-    if (Lizzie.board != null) Lizzie.board.forgetLineOfTheGame();
+    if (Lizzie.board != null) Lizzie.board.beginLineOfTheGame();
     if (byAnalysis) isAnaPlayingAgainstLeelaz = true;
     else isPlayingAgainstLeelaz = true;
   }

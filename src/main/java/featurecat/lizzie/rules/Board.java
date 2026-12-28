@@ -127,6 +127,9 @@ public class Board {
 
   /** The moves of all games of the user on this board, so that no two have the same number. */
   private int gameMoves;
+
+  /** {@link #gameMoves} when the game began. No restored board brings an earlier game back. */
+  private int gameMovesBefore;
   private volatile int movelistRefreshEpoch = 0;
   private MovelistRefresh movelistRefresh;
   private volatile long lastMoveNavigationAt = 0L;
@@ -4103,12 +4106,15 @@ public class Board {
       }
       HistoryNavigationStep step = delta > 0 ? HistoryNavigationStep.FORWARD : HistoryNavigationStep.BACKWARD;
       long count = Math.abs((long) delta);
-      BoardHistoryNode next =
-          delta > 0 ? nextInTheGame(pendingHistoryNavigationEndpoint(steps)) : null;
-      boolean inTheGame = next != null;
-      for (long index = 0; index < count && (next != null || !inTheGame); index++) {
-        steps.addLast(inTheGame ? HistoryNavigationStep.child(next) : step);
-        next = nextInTheGame(next);
+      int last = delta > 0 ? lastMoveOfTheGame() : 0;
+      BoardHistoryNode node = last == 0 ? null : pendingHistoryNavigationEndpoint(steps);
+      boolean inTheGame = node != null && node.gameMove == last;
+      for (long index = 0; index < count; index++) {
+        if (inTheGame) {
+          node = nextInTheGame(node, last);
+          if (node == null) break;
+        }
+        steps.addLast(inTheGame ? HistoryNavigationStep.child(node) : step);
       }
     }
     drainHistoryNavigationOnEdt();
@@ -4508,30 +4514,49 @@ public class Board {
         node = node.previous().orElse(null)) node.gameMove = gameMoves;
   }
 
-  /** For another game on this record, or an edit that played moves again. The next move marks it. */
-  public void forgetLineOfTheGame() {
+  /** The moves that are marked until now are those of earlier games. */
+  public void beginLineOfTheGame() {
+    gameMovesBefore = gameMoves;
+  }
+
+  /** For an edit that played moves again. The next move marks the line, or the undo restores it. */
+  private void unmarkLineOfTheGame() {
     history.getStart().gameMove = 0;
   }
 
-  /** Where the game goes on after {@code node}, null at its end, beside it and without a game. */
-  private BoardHistoryNode nextInTheGame(BoardHistoryNode node) {
+  /** The number of the last move of the game, 0 before it and without a game. */
+  private int lastMoveOfTheGame() {
+    if (!isUserInAGame()) return 0;
     int last = history.getStart().gameMove;
-    if (node == null || last == 0 || !isUserInAGame()) return null;
-    for (BoardHistoryNode child : node.getVariations()) if (child.gameMove == last) return child;
+    return last > gameMovesBefore ? last : 0;
+  }
+
+  /** Where the game goes on after {@code node}, null at its end. The engine can add its move there. */
+  private synchronized BoardHistoryNode nextInTheGame(BoardHistoryNode node, int lastMove) {
+    for (BoardHistoryNode child : node.getVariations()) {
+      if (child.gameMove == lastMove) return child;
+    }
     return null;
   }
 
   /**
-   * The user goes forward: along the game and no further than its end, or else as {@link
-   * #nextMove(boolean)}.
+   * The user goes forward. From a position of the game only along it, so not past its end, and from
+   * any other as {@link #nextMove(boolean)}.
    */
   public boolean nextMovesOfTheUser(int steps, boolean needRefresh) {
-    boolean inTheGame = nextInTheGame(history.getCurrentHistoryNode()) != null;
+    int last;
+    boolean inTheGame;
+    BoardHistoryNode next;
+    synchronized (this) {
+      BoardHistoryNode node = history.getCurrentHistoryNode();
+      last = lastMoveOfTheGame();
+      inTheGame = last != 0 && node.gameMove == last;
+      next = inTheGame ? nextInTheGame(node, last) : null;
+    }
     boolean moved = false;
-    for (int i = 0; i < steps; i++) {
-      BoardHistoryNode next = nextInTheGame(history.getCurrentHistoryNode());
-      if (next == null && inTheGame || !nextMove(false, next)) break;
+    for (int i = 0; i < steps && (next != null || !inTheGame) && nextMove(false, next); i++) {
       moved = true;
+      if (inTheGame) next = nextInTheGame(history.getCurrentHistoryNode(), last);
     }
     if (moved && needRefresh) {
       clearAfterMove();
@@ -7692,7 +7717,7 @@ public class Board {
     } else if (variationsSize == 1) {
       placeLinkedList(move.variations.get(0), null, false, 0);
     }
-    forgetLineOfTheGame();
+    unmarkLineOfTheGame();
   }
 
   public BoardHistoryNode getBoardHistoryNodeByCoords(int[] coords) {
@@ -7786,7 +7811,7 @@ public class Board {
       }
       move = move.previous.get();
     }
-    forgetLineOfTheGame();
+    unmarkLineOfTheGame();
   }
 
   public void setMoveListWithFlattenExit(
