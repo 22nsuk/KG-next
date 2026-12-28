@@ -85,6 +85,7 @@ public class BottomToolbar extends JPanel {
   JButton openfile;
   JButton savefile;
   public JButton analyse;
+  private JButton stopGo;
   JButton kataEstimate;
   JButton heatMap;
   JButton backMain;
@@ -1607,14 +1608,12 @@ public class BottomToolbar extends JPanel {
             }
           }
         });
-    JButton stopGo = new JButton(text("BottomToolbar.detail.pause", "暂停"));
+    stopGo = new JButton(text("BottomToolbar.detail.pause", "暂停"));
     stopGo.addActionListener(
         new ActionListener() {
           public void actionPerformed(ActionEvent e) {
             Lizzie.frame.togglePonderAlone();
-            if (Lizzie.leelaz.isPondering())
-              stopGo.setText(text("BottomToolbar.detail.pause", "暂停"));
-            else stopGo.setText(text("BottomToolbar.detail.continue", "继续"));
+            updateDetailAnalysisButton(Lizzie.leelaz.isAnalysisOn());
           }
         });
     start.setMargin(new Insets(0, 0, 0, 0));
@@ -3627,6 +3626,14 @@ public class BottomToolbar extends JPanel {
       txtFirstAnaMove.setFocusable(true);
       txtAutoPlayFirstPlayouts.setFocusable(true);
     }
+  }
+
+  void updateDetailAnalysisButton(boolean isPondering) {
+    if (stopGo == null) return;
+    stopGo.setText(
+        isPondering
+            ? text("BottomToolbar.detail.pause", "暂停")
+            : text("BottomToolbar.detail.continue", "继续"));
   }
 
   void toggleAnalysisFromToolbar() {

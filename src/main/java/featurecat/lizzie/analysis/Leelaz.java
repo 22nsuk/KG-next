@@ -23343,7 +23343,7 @@ public class Leelaz {
           isInputCommand = false;
           isThinking = false;
           if (Leelaz.this == Lizzie.leelaz && LizzieFrame.menu != null)
-            LizzieFrame.menu.toggleEngineMenuStatus(isPondering, false);
+            LizzieFrame.menu.toggleEngineMenuStatus(isAnalysisOn(), false);
         }
       }
     }
@@ -27108,7 +27108,11 @@ public class Leelaz {
   }
 
   public void analyzeAvoid(String type, String coordList, int untilMove) {
+    if (shouldRejectCommandDuringLifecycleCompletion()) return;
     analyzeAvoid(type, coordList, untilMove, false, false);
+    if (this == Lizzie.leelaz && LizzieFrame.menu != null) {
+      LizzieFrame.menu.toggleEngineMenuStatus(isAnalysisOn(), false);
+    }
   }
 
   public void analyzeAvoid(
@@ -27494,6 +27498,25 @@ public class Leelaz {
 
   public boolean isPondering() {
     return isPondering;
+  }
+
+  /**
+   * Whether the analysis is on, for all that shows it to the user. Unlike {@link #isPondering()},
+   * not after the end of an engine game has stopped it: it is still switched on then, and goes on
+   * with the next position.
+   */
+  public boolean isAnalysisOn() {
+    return isPondering && !stoppedByEndOfEngineGame;
+  }
+
+  /**
+   * To be called before the user switches the analysis on or off. What the end of an engine game has
+   * stopped is shown as off, so it counts as off. The engine rests already and is told nothing.
+   */
+  public void switchOffAfterEngineGame() {
+    if (!stoppedByEndOfEngineGame) return;
+    isPondering = false;
+    stoppedByEndOfEngineGame = false;
   }
 
   public void Pondering() {

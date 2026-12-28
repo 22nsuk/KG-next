@@ -168,7 +168,7 @@ public class RightClickMenu extends JPopupMenu {
               }
               boolean canTrack = Lizzie.frame.canStartTrackingAnalysis();
               Leelaz engine = Lizzie.leelaz;
-              boolean paused = !engine.isPondering();
+              boolean paused = !engine.isAnalysisOn();
               String coordName =
                   Board.convertCoordinatesToName(
                       RightClickMenu.coords[0], RightClickMenu.coords[1]);
