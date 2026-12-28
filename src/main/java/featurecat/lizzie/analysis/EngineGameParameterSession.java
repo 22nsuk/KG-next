@@ -178,16 +178,22 @@ public final class EngineGameParameterSession {
   }
 
   /**
-   * Restores the batch's processes once a retired game leaves the batch idle. The stop path calls
+   * Restores the batch's processes once a retired game has ended the batch. The stop path calls
    * this before releasing the participants; retirement completion and the successor continuation
    * are fallbacks for failed, cancelled or between-games endings and must not block their caller.
    * While a successor or a newer batch is active, the newer game's opening restores this batch
    * first.
+   *
+   * <p>No game follows one that has ended without a result. That one ends the batch even while the
+   * user still sees it as going on, as after the end of an engine: nobody calls this again when the
+   * user stops it.
    */
   static void restoreIfBatchEnded(EngineGameOwnerTransaction transaction, boolean async) {
     EngineGameParameterSession session = transaction.parameters;
     if (session == null
-        || (Lizzie.engineGame != null
+        || (transaction.product != null
+            && transaction.product.alreadyCompleted()
+            && Lizzie.engineGame != null
             && !(Lizzie.engineGame.current() instanceof EngineGameSnapshot.Idle))) {
       return;
     }
@@ -710,24 +716,30 @@ public final class EngineGameParameterSession {
       for (Original original : taken.keySet()) {
         if (claims.containsKey(original)) continue;
         if (!original.engine().isCurrentLiveEngineIncarnation(original.incarnation())) {
-          String gone = original.label() + ": " + text("EngineGameParameters.processChanged");
-          failures.add(gone);
-          LOG.warn("Engine-game parameter restore failed: {}", gone);
-        } else {
-          // It takes no commands until it is started again.
-          failRestore(
-              original,
-              original.label() + ": " + text("EngineGameParameters.updateFailedDetail"),
-              failures);
+          // A process that has ended took them with it: the engine starts with its own parameters.
+          // The user only has to know of an engine that the app has stopped and does not start.
+          boolean isStartedAgain =
+              original.engine().isStarted()
+                  && !original.engine().isCurrentEngineIncarnation(original.incarnation());
+          if (Leelaz.wasStoppedByTheApp(original.incarnation()) && !isStartedAgain) {
+            String gone = original.label() + ": " + text("EngineGameParameters.processChanged");
+            failures.add(gone);
+            LOG.warn("Engine-game parameter restore failed: {}", gone);
+          }
+          continue;
         }
+        // It takes no commands until it is started again.
+        failRestore(
+            original,
+            original.label() + ": " + text("EngineGameParameters.updateFailedDetail"),
+            failures);
       }
       // From here on these engines drop the moves they are sent, and may have dropped some already.
       // A game that begins after this check replaces the history.
       Board shown = Lizzie.board;
-      BoardHistoryList history = shown == null ? null : shown.getHistory();
       if (shown != null && keepsTheBoardFromAnEngine()) {
-        shown.engineLacksTheBoard(history, shown.capturePonderForHistoryReplacement());
-        sendBoard = () -> shown.sendBoardAfterParameterRestore(history);
+        shown.engineLacksTheBoard(shown.getHistory());
+        sendBoard = shown::sendBoardAfterParameterRestore;
       }
       for (Map.Entry<Original, Leelaz.LifecycleCompletionClaim> entry : claims.entrySet()) {
         entry.getValue().runAsCompletionFenceOwner(() -> restoreOriginal(entry.getKey(), failures));
