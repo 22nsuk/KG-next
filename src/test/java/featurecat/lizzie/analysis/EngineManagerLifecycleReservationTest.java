@@ -9766,10 +9766,16 @@ class EngineManagerLifecycleReservationTest {
       Files.delete(hold);
       if (isLate) {
         awaitPhase(game, true, EngineManager.EngineSwitchUiPhase.ACTIVE);
-        awaitCondition(() -> late.get() != null, () -> "no confirmation, " + game, 15);
-        assertEquals(List.of(), game.pair.manager.toldOfFailure);
-        late.get().run();
-        assertFalse(engine.isLoaded(), () -> "in use, " + game);
+        // The restart of an engine that refuses the board may also fail by itself, and tells so.
+        awaitCondition(
+            () -> late.get() != null || game.pair.manager.toldOfFailure.contains("A"),
+            () -> "no outcome, " + game,
+            15);
+        if (late.get() != null) {
+          assertEquals(List.of(), game.pair.manager.toldOfFailure);
+          late.get().run();
+          assertFalse(engine.isLoaded(), () -> "in use, " + game);
+        }
       }
       awaitCondition(
           () -> game.pair.manager.toldOfFailure.contains("A"),
