@@ -1109,9 +1109,7 @@ public class EngineManager {
     }
     EngineSwitchUiSnapshot submitted;
     try {
-      submitted =
-          beginEngineSwitchUiSnapshot(
-              candidate.index, true, -1, null, candidate.engine, true);
+      submitted = beginEngineSwitchUiSnapshot(candidate.index, true, -1, null, candidate.engine);
     } catch (RuntimeException | Error presentationFailure) {
       finishEngineSwitchTransaction(transaction);
       throw presentationFailure;
@@ -6106,17 +6104,23 @@ public class EngineManager {
     private long sequence;
     private EngineSwitchUiSnapshot primary = EngineSwitchUiSnapshot.idle(true);
     private EngineSwitchUiSnapshot secondary = EngineSwitchUiSnapshot.idle(false);
-    private long primaryConfirmingToken;
-    private long secondaryConfirmingToken;
+    private long primaryOwner;
+    private long secondaryOwner;
+
+    /** The change has its engines now, sends them the board and asks them whether they have it. */
+    synchronized void takeOver(boolean main, long token) {
+      if (main) primaryOwner = token;
+      else secondaryOwner = token;
+    }
 
     /**
-     * Whether a later change of the place asks, or has asked, its engine whether it has the board.
-     * One that was refused or has failed leaves that to the earlier change.
+     * Whether a later change of the place has taken the engines over, and still has them. One that
+     * was refused, has failed, or does not have its engines yet leaves them to the earlier change.
      */
     synchronized boolean hasTakenOver(boolean main, long earlierToken) {
       EngineSwitchUiSnapshot latest = current(main);
       return latest.token > earlierToken
-          && latest.token == (main ? primaryConfirmingToken : secondaryConfirmingToken)
+          && latest.token == (main ? primaryOwner : secondaryOwner)
           && (latest.phase == EngineSwitchUiPhase.SWITCHING
               || latest.phase == EngineSwitchUiPhase.ACTIVE);
     }
@@ -6134,19 +6138,6 @@ public class EngineManager {
         int targetIndex,
         String targetName,
         Leelaz targetEngine) {
-      return begin(
-          main, activeIndex, activeName, activeEngine, targetIndex, targetName, targetEngine, true);
-    }
-
-    synchronized EngineSwitchUiSnapshot begin(
-        boolean main,
-        int activeIndex,
-        String activeName,
-        Leelaz activeEngine,
-        int targetIndex,
-        String targetName,
-        Leelaz targetEngine,
-        boolean confirmsBoard) {
       EngineSwitchUiSnapshot next =
           new EngineSwitchUiSnapshot(
               ++sequence,
@@ -6163,10 +6154,6 @@ public class EngineManager {
               targetEngine,
               activeEngine);
       set(main, next);
-      if (confirmsBoard) {
-        if (main) primaryConfirmingToken = next.token;
-        else secondaryConfirmingToken = next.token;
-      }
       return next;
     }
 
@@ -6968,6 +6955,13 @@ public class EngineManager {
     return beginEngineSwitchUiSnapshot(index, isMain, targetEngine).token;
   }
 
+  /** A restart has its engines before it is shown as a change. */
+  private long beginRestartUi(int index, boolean isMain, Leelaz engine) {
+    long token = beginEngineSwitchUi(index, isMain, engine);
+    engineSwitchUiTracker.takeOver(isMain, token);
+    return token;
+  }
+
   private EngineSwitchUiSnapshot beginEngineSwitchUiSnapshot(
       int index, boolean isMain, Leelaz targetEngine) {
     return beginEngineSwitchUiSnapshot(
@@ -6980,17 +6974,11 @@ public class EngineManager {
     synchronized (ENGINE_SELECTION_STATE_LOCK) {
       activeIndex = isMain ? currentEngineNo : currentEngineNo2;
     }
-    return beginEngineSwitchUiSnapshot(
-        index, isMain, activeIndex, activeEngine, targetEngine, true);
+    return beginEngineSwitchUiSnapshot(index, isMain, activeIndex, activeEngine, targetEngine);
   }
 
   private EngineSwitchUiSnapshot beginEngineSwitchUiSnapshot(
-      int index,
-      boolean isMain,
-      int activeIndex,
-      Leelaz activeEngine,
-      Leelaz targetEngine,
-      boolean confirmsBoard) {
+      int index, boolean isMain, int activeIndex, Leelaz activeEngine, Leelaz targetEngine) {
     EngineSwitchUiSnapshot snapshot =
         engineSwitchUiTracker.begin(
             isMain,
@@ -6999,8 +6987,7 @@ public class EngineManager {
             activeEngine,
             index,
             engineDisplayNameWithoutCatalogLookup(targetEngine, index),
-            targetEngine,
-            confirmsBoard);
+            targetEngine);
     publishEngineSwitchUiState(snapshot);
     return snapshot;
   }
@@ -11981,7 +11968,7 @@ public class EngineManager {
             ? submittedToken
             : preparedSwitch != null && preparedSwitch.engineSwitchUiToken > 0L
             ? preparedSwitch.engineSwitchUiToken
-            : beginEngineSwitchUi(index, isMain, targetEngine);
+            : beginRestartUi(index, isMain, targetEngine);
     if (preparedSwitch != null) {
       preparedSwitch.engineSwitchUiToken = token;
       preparedSwitch.lifecycleRestore.engineSwitchUiToken = token;
@@ -12242,8 +12229,7 @@ public class EngineManager {
               isMain,
               transaction.previousIndex,
               transaction.previousEngine,
-              transaction.targetEngine,
-              !transaction.selectsSameEngine() && !transaction.targetEngine.isBenchmark());
+              transaction.targetEngine);
     } catch (RuntimeException | Error presentationFailure) {
       finishEngineSwitchTransaction(transaction);
       presentationFailure.printStackTrace();
@@ -12375,6 +12361,7 @@ public class EngineManager {
         }
         lifecycleSynchronization.installReservations(reservations);
       }
+      if (!transaction.selectsSameEngine()) engineSwitchUiTracker.takeOver(isMain, submitted.token);
       preparedSwitch.engineSwitchUiToken = submitted.token;
       preparedSwitch.lifecycleRestore.engineSwitchUiToken = submitted.token;
       preparedSwitch.lifecycleRestore.engineSwitchUiIndex = index;
