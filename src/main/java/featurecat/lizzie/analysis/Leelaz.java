@@ -14325,6 +14325,21 @@ public class Leelaz {
         : binding.terminated || binding.readerShutdownRequested;
   }
 
+  /** Whether this engine has ended, also if its reader does not know yet, or does so in time. */
+  boolean hasEndedWithin(long millis) {
+    long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
+    while (!hasEnded() && !isProcessDead()) {
+      if (System.nanoTime() >= deadline) return false;
+      try {
+        Thread.sleep(5L);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        return false;
+      }
+    }
+    return true;
+  }
+
   public void loadSgf(Path sgfFile, Runnable afterConsumed) {
     Leelaz mirroredEngine = resolveLoadSgfMirrorEngine();
     loadSgf(sgfFile, mirroredEngine, afterConsumed);
