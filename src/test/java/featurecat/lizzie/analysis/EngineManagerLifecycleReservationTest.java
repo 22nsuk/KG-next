@@ -9566,7 +9566,7 @@ class EngineManagerLifecycleReservationTest {
         chosen.setEngineCommand(java + " -version");
         game.change(() -> manager.switchEngine(2, primary));
         awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.FAILED);
-        awaitTheReturnToTheEngineBefore(manager);
+        awaitTheEndOfTheFailedChange(manager);
       }
       assertTrue(engine.isLoaded(), () -> "not in use before, " + game);
       if (then.startsWith("the primary dies")) {
@@ -9780,16 +9780,12 @@ class EngineManagerLifecycleReservationTest {
           () -> "still changing, " + game,
           15);
       if (phase(game, true) == EngineManager.EngineSwitchUiPhase.FAILED) {
-        // The new choice has failed too. The app then starts the engine it had before, the same
-        // one, but cannot use the new process, and never ends it. That is another defect.
-        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
-        while (getLeelazField(engine, "process") == restarted && System.nanoTime() < until) {
-          Thread.sleep(5L);
-        }
+        // The new choice has failed too. The app then returns to the engine before, the same one.
+        // If that has already ended, the app starts it, but cannot use the new process, and never
+        // ends it. That is another defect.
+        awaitTheEndOfTheFailedChange(manager);
         Process unused = (Process) getLeelazField(engine, "process");
-        assertNotSame(restarted, unused, () -> "not started, " + game);
-        awaitTheReturnToTheEngineBefore(manager);
-        unused.destroyForcibly();
+        if (unused != restarted && unused.isAlive()) unused.destroyForcibly();
       }
       awaitCondition(engine::isLifecycleFree, () -> "still restarting, " + game, 15);
     }
@@ -10101,6 +10097,15 @@ class EngineManagerLifecycleReservationTest {
     recovery.setAccessible(true);
     var pending = (java.util.concurrent.atomic.AtomicReference<?>) recovery.get(manager);
     awaitCondition(() -> pending.get() == null, () -> "still returning to the engine before");
+  }
+
+  /** The change is shown as failed a moment before the return to the engine before begins. */
+  private static void awaitTheEndOfTheFailedChange(EngineManager manager) throws Exception {
+    Field transaction = EngineManager.class.getDeclaredField("engineSwitchTransaction");
+    transaction.setAccessible(true);
+    var change = (AtomicReference<?>) transaction.get(manager);
+    awaitCondition(() -> change.get() == null, () -> "the change still fails", 15);
+    awaitTheReturnToTheEngineBefore(manager);
   }
 
   private static EngineManager.EngineSwitchUiPhase phase(PairGame game, boolean primary) {
