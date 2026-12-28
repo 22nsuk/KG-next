@@ -718,8 +718,10 @@ public final class EngineGameParameterSession {
         if (!original.engine().isCurrentLiveEngineIncarnation(original.incarnation())) {
           // A process that has ended took them with it: the engine starts with its own parameters.
           // The user only has to know of an engine that the app has stopped and does not start.
-          if (Leelaz.wasStoppedByTheApp(original.incarnation())
-              && !original.engine().isStarted()) {
+          boolean isStartedAgain =
+              original.engine().isStarted()
+                  && !original.engine().isCurrentEngineIncarnation(original.incarnation());
+          if (Leelaz.wasStoppedByTheApp(original.incarnation()) && !isStartedAgain) {
             String gone = original.label() + ": " + text("EngineGameParameters.processChanged");
             failures.add(gone);
             LOG.warn("Engine-game parameter restore failed: {}", gone);

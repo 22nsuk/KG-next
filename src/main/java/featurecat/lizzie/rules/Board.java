@@ -316,11 +316,34 @@ public class Board {
   }
 
   /**
+   * To be called when an engine game is wound up. Its engines took no analysis until then, and one
+   * that has been started again got only the board. As after a restore, the analysis goes on if the
+   * user wants it by now. If the engine lacks the board, whoever sends that sees to it, and a game
+   * does so by itself.
+   */
+  public void goOnWithAnalysisAfterEngineGame() {
+    HISTORY_RESTORE_EXECUTOR.execute(this::goOnWithAnalysis);
+  }
+
+  private synchronized void goOnWithAnalysis() {
+    Leelaz engine = Lizzie.leelaz;
+    if (Lizzie.board != this
+        || isEngineAlignmentPending()
+        || !EngineManager.isEngineGameWoundUp()
+        || !isCapturedPrimaryReady(engine)
+        || Lizzie.frame.isPlayingAgainstLeelaz
+        || Lizzie.frame.isGameByAnalysis()) return;
+    Lizzie.runIfPrimaryEngine(
+        engine, Lizzie.capturePrimaryEngineGeneration(engine), engine::goOnWithAnalysis);
+  }
+
+  /**
    * To be called when the user asks for the analysis. Returns whether the engine lacks the board
    * and is still to get it: it analyzes after that.
    */
   public synchronized boolean analyzesOnceTheEngineHasTheBoard() {
-    followsAnEndedEngineGame();
+    // The engine may refuse the analysis until then.
+    if (EngineManager.isEndedEngineGameWindingUp()) followsAnEarlierBoard();
     if (!isEngineAlignmentPending() || pendingAlignment != lackedAlignment
         || pendingAlignment == leftAlignment || Lizzie.leelaz == null) return false;
     Lizzie.leelaz.Pondering();
@@ -432,11 +455,16 @@ public class Board {
   }
 
   /**
-   * For a step and for the analysis, which an engine may refuse as long as an ended engine game is
-   * wound up. It gets the board after that, and analyzes then.
+   * The same for a step, which only waits for an engine that takes nothing yet: the restore of a
+   * step takes the place of an earlier one.
    */
-  private void followsAnEndedEngineGame() {
-    if (EngineManager.isEndedEngineGameWindingUp()) followsAnEarlierBoard();
+  private boolean stepFollowsAnEarlierBoard() {
+    boolean takesNothing =
+        EngineManager.isEndedEngineGameWindingUp()
+            || ((Lizzie.frame.isPlayingAgainstLeelaz || Lizzie.frame.isGameByAnalysis())
+                && Lizzie.leelaz != null
+                && Lizzie.leelaz.isHeldAfterConfirmation());
+    return takesNothing && followsAnEarlierBoard();
   }
 
   /** Test seam: after history-overwrite mutation, before engine forwarding. */
@@ -4924,7 +4952,7 @@ public class Board {
   private HistoryNavigationMutation forwardSelectedHistoryNode(boolean specifyNextPlayer) {
     BoardHistoryNode node = history.getCurrentHistoryNode();
     boolean crossedSnapshot = node.requiresEngineSnapshot();
-    followsAnEndedEngineGame();
+    if (stepFollowsAnEarlierBoard()) return HistoryNavigationMutation.moved(null, null);
     if (crossedSnapshot || isEngineAlignmentPending()) {
       return restoreAfterHistoryStep(crossedSnapshot, true);
     }
@@ -5284,9 +5312,8 @@ public class Board {
         updateWinrate();
         history.setHead(targetNode);
         advanceContextRevision();
-        followsAnEndedEngineGame();
         restore =
-            shouldRestoreAfterNavigation(true)
+            !stepFollowsAnEarlierBoard() && shouldRestoreAfterNavigation(true)
                 ? prepareHistoryNavigationRestore(false)
                 : null;
         updateIsBest();
@@ -6402,7 +6429,7 @@ public class Board {
       }
       history.previous();
       advanceContextRevision();
-      followsAnEndedEngineGame();
+      boolean follows = stepFollowsAnEarlierBoard();
       if (!needSync && !isHistoryAction(currentData)) {
         rebindAnalysisAfterUnplayedStep();
       } else if (!needSync
@@ -6415,7 +6442,10 @@ public class Board {
               return true;
             });
       }
-      HistoryNavigationMutation mutation = restoreAfterHistoryStep(needSync, false);
+      HistoryNavigationMutation mutation =
+          follows
+              ? HistoryNavigationMutation.moved(null, null)
+              : restoreAfterHistoryStep(needSync, false);
       finishLocalHistoryNavigation();
       updateMovelistNext(Lizzie.board.getHistory().getCurrentHistoryNode());
       clearPressStoneInfo(null);

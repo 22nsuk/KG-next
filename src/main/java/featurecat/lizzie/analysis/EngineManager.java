@@ -8246,6 +8246,11 @@ public class EngineManager {
     attachEngineGameBindings(owner, product);
     engineGameTransactionSequence = owner.epoch;
     activeEngineGameTransaction = owner;
+    owner.retirementCompleted.thenRun(
+        () -> {
+          Board shown = Lizzie.board;
+          if (shown != null) shown.goOnWithAnalysisAfterEngineGame();
+        });
     isEmpty = false;
   }
 
@@ -9226,9 +9231,9 @@ public class EngineManager {
       }
       if (transaction.komiUnconfirmed) {
         cancellationFailure = runEngineGameCleanupStep(cancellationFailure,
-            () -> transaction.blackEngine.markUnavailableIfCurrentIncarnation(transaction.blackIncarnation));
+            () -> transaction.blackEngine.markToBeStoppedIfCurrentIncarnation(transaction.blackIncarnation));
         cancellationFailure = runEngineGameCleanupStep(cancellationFailure,
-            () -> transaction.whiteEngine.markUnavailableIfCurrentIncarnation(transaction.whiteIncarnation));
+            () -> transaction.whiteEngine.markToBeStoppedIfCurrentIncarnation(transaction.whiteIncarnation));
       }
       if (cancellationFailure != null) {
         appendEngineGameTerminalFailure(transaction, cancellationFailure);

@@ -3038,10 +3038,13 @@ public class Leelaz {
 
   /**
    * To be called when this engine has the board that it lacked, but not in a game by analysis: see
-   * {@link #goOnWithAnalysisGame()}. The end of an engine game may have stopped the analysis.
+   * {@link #goOnWithAnalysisGame()}. The end of an engine game may have stopped the analysis. Does
+   * nothing if this engine already searches the board.
    */
   public void goOnWithAnalysis() {
-    if (isPondering && !stoppedByEndOfEngineGame) ponderIfAnalysisControlAllows();
+    if (isPondering && !stoppedByEndOfEngineGame && !searchesTheShownBoard()) {
+      ponderIfAnalysisControlAllows();
+    }
   }
 
   /** Another position is shown, which is analyzed again if the analysis is switched on. */
@@ -3421,10 +3424,17 @@ public class Leelaz {
    */
   public boolean runAfterConfirmation(Runnable action) {
     synchronized (engineArbitrationLock()) {
-      LifecycleCompletionClaim start = lifecycleCompletionClaim;
-      if (start == null || !start.hasLeftTheBoard()) return false;
+      if (!isHeldAfterConfirmation()) return false;
       awaitLifecycleLocked(action);
       return true;
+    }
+  }
+
+  /** Whether {@link #runAfterConfirmation} would wait. */
+  public boolean isHeldAfterConfirmation() {
+    synchronized (engineArbitrationLock()) {
+      LifecycleCompletionClaim start = lifecycleCompletionClaim;
+      return start != null && start.hasLeftTheBoard();
     }
   }
 
@@ -3438,7 +3448,7 @@ public class Leelaz {
     }
   }
 
-  /** Whether this process has not ended by itself. */
+  /** Whether the app has stopped this process, or is about to. */
   static boolean wasStoppedByTheApp(Object incarnation) {
     return incarnation instanceof ReaderStreamBinding binding && binding.stoppedByTheApp;
   }
@@ -5307,6 +5317,19 @@ public class Leelaz {
 
   /** Atomically marks only the expected reader/process incarnation unavailable. */
   boolean markUnavailableIfCurrentIncarnation(Object expectedIncarnation) {
+    return markUnavailableIfCurrentIncarnation(expectedIncarnation, false);
+  }
+
+  /**
+   * The same for a process that the app is about to stop, whose end is noted along with it. Nobody
+   * finds the process out of use without the reason.
+   */
+  boolean markToBeStoppedIfCurrentIncarnation(Object expectedIncarnation) {
+    return markUnavailableIfCurrentIncarnation(expectedIncarnation, true);
+  }
+
+  private boolean markUnavailableIfCurrentIncarnation(
+      Object expectedIncarnation, boolean isToBeStopped) {
     if (!(expectedIncarnation instanceof ReaderStreamBinding)) {
       return false;
     }
@@ -5320,6 +5343,7 @@ public class Leelaz {
         if (readerStreamBinding != binding || binding.terminated) {
           return false;
         }
+        if (isToBeStopped) binding.appStopsIt();
         isLoaded = false;
         return true;
       } finally {
@@ -6453,8 +6477,12 @@ public class Leelaz {
     }
 
     private void requestNormalExit() {
-      if (!normalExitRequested && !endedByItself()) stoppedByTheApp = true;
+      appStopsIt();
       normalExitRequested = true;
+    }
+
+    private void appStopsIt() {
+      if (!normalExitRequested && !endedByItself()) stoppedByTheApp = true;
     }
 
     /**
