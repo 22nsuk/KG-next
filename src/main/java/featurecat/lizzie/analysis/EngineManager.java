@@ -5673,6 +5673,15 @@ public class EngineManager {
                         Menu.engineMenu.setEnabled(true);
                       }
                     });
+            failure =
+                runEngineGameCleanupStep(
+                    failure,
+                    () -> {
+                      if (LizzieFrame.menu != null && Lizzie.leelaz != null) {
+                        LizzieFrame.menu.toggleEngineMenuStatus(
+                            Lizzie.leelaz.isAnalysisOn(), false);
+                      }
+                    });
             if (failure != null) {
               failure.printStackTrace();
             }

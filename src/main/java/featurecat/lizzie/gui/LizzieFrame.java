@@ -11816,7 +11816,9 @@ public class LizzieFrame extends JFrame {
     }
     boolean pk = hasEnginePkTitile && enginePkTitile != null;
     StringBuilder speed = new StringBuilder();
-    if (pk || (!EngineManager.isEmpty && Lizzie.leelaz.isAnalysisOn())) speed.append(visitsString);
+    // The title of an engine game stays when it is over, but not the speed of an engine at rest.
+    if ((pk && snapshot.playing()) || (!EngineManager.isEmpty && Lizzie.leelaz.isAnalysisOn()))
+      speed.append(visitsString);
     if (pk || !EngineManager.isEmpty) appendSpeedModelNotice(speed, Lizzie.leelaz);
     String engine = pk || !EngineManager.isEmpty ? Lizzie.leelaz.oriEnginename : "";
     String title =

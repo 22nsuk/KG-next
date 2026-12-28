@@ -9131,7 +9131,7 @@ class EngineManagerLifecycleReservationTest {
         case "lets it analyze" ->
             SwingUtilities.invokeAndWait(
                 () -> {
-                  if (Lizzie.leelaz.isPondering()) Lizzie.frame.togglePonderMannul();
+                  if (Lizzie.leelaz.isAnalysisOn()) Lizzie.frame.togglePonderMannul();
                   Lizzie.frame.togglePonderMannul();
                 });
         default -> theUser(game, user);
@@ -9212,6 +9212,7 @@ class EngineManagerLifecycleReservationTest {
     "C, false, steps back and space, true", "C, false, clears it and space, true",
     "C, false, space and off, false", "C, false, button and off, false",
     "A, true, button and off, false",
+    "C, false, space and off and again, true", "A, false, button and off and again, true",
     "C, false, nothing, false", "C, true, nothing, false", "A, false, nothing, false",
     "A, true, nothing, false"
   })
@@ -9235,11 +9236,13 @@ class EngineManagerLifecycleReservationTest {
                 : Lizzie.frame::togglePonderMannul;
         SwingUtilities.invokeAndWait(
             () -> {
-              if (front.isPondering()) presses.run();
+              if (front.isAnalysisOn()) presses.run();
               presses.run();
-              if (user.endsWith("off")) presses.run();
+              if (user.contains("off")) presses.run();
+              if (user.endsWith("again")) presses.run();
             });
         assertEquals(analyzes, front.isPondering());
+        assertEquals(analyzes, front.isAnalysisOn());
       }
       Thread.sleep(200L);
       Files.delete(hold);
@@ -9252,6 +9255,7 @@ class EngineManagerLifecycleReservationTest {
           () -> "told last " + game.lastTold(front) + ", " + game,
           10);
       if (!user.equals("nothing")) assertEquals(analyzes, front.isPondering());
+      assertEquals(analyzes, front.isAnalysisOn());
       assertEquals(0, ((PairGameFrame) Lizzie.frame).restoreFailures);
     }
   }
@@ -9448,6 +9452,84 @@ class EngineManagerLifecycleReservationTest {
         assertTrue(game.created.get(engine).isAnalysisOn(), engine);
       }
     }
+  }
+
+  /** The button of the toolbar is drawn again on each way out, also if the game never begins. */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "ends by itself", "is stopped", "does not start", "is stopped at its start",
+        "is stopped before the next one"
+      })
+  void theAnalysisButtonStartsTheAnalysisAfterAnEngineGame(
+      String game, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    BottomToolbar previousToolbar = LizzieFrame.toolbar;
+    JFontMenu previousMenu = featurecat.lizzie.gui.Menu.engineMenu;
+    try (PairGame pair = new PairGame(root, "KataGo", null)) {
+      pair.hasTheToolbarOfAnAnalysisGame(true);
+      LizzieFrame.toolbar.analyse = new javax.swing.JButton();
+      featurecat.lizzie.gui.Menu.engineMenu = new JFontMenu();
+      Lizzie.frame.isPlayingAgainstLeelaz = false;
+      Lizzie.leelaz.ponder();
+      awaitCondition(() -> says("BottomToolbar.pauseAnalyse"), pair::toString, 15);
+      List<String> moves = List.of("C17", "Q16", "D16", "pass", "pass");
+      Path hold = GameGtpFixture.hold(pair.directory, "C");
+      switch (game) {
+        case "ends by itself" -> restsAfterAnEngineGame(pair, true);
+        case "is stopped" -> restsAfterAnEngineGame(pair, false);
+        case "does not start" -> {
+          List<String> commands = new ArrayList<>(GameGtpFixture.BASIC_COMMANDS);
+          commands.remove("genmove");
+          commands.add("kata-analyze");
+          Files.write(GameGtpFixture.commands(pair.directory, "C"), commands);
+          pair.startsAnEngineGame(false);
+          awaitCondition(() -> !pair.failedStarts.isEmpty(), pair::toString, 15);
+        }
+        case "is stopped at its start" -> {
+          Files.writeString(hold, "name list_commands");
+          pair.startsAnEngineGame(false);
+          awaitCondition(() -> Lizzie.engineGame.current().starting(), pair::toString, 15);
+          pair.presses("stopGame");
+          Files.deleteIfExists(hold);
+        }
+        case "is stopped before the next one" -> {
+          pair.pair.manager.saveWriter = (path, text, sgf) -> {};
+          pair.startsAnEngineGame(false, start -> start.batch(true).batchLimit(2));
+          int[] cleared = new int[1];
+          pair.enginesPlay(
+              moves,
+              0,
+              () -> {
+                cleared[0] = pair.told("A", "clear_board").size();
+                return Files.writeString(hold, "clear_board");
+              });
+          awaitCondition(
+              () ->
+                  pair.told("A", "clear_board").size() == cleared[0] + 2
+                      && pair.lastTold(pair.created.get("C")).equals("clear_board"),
+              pair::toString,
+              15);
+          pair.presses("stopGame");
+          Files.delete(hold);
+        }
+        default -> throw new IllegalArgumentException(game);
+      }
+      awaitCondition(
+          () ->
+              !featurecat.lizzie.gui.EngineGameDesktop.batchActive()
+                  && EngineManager.isEngineGameWoundUp()
+                  && !Lizzie.leelaz.isAnalysisOn()
+                  && says("BottomToolbar.analyse"),
+          () -> "the button says " + LizzieFrame.toolbar.analyse.getText() + ", " + pair,
+          15);
+    } finally {
+      LizzieFrame.toolbar = previousToolbar;
+      featurecat.lizzie.gui.Menu.engineMenu = previousMenu;
+    }
+  }
+
+  private static boolean says(String key) {
+    return Lizzie.resourceBundle.getString(key).equals(LizzieFrame.toolbar.analyse.getText());
   }
 
   private static void restsAfterAnEngineGame(PairGame game, boolean endsByItself)
