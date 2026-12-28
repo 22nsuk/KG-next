@@ -4024,6 +4024,70 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /**
+   * The last refusal is counted, and before the user interface hears of it the game is over, or
+   * another one has begun in the same position in which the user is next. Nothing waits then, so the
+   * engine is asked until it takes the record.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "genmove, ends the game", "analysis, ends the game",
+    "genmove, begins another", "analysis, begins another",
+    "genmove, waits", "analysis, waits"
+  })
+  void aRecordIsStillSentWhenNoGameWaitsForItAnyMore(
+      String kind, String user, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    BottomToolbar previousToolbar = LizzieFrame.toolbar;
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      if (kind.equals("analysis")) Files.createFile(GameGtpFixture.analysis(game.directory, "A"));
+      PairGameFrame frame = refusesTheRulesOfARecord(game);
+      int loads = game.told("A", "loadsgf").size();
+      refuseTheBoard(game, "A");
+      frame.acceptsRules = true;
+      assertTrue(goesOnWithTheGame(game, kind, true));
+      awaitUnlessAsked(game, () -> game.told("A", "loadsgf").size() == loads + 4);
+      SwingUtilities.invokeAndWait(
+          () -> {
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+            while (game.told("A", "loadsgf").size() < loads + 5 && System.nanoTime() < until) {
+              Thread.onSpinWait();
+            }
+            // What the refusal leads to waits for this thread.
+            assertDoesNotThrow(
+                () -> {
+                  Thread.sleep(500L);
+                  Files.delete(GameGtpFixture.commands(game.directory, "A"));
+                });
+            if (user.equals("waits")) return;
+            Lizzie.frame.stopAiPlayingAndPolicy();
+            assertFalse(isAGamePlayed());
+            if (user.equals("ends the game")) return;
+            if (kind.equals("analysis")) game.hasTheToolbarOfAnAnalysisGame(false);
+            Lizzie.frame.continueAiPlaying(kind.equals("genmove"), false, isUserNext(false), false);
+            assertTrue(isAGamePlayed());
+          });
+      if (user.equals("waits")) {
+        SwingUtilities.invokeAndWait(() -> {});
+        assertFalse(isAGamePlayed(), "the game waits for ever");
+        assertEquals(1, frame.positionFailures, "the user is not told");
+        return;
+      }
+      awaitCondition(
+          () -> !Lizzie.board.isEngineAlignmentPending(),
+          () -> "the engine does not get the record, " + game,
+          15);
+      assertEquals(PairGame.shown(), game.known("A"));
+      assertEquals(user.equals("begins another"), isAGamePlayed());
+      if (isAGamePlayed()) {
+        userPlaysNext(2, 2);
+        theEngineGoesOn(game, kind, null);
+      }
+      assertEquals(0, frame.positionFailures);
+    } finally {
+      LizzieFrame.toolbar = previousToolbar;
+    }
+  }
+
   /** A pause is over when the analysis goes on, whatever the user has used for that. */
   @ParameterizedTest
   @ValueSource(strings = {"shows the estimate", "analyzes again", "leaves it paused"})

@@ -137,7 +137,8 @@ public class Board {
       BoardHistoryNode rejectedAnchor,
       PonderResume resumePonder,
       PendingAlignment ofNavigation,
-      EngineAt engineIsAt) {
+      EngineAt engineIsAt,
+      boolean leavesAnalysisToTheUser) {
     PendingAlignment(
         BoardHistoryList history, boolean navigationOwned, BoardHistoryNode rejectedAnchor) {
       this(history, navigationOwned, rejectedAnchor, null);
@@ -148,12 +149,22 @@ public class Board {
         boolean navigationOwned,
         BoardHistoryNode rejectedAnchor,
         PonderResume resumePonder) {
-      this(history, navigationOwned, rejectedAnchor, resumePonder, null, null);
+      this(history, navigationOwned, rejectedAnchor, resumePonder, null, null, false);
     }
 
     private PendingAlignment withEngineAt(EngineAt engineIsAt) {
       return new PendingAlignment(
-          history, navigationOwned, rejectedAnchor, resumePonder, ofNavigation, engineIsAt);
+          history, navigationOwned, rejectedAnchor, resumePonder, ofNavigation, engineIsAt,
+          leavesAnalysisToTheUser);
+    }
+
+    /**
+     * That of {@link #engineLacksTheBoard}. Whether the engine analyzes the board is up to the user
+     * until it has it, so nothing is noted here before.
+     */
+    private PendingAlignment leavingAnalysisToTheUser() {
+      return new PendingAlignment(
+          history, navigationOwned, rejectedAnchor, resumePonder, ofNavigation, engineIsAt, true);
     }
 
     /** The engine in front lacks nothing, although it will not take the board under new rules. */
@@ -199,12 +210,6 @@ public class Board {
   /** What a failed restore has left to the next one. No restore is at work for it. */
   private volatile PendingAlignment leftAlignment;
 
-  /**
-   * That of {@link #engineLacksTheBoard}. Whether the engine analyzes the board is up to the user
-   * until it has it, so nothing is noted here before.
-   */
-  private volatile PendingAlignment lackedAlignment;
-
   /** GUI adoption leaves navigation local until an acknowledged restore reaches this history. */
   public void requireEngineAlignment() {
     requireEngineAlignment(null);
@@ -216,7 +221,8 @@ public class Board {
         before == null || before.history() != history
             ? null
             : before.navigationOwned() ? before : before.ofNavigation();
-    pendingAlignment = new PendingAlignment(history, false, null, resume, ofNavigation, null);
+    pendingAlignment =
+        new PendingAlignment(history, false, null, resume, ofNavigation, null, false);
     advanceContextRevision();
   }
 
@@ -253,8 +259,7 @@ public class Board {
    */
   public synchronized void engineLacksTheBoard(BoardHistoryList ended) {
     if (history != ended || (isEngineAlignmentPending() && !navigationOwnsAlignment())) return;
-    lackedAlignment = new PendingAlignment(history, true, null);
-    pendingAlignment = lackedAlignment;
+    pendingAlignment = new PendingAlignment(history, true, null).leavingAnalysisToTheUser();
   }
 
   /**
@@ -344,7 +349,7 @@ public class Board {
   public synchronized boolean analyzesOnceTheEngineHasTheBoard() {
     // The engine may refuse the analysis until then.
     if (EngineManager.isEndedEngineGameWindingUp()) followsAnEarlierBoard();
-    if (!isEngineAlignmentPending() || pendingAlignment != lackedAlignment
+    if (!isEngineAlignmentPending() || !pendingAlignment.leavesAnalysisToTheUser()
         || pendingAlignment == leftAlignment || Lizzie.leelaz == null) return false;
     Lizzie.leelaz.Pondering();
     return true;
@@ -3872,7 +3877,9 @@ public class Board {
     /** To be called with the lock of the board, for an engine that lacks it. */
     private void leaveAnalysisToTheUser() {
       successfulDisposition = primaryEngine::goOnWithAnalysis;
-      if (alignment != null) owner.lackedAlignment = alignment;
+      if (alignment == null) return;
+      alignment = alignment.leavingAnalysisToTheUser();
+      owner.pendingAlignment = alignment;
     }
 
     /**

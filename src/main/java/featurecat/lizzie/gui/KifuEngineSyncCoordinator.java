@@ -155,8 +155,9 @@ final class KifuEngineSyncCoordinator {
       SwingUtilities.invokeLater(
           () -> {
             if (!isCurrent(requestGeneration, request)) return;
-            // The user has gone to another position meanwhile, which the engine may take.
-            if (refused != null && !refused.isShown()) {
+            // The user has gone to another position meanwhile, which the engine may take, or no game
+            // waits for this one any more.
+            if (refused != null && (!refused.isShown() || request.awaitedPosition() == null)) {
               retry(requestGeneration, request, 0, Refusals.NONE);
             } else {
               request.onFailed(reportedFailure);
