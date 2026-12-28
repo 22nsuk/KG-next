@@ -12,6 +12,7 @@ import featurecat.lizzie.gui.HumanSlGameController;
 import featurecat.lizzie.gui.HumanSlTrainingBar;
 import featurecat.lizzie.gui.Input;
 import featurecat.lizzie.gui.LizzieFrame;
+import featurecat.lizzie.gui.SelectedSuggestionRenderer;
 import featurecat.lizzie.training.HumanSlTrainingConfig;
 import featurecat.lizzie.training.HumanSlTrainingSession;
 import java.awt.event.InputEvent;
@@ -23,10 +24,12 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Consumer;
 import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -65,8 +68,8 @@ class GameForwardNavigationTest {
   }
 
   /** What the buttons and the wheel call. */
-  private static void forward(int moves) {
-    Lizzie.board.nextMovesOfTheUser(moves, false);
+  private static boolean forward(int moves) {
+    return Lizzie.board.nextMovesOfTheUser(moves, false);
   }
 
   @ParameterizedTest
@@ -149,6 +152,120 @@ class GameForwardNavigationTest {
       key(KeyEvent.VK_END, 0);
       assertEquals(GAME, line());
     }
+  }
+
+  /**
+   * At the end of another variation these are put on the board like the moves of the game. "ce" is
+   * a position with the engine to move and "ce ec" one with the user to move.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "ce, nothing", "ce, suggestion", "ce, two suggestions", "ce, insert", "ce, switch", "ce, drag",
+    "ce, delete", "ce ec, nothing", "ce ec, suggestion", "ce ec, two suggestions", "ce ec, insert",
+    "ce ec, switch", "ce ec, drag", "ce ec, delete"
+  })
+  void whatIsAddedAtTheEndOfAnotherVariationIsNotTheGame(String variation, String what)
+      throws Exception {
+    String other = variation.equals("ce") ? "(;B[ce])" : "(;B[ce];W[ec])";
+    try (RulesLayerTestHarness env =
+        game("(;SZ[5];B[aa];W[bb](;B[cc];W[ca];B[ac])" + other + ")", 2, "cc", "ca", "ac")) {
+      Lizzie.board.goToMoveNumber(2);
+      Lizzie.board.moveToAnyPosition(env.current().getVariations().get(1));
+      while (forward(1)) {}
+      assertEquals("aa bb " + variation, line());
+      int[] last = env.current().getData().lastMove.orElseThrow();
+      switch (what) {
+        case "nothing" -> {}
+        case "suggestion" -> Lizzie.frame.addSuggestionAsBranch(suggests("E4"));
+        case "two suggestions" -> Lizzie.frame.addSuggestionAsBranch(suggests("E4", "E3"));
+        case "insert" -> Lizzie.frame.insertMove(new int[] {4, 1}, variation.equals("ce ec"));
+        case "switch" -> Lizzie.board.editMove(last, true, false);
+        case "delete" -> Lizzie.board.editMove(last, false, true);
+        default -> drag(last, new int[] {4, 1});
+      }
+      if (what.equals("nothing")) assertEquals("aa bb " + variation, line());
+      if (what.contains("suggestion") || what.equals("insert")) {
+        assertTrue(line().startsWith("aa bb " + variation + " eb"), line());
+      }
+      if (what.equals("drag")) assertTrue(line().endsWith(" eb"), line());
+      Lizzie.board.goToMoveNumber(2);
+      forward(1);
+      assertEquals("aa bb cc", line());
+      Lizzie.board.goToMoveNumber(2);
+      key(KeyEvent.VK_END, 0);
+      assertEquals(GAME, line());
+    }
+  }
+
+  /** The game is a variation of the record itself. As after an edit, until the next move. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void whatIsAddedAtTheEndOfTheGameIsNotTheGame(boolean coach) throws Exception {
+    try (RulesLayerTestHarness env = coach ? coachGame() : game(RECORD, 2, "cc", "ca", "ac")) {
+      BoardHistoryNode end = env.current();
+      Lizzie.frame.addSuggestionAsBranch(suggests("E4", "E3", "D2"));
+      assertEquals(GAME + " eb ec dd", line());
+      Lizzie.board.goToMoveNumber(1);
+      key(KeyEvent.VK_END, 0);
+      assertEquals(MAIN, line());
+      Lizzie.board.moveToAnyPosition(end);
+      play("ce");
+      Lizzie.board.goToMoveNumber(1);
+      key(KeyEvent.VK_END, 0);
+      assertEquals(GAME + " ce", line());
+    }
+  }
+
+  /** The engine has answered in the variation: the game goes on there. */
+  @Test
+  void aSuggestionThatTheEngineAnswersIsTheGame() throws Exception {
+    try (RulesLayerTestHarness env = game(REUSED, 2, "cc", "ca", "ac")) {
+      Lizzie.board.goToMoveNumber(5);
+      Lizzie.frame.addSuggestionAsBranch(suggests("E4", "E3"));
+      assertEquals(GAME + " eb ec", line());
+      play("ce");
+      Lizzie.board.goToMoveNumber(1);
+      key(KeyEvent.VK_END, 0);
+      assertEquals(GAME + " eb ec ce", line());
+    }
+  }
+
+  /** A move is put after stones that were set up without playing the others again. */
+  @Test
+  void aMoveInsertedAfterASetupIsNotTheGame() throws Exception {
+    try (RulesLayerTestHarness env =
+        game("(;SZ[5];B[aa];W[bb](;B[cc];W[ca];B[ac])(;AB[ee]))", 2, "cc", "ca", "ac")) {
+      Lizzie.board.goToMoveNumber(2);
+      Lizzie.board.moveToAnyPosition(env.current().getVariations().get(1));
+      Lizzie.frame.insertMove(new int[] {4, 1}, true);
+      assertTrue(line().endsWith(" eb"), line());
+      Lizzie.board.moveToAnyPosition(env.current().previous().get().previous().orElseThrow());
+      key(KeyEvent.VK_END, 0);
+      assertEquals(GAME, line());
+    }
+  }
+
+  private static BoardRenderer suggests(String... moves) throws Exception {
+    // The frame of the harness is made without its fields.
+    Consumer<String> play =
+        move -> Board.asCoordinates(move).ifPresent(at -> Lizzie.board.place(at[0], at[1]));
+    Field place = LizzieFrame.class.getDeclaredField("placeVariation");
+    place.setAccessible(true);
+    place.set(Lizzie.frame, play);
+    return new SelectedSuggestionRenderer(List.of(moves), new int[] {0, 0});
+  }
+
+  private static void drag(int[] from, int[] to) throws Exception {
+    Field start = LizzieFrame.class.getDeclaredField("startcoords");
+    start.setAccessible(true);
+    start.set(Lizzie.frame, from);
+    Lizzie.frame.DraggedReleased(
+        0,
+        0,
+        new SelectedSuggestionRenderer(List.of("E4"), to),
+        Lizzie.board.getData().lastMoveColor,
+        true,
+        from);
   }
 
   private static void addSuggestion() {
@@ -390,6 +507,24 @@ class GameForwardNavigationTest {
     }
   }
 
+  /** The edit plays all moves after it again, and the way back to the root is as long. */
+  @Test
+  void anEditForgetsTheGameOnce() throws Exception {
+    int[] walks = new int[2];
+    for (int i = 0; i < 2; i++) {
+      try (RulesLayerTestHarness env = record(i == 0 ? "(;SZ[5];B[aa];W[bb];B[cc])" : RECORD, 0)) {
+        Counting history = new Counting(env.board().getHistory().getStart());
+        env.board().setHistory(history);
+        Lizzie.board.goToMoveNumber(1);
+        history.walks = 0;
+        Lizzie.frame.insertMove(new int[] {4, 3}, false);
+        assertEquals(history, env.board().getHistory());
+        walks[i] = history.walks;
+      }
+    }
+    assertEquals(walks[0], walks[1]);
+  }
+
   @Test
   void anInsertedMoveTakenBackLeavesTheGameAsItWas() throws Exception {
     try (RulesLayerTestHarness env = game(RECORD, 2, "cc", "ca", "ac")) {
@@ -401,30 +536,31 @@ class GameForwardNavigationTest {
     }
   }
 
+  private static class Counting extends BoardHistoryList {
+    private int walks;
+
+    Counting(BoardHistoryNode position) {
+      super(BoardData.empty(5, 5));
+      setHead(position);
+    }
+
+    @Override
+    public BoardHistoryNode getStart() {
+      walks++;
+      return super.getStart();
+    }
+
+    int walks(Runnable forward) {
+      toStart();
+      walks = 0;
+      forward.run();
+      return walks;
+    }
+  }
+
   /** The way back to the root is as long as the record, so it is not gone at every step. */
   @Test
   void theLastMoveLooksForTheGameOnce() throws Exception {
-    class Counting extends BoardHistoryList {
-      private int walks;
-
-      Counting(BoardHistoryNode position) {
-        super(BoardData.empty(5, 5));
-        setHead(position);
-      }
-
-      @Override
-      public BoardHistoryNode getStart() {
-        walks++;
-        return super.getStart();
-      }
-
-      int walks(Runnable forward) {
-        toStart();
-        walks = 0;
-        forward.run();
-        return walks;
-      }
-    }
     try (RulesLayerTestHarness env = game(RECORD, 2, "cc", "ca", "ac")) {
       Counting history = new Counting(env.current());
       env.board().setHistory(history);

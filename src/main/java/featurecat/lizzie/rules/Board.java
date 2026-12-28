@@ -4519,8 +4519,11 @@ public class Board {
     gameMovesBefore = gameMoves;
   }
 
-  /** For an edit that played moves again. The next move marks the line, or the undo restores it. */
-  private void unmarkLineOfTheGame() {
+  /**
+   * After moves that were added to the record or put there again, which were marked like those of
+   * the game. The next move marks the line, or the undo of an edit restores it.
+   */
+  public void unmarkLineOfTheGame() {
     history.getStart().gameMove = 0;
   }
 
@@ -7717,7 +7720,6 @@ public class Board {
     } else if (variationsSize == 1) {
       placeLinkedList(move.variations.get(0), null, false, 0);
     }
-    unmarkLineOfTheGame();
   }
 
   public BoardHistoryNode getBoardHistoryNodeByCoords(int[] coords) {
@@ -7811,7 +7813,6 @@ public class Board {
       }
       move = move.previous.get();
     }
-    unmarkLineOfTheGame();
   }
 
   public void setMoveListWithFlattenExit(
@@ -7924,6 +7925,7 @@ public class Board {
         if (reStoreMainListHead != null) Lizzie.board.placeLinkedListReverse(reStoreMainListHead);
       }
     }
+    unmarkLineOfTheGame();
     Lizzie.config.playSound = oriPlaySound;
     Lizzie.board.getHistory().setGameInfo(gameInfo);
   }

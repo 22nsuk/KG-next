@@ -12628,6 +12628,7 @@ public class LizzieFrame extends JFrame {
               Lizzie.board.placeLinkedListReverse(reStoreMainListHead);
           }
         }
+        Lizzie.board.unmarkLineOfTheGame();
         refresh();
         Lizzie.config.playSound = oriPlaySound;
       }
@@ -12773,9 +12774,9 @@ public class LizzieFrame extends JFrame {
 
   public void addSuggestionAsBranch(BoardRenderer owner) {
     if (!Lizzie.board.getHistory().getCurrentHistoryNode().isMainTrunk()
-        && !Lizzie.board.getHistory().getCurrentHistoryNode().next().isPresent())
-      playCurrentVariation(owner);
-    else owner.addSuggestionAsBranch();
+        && !Lizzie.board.getHistory().getCurrentHistoryNode().next().isPresent()) {
+      if (playCurrentVariation(owner)) Lizzie.board.unmarkLineOfTheGame();
+    } else owner.addSuggestionAsBranch();
     if (Lizzie.leelaz.isPondering()) Lizzie.leelaz.ponder();
   }
 
@@ -19023,6 +19024,7 @@ public class LizzieFrame extends JFrame {
       // 返回原点
       Lizzie.board.gotoAnyMoveByCoords(coords);
     }
+    Lizzie.board.unmarkLineOfTheGame();
     Lizzie.config.playSound = oriPlaySound;
     Lizzie.board.getHistory().setGameInfo(gameInfo);
   }
