@@ -5278,23 +5278,12 @@ public class Leelaz {
     }
   }
 
-  /**
-   * Marks the engine unavailable if {@code asked} is still its process, also once that has ended.
-   * After a later change, not if it has taken its latest board, or while that change {@code
-   * isAsked} for it and nothing was refused.
-   */
-  boolean markUnavailableAfterFailure(Object asked, boolean isAfterLaterChange, boolean isAsked) {
+  /** Also once the process that was {@code asked} has ended, but not if another one has begun. */
+  boolean markUnavailableUnlessReplaced(Object asked) {
     synchronized (engineArbitrationLock()) {
-      synchronized (commandQueue()) {
-        if (readerStreamBinding != asked) return false;
-        AnalysisStateLineage lineage = captureCurrentRestoreDependencyLocked().lineage;
-        if (isAfterLaterChange
-            && (isAsked ? !lineage.isFailed() : lineage.hasSuccessfulResponses())) {
-          return false;
-        }
-        isLoaded = false;
-        return true;
-      }
+      if (asked != null && readerStreamBinding != asked) return false;
+      isLoaded = false;
+      return true;
     }
   }
 
@@ -14334,6 +14323,21 @@ public class Leelaz {
     return binding == null
         ? isDownWithError
         : binding.terminated || binding.readerShutdownRequested;
+  }
+
+  /** Whether this engine has ended, also if its reader does not know yet, or does so in time. */
+  boolean hasEndedWithin(long millis) {
+    long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
+    while (!hasEnded() && !isProcessDead()) {
+      if (System.nanoTime() >= deadline) return false;
+      try {
+        Thread.sleep(5L);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        return false;
+      }
+    }
+    return true;
   }
 
   public void loadSgf(Path sgfFile, Runnable afterConsumed) {

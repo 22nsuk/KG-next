@@ -11958,7 +11958,8 @@ public class EngineManager {
             preparedSwitch != null
                 && preparedSwitch.engineSwitchTransaction != null
                 && preparedSwitch.engineSwitchTransaction.synchronizationFailureSuperseded;
-        if ((preparedSwitch == null || !preparedSwitch.engineSynchronizationReady)
+        if ((preparedSwitch == null
+                || !preparedSwitch.lifecycleRestore.engineSynchronizationReady)
             && !failureSuperseded) {
           failPendingEngineSwitchUi(token, isMain);
         }
@@ -11973,7 +11974,8 @@ public class EngineManager {
         if (preparedSwitch != null
             && !preparedSwitch.lifecycleRestore.engineSwitchUiCompletionAtLifecycleFence) {
           try {
-            if (callbackSucceeded && preparedSwitch.engineSynchronizationReady) {
+            if (callbackSucceeded
+                && preparedSwitch.lifecycleRestore.engineSynchronizationReady) {
               completeEngineSwitchUi(preparedSwitch.lifecycleRestore);
             }
           } finally {
@@ -12653,6 +12655,11 @@ public class EngineManager {
                 Throwable settlementFailure = null;
                 try {
                   requireNotSuperseded(lifecycleRestore);
+                  if (!engineSwitchUiTracker.isSwitching(
+                      lifecycleRestore.engineSwitchUiToken, lifecycleRestore.engineSwitchUiMain)) {
+                    throw new IllegalStateException(
+                        "Engine switch was superseded before final initialization");
+                  }
                   Lizzie.PreparedEngineReadyPublication readyPublication =
                       isMain ? lifecycleRestore.prepareAfterRestore(false, true) : null;
                   if (isMain && readyPublication == null) {
@@ -12677,7 +12684,7 @@ public class EngineManager {
                           readyPublication);
                   terminalPublication.run();
                 } catch (SupersededChange superseded) {
-                  // Only let go of what this holds. The caller can be the reader of an engine.
+                  // The caller can be the reader of an engine, which an exception would end.
                 } catch (RuntimeException | Error failure) {
                   settlementFailure = failure;
                   settlementFailure =
@@ -12727,10 +12734,6 @@ public class EngineManager {
     }
     if (explicitRestart && !isMain && target != null) {
       return () -> {
-        if (Lizzie.leelaz2 != target && isSuperseded(lifecycleRestore)) {
-          releaseLifecycle.run();
-          return;
-        }
         if (Lizzie.leelaz2 != target || !canBeAskedForItsBoard(lifecycleRestore, target)) {
           failLifecycleBoardSynchronization(
               target,
@@ -12754,8 +12757,6 @@ public class EngineManager {
                 target.setResponseUpToDate();
                 commitEngineSelectionAtFinalFence(lifecycleRestore);
                 completeEngineSwitchUi(lifecycleRestore);
-              } catch (SupersededChange superseded) {
-                // Only let go of what this holds.
               } catch (RuntimeException | Error failure) {
                 failLifecycleFinalInitialization(
                     target, isMain, lifecycleRestore, targetWasUnrestored, failure);
@@ -12784,8 +12785,6 @@ public class EngineManager {
             commitEngineSelectionAtFinalFence(lifecycleRestore);
           }
           completeEngineSwitchUi(lifecycleRestore);
-        } catch (SupersededChange superseded) {
-          // Only let go of what this holds.
         } catch (RuntimeException | Error failure) {
           failLifecycleFinalInitialization(
               target, isMain, lifecycleRestore, targetWasUnrestored, failure);
@@ -12795,10 +12794,6 @@ public class EngineManager {
       };
     }
     return () -> {
-      if (Lizzie.leelaz != target && isSuperseded(lifecycleRestore)) {
-        releaseLifecycle.run();
-        return;
-      }
       if (Lizzie.leelaz != target || !canBeAskedForItsBoard(lifecycleRestore, target)) {
         if (explicitRestart) {
           failLifecycleBoardSynchronization(
@@ -12841,8 +12836,6 @@ public class EngineManager {
               }
               commitEngineSelectionAtFinalFence(lifecycleRestore);
               completeEngineSwitchUi(lifecycleRestore);
-            } catch (SupersededChange superseded) {
-              // Only let go of what this holds.
             } catch (RuntimeException | Error failure) {
               failLifecycleFinalInitialization(
                   target, isMain, lifecycleRestore, targetWasUnrestored, failure);
@@ -12877,8 +12870,10 @@ public class EngineManager {
         target,
         onSuccess,
         (failedEngine, detail) -> {
-          if (failedEngine == null && isRestartedAndConfirmed(lifecycleRestore, target)) {
-            // The user turned the other one off, or does not want to wait for it.
+          boolean goesOnAlone =
+              failedEngine == null || (failedEngine != target && failedEngine.hasEndedWithin(0L));
+          if (goesOnAlone && isRestartedAndConfirmed(lifecycleRestore, target)) {
+            // The other one has ended, was turned off, or the user does not want to wait for it.
             onSuccess.run();
             return;
           }
@@ -12886,14 +12881,17 @@ public class EngineManager {
             onFailure.accept(failedEngine, detail);
             return;
           }
-          boolean isNews = false;
+          if (!failsWith(lifecycleRestore, failedEngine)) {
+            onSuccess.run();
+            return;
+          }
           try {
-            isNews = failOtherEngineBoardSynchronization(lifecycleRestore, failedEngine, detail);
+            failOtherEngineBoardSynchronization(failedEngine, detail);
           } finally {
             try {
               onSuccess.run();
             } finally {
-              if (isNews) showEngineSynchronizationFailure(failedEngine, detail);
+              showEngineSynchronizationFailure(failedEngine, detail);
             }
           }
         });
@@ -12915,9 +12913,7 @@ public class EngineManager {
     showEngineSynchronizationFailure(engine, detail);
   }
 
-  private boolean failOtherEngineBoardSynchronization(
-      PreparedLifecycleRestore change, Leelaz failedEngine, String detail) {
-    if (!failsWith(change, failedEngine)) return false;
+  private void failOtherEngineBoardSynchronization(Leelaz failedEngine, String detail) {
     invalidateUnavailableEngineUiState(failedEngine, detail);
     try {
       failedEngine.markLifecycleBoardSynchronizationFailed(
@@ -12925,7 +12921,6 @@ public class EngineManager {
     } catch (RuntimeException | Error cleanupFailure) {
       cleanupFailure.printStackTrace();
     }
-    return true;
   }
 
   private void confirmLifecycleBoardSynchronization(
@@ -13000,56 +12995,29 @@ public class EngineManager {
         && engineSwitchUiTracker.current(!main).token < change.engineSwitchUiToken;
   }
 
-  /** The engines belong to a later change of the same place. Nothing has failed. */
+  /** The engines belong to a later change of the same place. This one has not failed. */
   private static final class SupersededChange extends IllegalStateException {
-    private SupersededChange(String detail) {
-      super(detail);
+    private SupersededChange() {
+      super("Engine switch was superseded");
     }
   }
 
-  private boolean isSuperseded(PreparedLifecycleRestore change) {
-    return change != null
-        && change.engineSwitchUiToken > 0L
-        && !engineSwitchUiTracker.isSwitching(
-            change.engineSwitchUiToken, change.engineSwitchUiMain);
-  }
-
+  /** A change that could not send its board has failed itself, whatever came after it. */
   private void requireNotSuperseded(PreparedLifecycleRestore change) {
-    if (isSuperseded(change)) {
-      throw new SupersededChange("Engine switch was superseded before final initialization");
+    if (change != null
+        && change.engineSwitchUiToken > 0L
+        && change.engineSynchronizationReady
+        && engineSwitchUiTracker.current(change.engineSwitchUiMain).token
+            > change.engineSwitchUiToken) {
+      throw new SupersededChange();
     }
   }
 
-  /**
-   * Takes an engine that has failed out of use. A failure speaks only of the process that this
-   * change asked, and once a later change has begun, not of a board that it was sent since.
-   */
-  private boolean failsWith(PreparedLifecycleRestore change, Leelaz engine) {
-    Object asked = change == null ? null : change.askedProcessOf(engine);
-    if (asked == null) {
-      engine.isLoaded = false;
-      return true;
-    }
-    return engine.markUnavailableAfterFailure(
-        asked, isSuperseded(change), isAskedByLaterChange(change, engine));
-  }
-
-  /** The later change tells then whether the engine has the board. */
-  private boolean isAskedByLaterChange(PreparedLifecycleRestore change, Leelaz engine) {
-    for (boolean main : new boolean[] {true, false}) {
-      EngineSwitchUiSnapshot later = engineSwitchUiTracker.current(main);
-      if (later.phase == EngineSwitchUiPhase.SWITCHING
-          && later.token > change.engineSwitchUiToken
-          && (engine == later.targetEngineIdentity
-              || engine == (main ? Lizzie.leelaz2 : Lizzie.leelaz))) {
-        EngineSwitchTransaction transaction = engineSwitchTransaction.get();
-        // To choose the engine that is there already does not ask it.
-        return transaction == null
-            || transaction.uiToken != later.token
-            || transaction.previousEngine != transaction.targetEngine;
-      }
-    }
-    return false;
+  private static boolean failsWith(PreparedLifecycleRestore change, Leelaz engine) {
+    return engine.markUnavailableUnlessReplaced(
+        change == null
+            ? null
+            : engine == change.targetEngine ? change.awaitedTarget : change.awaitedMirror);
   }
 
   private void failLifecycleFinalInitialization(
@@ -13058,11 +13026,11 @@ public class EngineManager {
       PreparedLifecycleRestore lifecycleRestore,
       boolean targetWasUnrestored,
       Throwable failure) {
+    if (failure instanceof SupersededChange) return;
     String detail = engineSwitchFailureDetail(failure);
     boolean targetFails = target != null && failsWith(lifecycleRestore, target);
     failEngineSwitchUi(engineSwitchUiToken(lifecycleRestore, target, isMain), isMain, detail);
     if (targetFails) {
-      invalidateUnavailableEngineUiState(target, detail);
       try {
         target.markLifecycleBoardSynchronizationFailed(detail, targetWasUnrestored);
       } catch (RuntimeException | Error cleanupFailure) {
@@ -13088,25 +13056,23 @@ public class EngineManager {
         // The engine belongs to a later change, such as another restart of it.
         return;
       }
-      // The change fails with the other engine, but a later one may have that change's target.
-      boolean targetFails =
-          (failedEngine == target || !isSuperseded(lifecycleRestore))
-              && failsWith(lifecycleRestore, target);
+      boolean targetFails = failsWith(lifecycleRestore, target);
       boolean otherFails =
           failedEngine != null
               && failedEngine != target
               && failsWith(lifecycleRestore, failedEngine);
       failEngineSwitchUi(engineSwitchUiToken, detail);
-      if (targetFails) {
-        invalidateUnavailableEngineUiState(target, detail);
-        try {
-          target.markLifecycleBoardSynchronizationFailed(detail, targetWasUnrestored);
-        } catch (RuntimeException | Error cleanupFailure) {
-          cleanupFailure.printStackTrace();
-        }
-      }
       if (otherFails) {
         invalidateUnavailableEngineUiState(failedEngine, detail);
+      }
+      try {
+        if (targetFails) {
+          target.markLifecycleBoardSynchronizationFailed(detail, targetWasUnrestored);
+        }
+      } catch (RuntimeException | Error cleanupFailure) {
+        cleanupFailure.printStackTrace();
+      }
+      if (otherFails) {
         try {
           failedEngine.markLifecycleBoardSynchronizationFailed(
               detail, failedEngine.hasUnrestoredReadBoardGmaState());
@@ -13157,11 +13123,11 @@ public class EngineManager {
     if (lifecycleRestore == null || lifecycleRestore.engineSwitchUiToken <= 0L) {
       return;
     }
-    if (isSuperseded(lifecycleRestore)) {
-      throw new SupersededChange("Engine switch was superseded before final commit");
-    }
-    if (!canExecuteSwitch(lifecycleRestore)) {
-      throw new IllegalStateException("Engine list changed before final switch commit");
+    requireNotSuperseded(lifecycleRestore);
+    if (!canExecuteSwitch(lifecycleRestore)
+        || !engineSwitchUiTracker.isSwitching(
+            lifecycleRestore.engineSwitchUiToken, lifecycleRestore.engineSwitchUiMain)) {
+      throw new IllegalStateException("Engine switch was superseded before final commit");
     }
     if (lifecycleRestore.engineSwitchUiMain) {
       if (!commitPrimaryEngineSelection(
@@ -13190,9 +13156,7 @@ public class EngineManager {
     AtomicReference<EngineStartupStatus.PreparedNotification> readyNotification =
         new AtomicReference<>();
     synchronized (ENGINE_SELECTION_STATE_LOCK) {
-      if (isSuperseded(lifecycleRestore)) {
-        throw new SupersededChange("Engine switch was superseded before final commit");
-      }
+      requireNotSuperseded(lifecycleRestore);
       boolean main = lifecycleRestore.engineSwitchUiMain;
       Leelaz targetEngine = lifecycleRestore.targetEngine;
       EngineSwitchTransaction transaction = lifecycleRestore.engineSwitchTransaction;
@@ -13201,8 +13165,10 @@ public class EngineManager {
           || transaction.targetIndex != lifecycleRestore.engineSwitchUiIndex
           || transaction.targetEngine != targetEngine
           || transaction.main != main
-          || targetEngine != (main ? Lizzie.leelaz : Lizzie.leelaz2)) {
-        throw new IllegalStateException("Engine switch lost its authority before final commit");
+          || targetEngine != (main ? Lizzie.leelaz : Lizzie.leelaz2)
+          || !engineSwitchUiTracker.isSwitching(
+              lifecycleRestore.engineSwitchUiToken, main)) {
+        throw new IllegalStateException("Engine switch was superseded before final commit");
       }
       Runnable exactTerminalCommit =
           () -> {
@@ -13229,9 +13195,11 @@ public class EngineManager {
                           }
                         })
                     .orElseThrow(
-                        () ->
-                            new SupersededChange(
-                                "Engine switch UI authority changed before final commit"));
+                        () -> {
+                          requireNotSuperseded(lifecycleRestore);
+                          return new IllegalStateException(
+                              "Engine switch UI authority changed before final commit");
+                        });
             activeSnapshot.set(committed);
           };
       AtomicBoolean exactIncarnations = new AtomicBoolean(false);
@@ -13487,7 +13455,7 @@ public class EngineManager {
                   if (!preparedSwitch.explicitRestart && !preparedSwitch.foregroundActivation) {
                     newEng.setResponseUpToDate();
                   }
-                  preparedSwitch.engineSynchronizationReady = true;
+                  preparedSwitch.lifecycleRestore.engineSynchronizationReady = true;
                 }
               }
             };
@@ -13513,7 +13481,7 @@ public class EngineManager {
                 if (!preparedSwitch.explicitRestart) {
                   newEng.setResponseUpToDate();
                 }
-                preparedSwitch.engineSynchronizationReady = true;
+                preparedSwitch.lifecycleRestore.engineSynchronizationReady = true;
               }
             };
         syncScheduled = true;
@@ -13670,6 +13638,7 @@ public class EngineManager {
                 false,
                 resumePonder,
                 retainedLifecycleOwner);
+    lifecycleSynchronization.goesOnWithoutEndedMirror = explicitRestart;
     PreparedLifecycleRestore lifecycleRestore = lifecycleSynchronization.pendingRoute;
     return new PreparedEngineSwitch(
         targetEngine,
@@ -15455,6 +15424,7 @@ public class EngineManager {
     private volatile boolean engineSwitchUiMain;
     private volatile boolean engineSwitchUiCompletionAtLifecycleFence;
     private volatile EngineSwitchTransaction engineSwitchTransaction;
+    private volatile boolean engineSynchronizationReady;
     private volatile boolean targetConfirmed;
     private volatile Object awaitedTarget;
     private volatile Object awaitedMirror;
@@ -15626,10 +15596,6 @@ public class EngineManager {
       if (transaction != null) transaction.targetEngineIncarnation = awaitedTarget;
     }
 
-    private Object askedProcessOf(Leelaz engine) {
-      return engine == targetEngine ? awaitedTarget : awaitedMirror;
-    }
-
     /** The one with the board that the engines were asked for last. */
     private PreparedLifecycleRestore latest() {
       InitialEngineStartupSynchronization start = initialStartupSynchronization;
@@ -15637,17 +15603,18 @@ public class EngineManager {
     }
 
     private boolean hasAnotherProcess() {
+      Leelaz mirror = latest().mirrorEngine;
       return (awaitedTarget != null
               && targetEngine.captureEngineIncarnationFence() != awaitedTarget)
-          || (awaitedMirror != null
-              && mirrorEngine.captureEngineIncarnationFence() != awaitedMirror);
+          || (mirror != null
+              && awaitedMirror != null
+              && mirror.captureEngineIncarnationFence() != awaitedMirror);
     }
 
     private Leelaz engineInAutomaticRestart() {
       if (targetEngine.isBeingRestartedAutomatically()) return targetEngine;
-      return mirrorEngine != null && mirrorEngine.isBeingRestartedAutomatically()
-          ? mirrorEngine
-          : null;
+      Leelaz mirror = latest().mirrorEngine;
+      return mirror != null && mirror.isBeingRestartedAutomatically() ? mirror : null;
     }
 
     private static void confirmBoardSynchronizationOnce(
@@ -15741,7 +15708,6 @@ public class EngineManager {
     private final boolean foregroundActivation;
     private final InitialEngineStartupSynchronization initialStartupSynchronization;
     private long engineSwitchUiToken;
-    private boolean engineSynchronizationReady;
     private EngineSwitchTransaction engineSwitchTransaction;
 
     private PreparedEngineSwitch(
@@ -15954,10 +15920,17 @@ public class EngineManager {
   static final class InitialEngineStartupSynchronization implements AutoCloseable {
     private final Leelaz previousEngine;
     private final Leelaz targetEngine;
-    private final Leelaz mirrorEngine;
+    private volatile Leelaz mirrorEngine;
+
+    /** A restart of the user, which goes without the other engine if that one is off. */
+    private boolean goesOnWithoutEndedMirror;
+
+    /** The user was asked in this round, and is not asked again. */
+    private boolean wereRulesDeclined;
+
     private final Board board;
-    private final Leelaz rulesPrimaryEngine;
-    private final Leelaz rulesMirrorEngine;
+    private Leelaz rulesPrimaryEngine;
+    private Leelaz rulesMirrorEngine;
     private long rulesPrimaryGeneration;
     private final boolean resumePonder;
     private final Object lifecycleOwner;
@@ -16015,6 +15988,13 @@ public class EngineManager {
       this.previousEngine = previousEngine;
       this.targetEngine = targetEngine;
       this.mirrorEngine = mirrorEngine == targetEngine ? null : mirrorEngine;
+      chooseRulesEngines();
+      this.board = board;
+      this.resumePonder = resumePonder;
+      this.lifecycleOwner = retainedLifecycleOwner == null ? new Object() : retainedLifecycleOwner;
+    }
+
+    private void chooseRulesEngines() {
       boolean secondaryLifecycle =
           this.mirrorEngine != null
               && this.mirrorEngine == Lizzie.leelaz
@@ -16023,9 +16003,6 @@ public class EngineManager {
       this.rulesMirrorEngine = secondaryLifecycle ? this.targetEngine : this.mirrorEngine;
       this.rulesPrimaryGeneration =
           Lizzie.capturePrimaryEngineGeneration(this.rulesPrimaryEngine);
-      this.board = board;
-      this.resumePonder = resumePonder;
-      this.lifecycleOwner = retainedLifecycleOwner == null ? new Object() : retainedLifecycleOwner;
     }
 
     static InitialEngineStartupSynchronization capture(
@@ -16175,12 +16152,21 @@ public class EngineManager {
         if (beforeRestore != null) {
           beforeRestore.run();
         }
-        boolean rulesFrameCurrent = true;
-        if (!engineGameInitialization) {
-          rulesFrameCurrent = synchronizeCapturedSessionRules();
-        }
-        if (rulesFrameCurrent) {
-          executePendingRoute(engineGameInitialization);
+        boolean boardSent = false;
+        wereRulesDeclined = false;
+        if (!leaveOutEndedMirror(0L)) {
+          try {
+            boardSent = engineGameInitialization || synchronizeCapturedSessionRules();
+            if (boardSent) {
+              executePendingRoute(engineGameInitialization);
+            }
+          } catch (RuntimeException failure) {
+            // A failed write can be the first sign that its process ends.
+            if (wereRulesDeclined || !leaveOutEndedMirror(200L)) {
+              throw failure;
+            }
+            boardSent = false;
+          }
         }
         if (beforeReservationRelease != null) {
           beforeReservationRelease.run();
@@ -16191,7 +16177,7 @@ public class EngineManager {
         }
         synchronized (board) {
           BoardFrame currentFrame = BoardFrame.capture(board);
-          if (rulesFrameCurrent && capturedFrame.matches(currentFrame)) {
+          if (boardSent && capturedFrame.matches(currentFrame)) {
             endSynchronizationBarriers();
             stable = true;
           } else {
@@ -16203,6 +16189,22 @@ public class EngineManager {
           acquireReservation();
         }
       }
+    }
+
+    /**
+     * An engine that ends meanwhile is as good as one that was off before the restart: from here on
+     * there is only the target. True if the board has to be captured anew for that.
+     */
+    private boolean leaveOutEndedMirror(long millisToEnd) {
+      Leelaz mirror = mirrorEngine;
+      if (!goesOnWithoutEndedMirror || mirror == null || !mirror.hasEndedWithin(millisToEnd)) {
+        return false;
+      }
+      mirrorEngine = null;
+      chooseRulesEngines();
+      mirror.endInitialEngineSyncAdmission(admission);
+      mirror.detachInitialEngineSyncAdmission(admission);
+      return true;
     }
 
     private synchronized void bindEngineGameTransaction(EngineGameOwnerTransaction transaction) {
@@ -16263,13 +16265,7 @@ public class EngineManager {
         if (!capturedRulesFrameIsCurrent()) {
           return false;
         }
-        if (Lizzie.frame != null
-            && Lizzie.frame.requestLifecycleRulesOverride(
-                target,
-                rulesPrimaryEngine,
-                rulesPrimaryGeneration,
-                rulesMirrorEngine,
-                targetResult)) {
+        if (acceptsCurrentRules(target, targetResult)) {
           return true;
         }
         return retireStaleRulesRoundOrThrow(
@@ -16282,13 +16278,8 @@ public class EngineManager {
           if (!capturedRulesFrameIsCurrent()) {
             return false;
           }
-          if (Lizzie.frame != null
-              && Lizzie.frame.requestLifecycleRulesOverride(
-                  target,
-                  rulesPrimaryEngine,
-                  rulesPrimaryGeneration,
-                  rulesMirrorEngine,
-                  mirrorResult)) {
+          boolean hasEnded = goesOnWithoutEndedMirror && mirrorEngine.hasEndedWithin(200L);
+          if (!hasEnded && acceptsCurrentRules(target, mirrorResult)) {
             return true;
           }
           return retireStaleRulesRoundOrThrow(
@@ -16296,6 +16287,16 @@ public class EngineManager {
         }
       }
       return true;
+    }
+
+    private boolean acceptsCurrentRules(
+        BoardHistoryList.SessionRulesTarget target, SessionRulesSynchronizer.Result result) {
+      if (Lizzie.frame == null) return false;
+      boolean accepts =
+          Lizzie.frame.requestLifecycleRulesOverride(
+              target, rulesPrimaryEngine, rulesPrimaryGeneration, rulesMirrorEngine, result);
+      wereRulesDeclined = !accepts;
+      return accepts;
     }
 
     private boolean awaitCapturedRulesCapability(Leelaz engine) {
