@@ -1,5 +1,6 @@
 package featurecat.lizzie.rules;
 
+import featurecat.lizzie.analysis.KataGoRules;
 import featurecat.lizzie.gui.ScoreResult;
 
 /**
@@ -15,8 +16,8 @@ public class GroupInfo {
   final int blackCaptures;
   final int whiteCaptures;
   final int handicapStones;
-  /** What the engine told last about its rules, for when it is gone or starts again. */
-  String rules;
+  /** What an engine told about its rules during this score, for when it is gone or starts again. */
+  KataGoRules rules;
   /** Its position went out of the record, see {@link Board#isOnBoard}. */
   boolean ended;
   public final GroupStatus[][] groupStatus;

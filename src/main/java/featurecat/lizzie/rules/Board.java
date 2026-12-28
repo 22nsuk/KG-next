@@ -9,6 +9,7 @@ import featurecat.lizzie.analysis.EngineGameParameterSession;
 import featurecat.lizzie.analysis.EngineManager;
 import featurecat.lizzie.analysis.ExactSnapshotEngineRestore;
 import featurecat.lizzie.analysis.GameInfo;
+import featurecat.lizzie.analysis.KataGoRules;
 import featurecat.lizzie.analysis.Leelaz;
 import featurecat.lizzie.analysis.MoveData;
 import featurecat.lizzie.analysis.ReadBoard;
@@ -28,6 +29,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.Stack;
 import java.util.concurrent.CompletableFuture;
@@ -8064,16 +8066,38 @@ public class Board {
     score.scoreResult.setVisible(true);
   }
 
-  /** Null when the game has left the board. The new one has another komi. */
-  private synchronized ScoreTally tally(GroupInfo score) {
-    if (!isScored() || boardGroupInfo != score) return null;
+  /** The primary engine told its rules. The result on display follows, a closed one stays closed. */
+  public void scoreAfterRulesOfEngine() {
+    SwingUtilities.invokeLater(
+        () -> {
+          GroupInfo score = boardGroupInfo;
+          if (score != null && score.scoreResult != null && score.scoreResult.isVisible()) {
+            showGroupResult();
+          }
+        });
+  }
+
+  /**
+   * Counts with the rules that the running engine has confirmed, else with those that an engine
+   * told earlier during this score, else with those of the game.
+   *
+   * @return null when the game has left the board. The new one has another komi
+   */
+  private ScoreTally tally(GroupInfo score) {
+    // Asked first, because it takes a lock of the engine.
     Leelaz engine = Lizzie.leelaz;
-    String told = engine == null ? null : engine.recentRulesLine;
-    // One that has not started yet has told nothing.
-    if (told != null && !told.isBlank()) score.rules = told;
-    return ScoreTally.count(
-        score, history.getGameInfo().getKomi(), Lizzie.config.useTerritoryInScore,
-        score.rules);
+    KataGoRules told = engine == null ? null : engine.currentConfirmedRules();
+    synchronized (this) {
+      if (!isScored() || boardGroupInfo != score) return null;
+      int stones = score.handicapStones;
+      if (ScoreTally.handicapBonus(told, stones).isPresent()) score.rules = told;
+      OptionalInt bonus = ScoreTally.handicapBonus(score.rules, stones);
+      if (bonus.isEmpty()) {
+        bonus = ScoreTally.handicapBonus(history.ownRules().orElse(null), stones);
+      }
+      return ScoreTally.count(
+          score, history.getGameInfo().getKomi(), Lizzie.config.useTerritoryInScore, bonus);
+    }
   }
 
   public void toggleDeadStoneOrEmptyPoint(int coordX, int coordY) {
@@ -8145,17 +8169,17 @@ public class Board {
   /**
    * Counts the current position and turns the score mode on.
    *
-   * @return whether it did. Without an engine nobody knows what the handicap stones are worth
+   * @return whether it did, which needs an engine, even an empty one
    */
-  public synchronized boolean countPoints() {
+  public boolean countPoints() {
     Leelaz engine = Lizzie.leelaz;
     if (engine == null) return false;
-    count(engine.recentRulesLine);
+    count(engine.currentConfirmedRules());
     return true;
   }
 
   /** The position, its count and the score mode belong together, whatever other threads do. */
-  private synchronized void count(String rules) {
+  private synchronized void count(KataGoRules rules) {
     GroupInfo groupInfo =
         new GroupInfo(
             game, boardWidth, boardHeight, history.getData(),

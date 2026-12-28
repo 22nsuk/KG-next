@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import featurecat.lizzie.Config;
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.analysis.KataGoRules;
 import featurecat.lizzie.analysis.Leelaz;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardData;
@@ -114,7 +115,8 @@ class ScoreResultHandicapHistoryActionTest {
   /** The area of Black, who has this many living stones and no other points. */
   private static double blackTotal(int blackAlive) {
     int stones = Lizzie.board.countHandicapStones(Lizzie.board.getHistory().getCurrentHistoryNode());
-    int bonus = ScoreTally.handicapBonus(Lizzie.leelaz.recentRulesLine, stones);
+    var rules = KataGoRules.parse(Lizzie.leelaz.recentRulesLine).orElseThrow();
+    var bonus = ScoreTally.handicapBonus(rules, stones);
     return ScoreTally.of(blackAlive, 0, 0, 0, 0, 0, 0.0, bonus, false).blackTotal();
   }
 

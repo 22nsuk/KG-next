@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import featurecat.lizzie.Config;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.GameInfo;
+import featurecat.lizzie.analysis.KataGoRules;
 import featurecat.lizzie.gui.AppleStyleSupport;
 import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.ScoreResult;
@@ -17,6 +18,7 @@ import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
+import java.util.OptionalInt;
 import java.util.ResourceBundle;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -65,6 +67,16 @@ class ManualScoreResultTest {
                     if (!territory && theme == 0) capture(dialog, language[0]);
                     confirmAndReopen(dialog, language[1]);
                     Lizzie.board.getHistory().getGameInfo().setResultNoUI("");
+                  }
+                  assertFalse(line(dialog, "bonusUnknown").isVisible());
+                  // With stones whose worth nobody knows, the area says so. The territory needs none.
+                  for (boolean territory : new boolean[] {false, true}) {
+                    dialog.display(
+                        ScoreTally.of(
+                            100, 84, 100, 77, 0, 0, 7, OptionalInt.empty(), territory));
+                    assertEquals(!territory, line(dialog, "bonusUnknown").isVisible());
+                    assertFalse(text(dialog, "bonusUnknown").isBlank());
+                    if (!territory && theme == 0) capture(dialog, language[0] + "-unknown");
                   }
                 } finally {
                   dialog.dispose();
@@ -117,7 +129,9 @@ class ManualScoreResultTest {
                         Lizzie.board.getHistory().getCurrentHistoryNode());
                 show(
                     dialog, bonus.equals("N") ? 186 : 185, 0, 177, 0, 0, 0, 7,
-                    ScoreTally.handicapBonus(Lizzie.leelaz.recentRulesLine, stones));
+                    ScoreTally.handicapBonus(
+                            KataGoRules.parse(Lizzie.leelaz.recentRulesLine).orElseThrow(), stones)
+                        .getAsInt());
                 assertEquals("Draw", text(dialog, "scoreResult"), bonus);
                 confirmAndReopen(dialog, "Draw");
               }
@@ -215,7 +229,7 @@ class ManualScoreResultTest {
     dialog.display(
         ScoreTally.of(
             blackAlive, blackPoints, whiteAlive, whitePoints, blackCaptures, whiteCaptures, komi,
-            handicapBonus, Lizzie.config.useTerritoryInScore));
+            OptionalInt.of(handicapBonus), Lizzie.config.useTerritoryInScore));
   }
 
   private void confirmAndReopen(ScoreResult dialog, String expected) throws Exception {

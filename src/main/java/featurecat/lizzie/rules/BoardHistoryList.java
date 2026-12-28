@@ -402,11 +402,16 @@ public class BoardHistoryList {
     return copy;
   }
 
-  private Optional<KataGoRules> rulesForReplay() {
+  /** The rules of this game itself. Empty when it names none, or none that are known. */
+  Optional<KataGoRules> ownRules() {
     SessionRulesTarget target = captureSessionRules();
     // Detached and unsynchronized imports can retain RU without publishing a session target.
-    Optional<KataGoRules> declared = target.source() == SessionRulesSource.NONE
+    return target.source() == SessionRulesSource.NONE
         ? parseDeclaredRules(getStart().getData().getProperty("RU")) : target.parsedRules();
+  }
+
+  private Optional<KataGoRules> rulesForReplay() {
+    Optional<KataGoRules> declared = ownRules();
     // An unspecified target leaves the primary engine's current rules in force during restore.
     if (declared.isPresent()) return declared;
     var engine = Lizzie.leelaz;

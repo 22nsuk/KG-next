@@ -871,6 +871,12 @@ class ScoreOfReplacedGameTest {
       super("");
     }
 
+    /** A stub has no process that could confirm the line. */
+    @Override
+    public featurecat.lizzie.analysis.KataGoRules currentConfirmedRules() {
+      return featurecat.lizzie.analysis.KataGoRules.parse(recentRulesLine).orElse(null);
+    }
+
     @Override
     public boolean isPondering() {
       if (whenAsked != null) whenAsked.run();

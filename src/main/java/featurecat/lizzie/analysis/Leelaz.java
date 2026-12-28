@@ -29458,6 +29458,9 @@ public class Leelaz {
     if (!isolated && Lizzie.frame != null) {
       Lizzie.frame.refresh();
     }
+    if (this == Lizzie.leelaz && Lizzie.board != null) {
+      Lizzie.board.scoreAfterRulesOfEngine();
+    }
     retireAndCompleteEngineRulesOperation(operation, completed);
   }
 
