@@ -2565,6 +2565,7 @@ public class Leelaz {
    */
   private void endFailedStart(ReaderStreamBinding binding, Throwable failure) {
     ExactNormalQuitClaim end = null;
+    EngineStartupStatus.Snapshot shown = null;
     synchronized (engineArbitrationLock()) {
       if (binding != null
           && binding == readerStreamBinding
@@ -2577,11 +2578,36 @@ public class Leelaz {
               "The commands of the start could not all be sent: " + failure.getClass().getName());
         }
         binding.endedAsFailedStart = true;
+        // Whoever starts an engine in another way shows the failure, and tells the user.
+        if (isBeingRestartedAutomatically()) shown = Lizzie.engineStartupStatus.snapshot();
         end = claimFailedRuntimeQuitIfCurrentIncarnation(binding);
       }
     }
-    // It has nothing to save, and may not answer a request to end.
-    if (end != null) finishClaimedFailedStart(binding, end.executors, end.stoppedObservation);
+    if (end == null) return;
+    try {
+      // It has nothing to save, and may not answer a request to end.
+      finishClaimedFailedStart(binding, end.executors, end.stoppedObservation);
+    } finally {
+      // The end of the process before may be on display already, together with its cause.
+      if (shown != null && !shown.isActionable()) showFailedStart(binding, shown);
+    }
+  }
+
+  /** Unless the primary has changed, was started again or shows something newer. */
+  private void showFailedStart(ReaderStreamBinding binding, EngineStartupStatus.Snapshot shown) {
+    AtomicReference<EngineStartupStatus.PreparedNotification> failed = new AtomicReference<>();
+    Lizzie.runIfPrimaryEngine(
+        this,
+        binding.startupPrimaryEngineGeneration,
+        () -> {
+          synchronized (engineArbitrationLock()) {
+            if (readerStreamBinding != binding) return;
+            failed.set(
+                Lizzie.engineStartupStatus.prepareFailedIfCurrent(
+                    shown, "EngineStartup.failed", "AI failed to start - click to repair", ""));
+          }
+        });
+    if (failed.get() != null) failed.get().run();
   }
 
   private void runStartupBootstrapCommands(

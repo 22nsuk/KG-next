@@ -523,6 +523,28 @@ class ScoreOfReplacedGameTest {
     assertEquals(pondering, engine.pondering);
   }
 
+  /** No engine is the primary while a failed change brings the one before back, or after it. */
+  @ParameterizedTest
+  @CsvSource({"before the score, false", "during the score, false", "during the score, true"})
+  void aScoreNeedsNoEngine(String leaves, boolean pondering) throws Exception {
+    env.board().place(2, 2, Stone.BLACK);
+    var engine = RulesLayerTestHarness.allocate(PonderingEngine.class);
+    engine.pondering = pondering;
+    Lizzie.leelaz = leaves.startsWith("before") ? null : engine;
+    frame.afterTheCheck = () -> {};
+    SwingUtilities.invokeAndWait(() -> {
+      frame.toggleScoreMode();
+      Lizzie.leelaz = null;
+      env.board().toggleDeadStoneOrEmptyPoint(2, 2);
+      assertTrue(env.board().isScored());
+      assertEquals(1, env.board().boardGroupInfo.scoreResult.shown().whiteCaptures());
+      frame.toggleScoreMode();
+      assertFalse(frame.isInScoreMode);
+      env.board().place(3, 3, Stone.WHITE);
+    });
+    assertEquals(Stone.WHITE, env.board().getStones()[Board.getIndex(3, 3)]);
+  }
+
   /** A failed opening gives the score back, but not over the score of a game that came between. */
   @Test
   void aScoreOfAGameThatIsTakenBackEnds() throws Exception {

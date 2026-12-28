@@ -1313,6 +1313,81 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /**
+   * Nobody tells of a start that the app made by itself. The end of the process before may not be
+   * on display either, so the window would go on as if the engine were ready.
+   */
+  @ParameterizedTest
+  @CsvSource({"lost, true", "after a benchmark, true", "secondary, false"})
+  void aFailedStartByTheAppIsShownUntilThePrimaryWorksAgain(
+      String how, boolean isShown, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    boolean primary = !how.equals("secondary");
+    try (PairGame game = new PairGame(root, "KataGo", primary ? null : "B")) {
+      String stones = analyzesOneMove(game);
+      EngineManager manager = game.pair.manager;
+      List<String> told = game.pair.manager.failuresTold;
+      OrderedStartLeelaz engine = game.created.get(primary ? "A" : "B");
+      Process ended = processOf(engine);
+      readySince(engine, 60);
+      told.clear();
+      Lizzie.engineStartupStatus.ready();
+      engine.beforeCommand(
+          "boardsize 19",
+          () -> {
+            throw new IllegalStateException("The start fails before its last command");
+          });
+      if (how.equals("after a benchmark")) {
+        assertTrue(
+            featurecat.lizzie.util.KataGoRuntimeHelper.pauseCurrentAnalysisForBenchmark()
+                .accepted());
+        featurecat.lizzie.util.KataGoRuntimeHelper.restoreAnalysisAfterBenchmark(false);
+      } else {
+        // The check has the event thread before the reader can show the end of the process.
+        SwingUtilities.invokeAndWait(() -> startsAgainAtOnce(manager, engine, ended));
+      }
+      awaitCondition(
+          () ->
+              processOfOrNull(engine) != null
+                  && processOfOrNull(engine) != ended
+                  && !engine.hasExclusiveGtpWorkInProgress()
+                  && !engine.isStarted(),
+          () -> "the start goes on, " + game,
+          15);
+      if (isShown) awaitCondition(this::showsAFailedStart, () -> "shows no failure, " + game, 5);
+      Thread.sleep(300L);
+      var status = Lizzie.engineStartupStatus.snapshot();
+      assertEquals(isShown, showsAFailedStart(), () -> "shows " + status.state);
+      assertEquals("", status.detail);
+      assertEquals(List.of(), told);
+
+      game.change(primary ? manager::reStartEngine : manager::reStartEngine2);
+      awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.ACTIVE);
+      awaitCondition(
+          () -> Lizzie.engineStartupStatus.snapshot().state == EngineStartupStatus.State.READY,
+          () -> "shows " + Lizzie.engineStartupStatus.snapshot().state + ", " + game,
+          15);
+      game.awaitEverywhere(stones);
+    }
+  }
+
+  private static void startsAgainAtOnce(EngineManager manager, Leelaz engine, Process ended) {
+    try {
+      ended.destroyForcibly().waitFor();
+      long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      while (processOf(engine) == ended && System.nanoTime() < until) {
+        if (engine == Lizzie.leelaz) {
+          invokeCheckEngineAlive(manager);
+        } else {
+          var attempt = engine.beginAutomaticEngineRestartAttempt();
+          if (attempt != null) attempt.restartClosedEngine();
+        }
+        Thread.sleep(10L);
+      }
+    } catch (Exception failure) {
+      throw new AssertionError(failure);
+    }
+  }
+
   private boolean showsAFailedStart() {
     return Lizzie.engineStartupStatus.snapshot().state
         == featurecat.lizzie.EngineStartupStatus.State.START_FAILED;

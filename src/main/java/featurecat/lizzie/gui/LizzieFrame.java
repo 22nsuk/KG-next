@@ -19082,13 +19082,15 @@ public class LizzieFrame extends JFrame {
 
   /** Shows the score that was just counted. Another game may have taken the board since. */
   public void showFinalScore() {
-    boolean ponders = Lizzie.leelaz.isPondering();
+    // The place of the primary can be empty, and the board has a score then as well.
+    Leelaz engine = Lizzie.leelaz;
+    boolean ponders = engine != null && engine.isPondering();
     // Asked right before the engine command, which must not be sent under the board lock.
     if (!Lizzie.board.isScored()) return;
     if (ponders) {
       // A score that is counted again finds the analysis stopped, and must not forget it.
       ponderStatusBeforeScore = true;
-      Lizzie.leelaz.togglePonder();
+      engine.togglePonder();
     }
     clearVariationPreviews();
     Lizzie.board.showGroupResult();
@@ -19099,7 +19101,8 @@ public class LizzieFrame extends JFrame {
   }
 
   public void endFinalScore() {
-    if (ponderStatusBeforeScore) Lizzie.leelaz.ponder();
+    Leelaz engine = Lizzie.leelaz;
+    if (ponderStatusBeforeScore && engine != null) engine.ponder();
     isInScoreMode = false;
     clearScore();
     refresh();

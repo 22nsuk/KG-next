@@ -8067,9 +8067,10 @@ public class Board {
   /** Null when the game has left the board. The new one has another komi. */
   private synchronized ScoreTally tally(GroupInfo score) {
     if (!isScored() || boardGroupInfo != score) return null;
+    Leelaz engine = Lizzie.leelaz;
     return ScoreTally.count(
         score, history.getGameInfo().getKomi(), Lizzie.config.useTerritoryInScore,
-        Lizzie.leelaz.recentRulesLine);
+        engine == null ? null : engine.recentRulesLine);
   }
 
   public void toggleDeadStoneOrEmptyPoint(int coordX, int coordY) {
