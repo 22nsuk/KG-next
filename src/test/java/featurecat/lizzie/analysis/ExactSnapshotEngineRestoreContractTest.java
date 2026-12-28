@@ -4537,6 +4537,8 @@ class ExactSnapshotEngineRestoreContractTest {
       Lizzie.gtpConsole = allocate(SilentGtpConsole.class);
       Lizzie.leelaz = null;
       Lizzie.leelaz2 = null;
+      // As in the application, the board has a game before an engine can tell its rules.
+      Lizzie.board.setHistory(new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE)));
       return harness;
     }
 
