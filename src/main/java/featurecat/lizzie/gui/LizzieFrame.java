@@ -3017,11 +3017,12 @@ public class LizzieFrame extends JFrame {
     return isAnaPlayingAgainstLeelaz && !bothSync;
   }
 
-  /** Whether a game by analysis has begun that nobody has paused. */
+  /** Whether a game by analysis has begun that nobody has paused. A score stops it as well. */
   public boolean isAnalysisGameGoingOn() {
     return isGameByAnalysis()
         && !isUserGameStarting()
         && !Leelaz.isGamePaused
+        && !isInScoreMode
         && !userAnalysisPaused;
   }
 
@@ -3547,7 +3548,7 @@ public class LizzieFrame extends JFrame {
       GameInfo gameInfo,
       int handicap,
       boolean playerIsBlack) {
-    Lizzie.frame.isAnaPlayingAgainstLeelaz = false;
+    endGameByAnalysis();
     if (Lizzie.board.tempmovelistForGenMoveGame != null) {
       Lizzie.board.clear(false);
       Lizzie.board.setlist(Lizzie.board.tempmovelistForGenMoveGame);
@@ -6240,8 +6241,8 @@ public class LizzieFrame extends JFrame {
               }
 
               @Override
-              public Board.FrozenPrimaryPosition sentPosition() {
-                return sentPosition;
+              public Board.FrozenPrimaryPosition awaitedPosition() {
+                return Leelaz.isGameWaitingForEngine() ? sentPosition : null;
               }
 
               @Override
@@ -6372,8 +6373,8 @@ public class LizzieFrame extends JFrame {
   /**
    * To be called when a restore has failed, such as that of a step through the record. The game
    * ends if it waits for the engine, but not if the user only looks at a position that cannot be
-   * sent. If it is the turn of the user, the next move sends the board again, and an engine that
-   * has ended gets it when it is started again.
+   * sent. If it is the turn of the user, the next move sends the board again, but not to an engine
+   * that takes none or has ended: that one gets it when it is started again.
    */
   public void endGameThatHasLostItsBoard() {
     if (!isPlayingAgainstLeelaz && !isGameByAnalysis()) return;
@@ -6387,10 +6388,19 @@ public class LizzieFrame extends JFrame {
 
   /** Every game against the engine begins here. The moves that were made before are not its own. */
   void beginGame(boolean byAnalysis) {
-    Leelaz.forgetMoveOfEarlierGame();
+    Leelaz.leaveMoveOfEarlierGame();
     gameHasMoves = false;
     if (byAnalysis) isAnaPlayingAgainstLeelaz = true;
     else isPlayingAgainstLeelaz = true;
+  }
+
+  /**
+   * Every game by analysis ends here. Its start has ended an earlier pause, so the user has paused
+   * the game and not what follows.
+   */
+  public void endGameByAnalysis() {
+    if (isGameByAnalysis()) userAnalysisPaused = false;
+    isAnaPlayingAgainstLeelaz = false;
   }
 
   /** A move is put on the board, by whomever. */
@@ -7089,8 +7099,8 @@ public class LizzieFrame extends JFrame {
               }
 
               @Override
-              public Board.FrozenPrimaryPosition sentPosition() {
-                return sentPosition;
+              public Board.FrozenPrimaryPosition awaitedPosition() {
+                return Leelaz.isGameWaitingForEngine() ? sentPosition : null;
               }
 
               @Override
@@ -14280,7 +14290,7 @@ public class LizzieFrame extends JFrame {
     newgame.dispose();
     if (newgame.isCancelled()) {
       if (wasPondering) Lizzie.leelaz.togglePonder();
-      Lizzie.frame.isAnaPlayingAgainstLeelaz = false;
+      endGameByAnalysis();
       return;
     }
     startGameAfterSwitch(
@@ -14780,7 +14790,9 @@ public class LizzieFrame extends JFrame {
       return;
     }
     pendingForegroundResumeAfterCleanup = false;
-    if (Lizzie.board != null && Lizzie.board.hasPendingRestorePonder()) return;
+    if (Lizzie.board != null
+        && (Lizzie.board.analyzesOnceTheEngineHasTheBoard()
+            || Lizzie.board.hasPendingRestorePonder())) return;
     if (Lizzie.board != null && Lizzie.board.getHistory().hasPendingManualRulesIntent()) {
       // Its completion owns rules publication and position convergence. Do not supersede it.
       return;
@@ -14923,7 +14935,7 @@ public class LizzieFrame extends JFrame {
     Lizzie.engineManager.stopCountDown();
     isPlayingAgainstLeelaz = false;
     if (isAnaPlayingAgainstLeelaz) {
-      isAnaPlayingAgainstLeelaz = false;
+      endGameByAnalysis();
       restoreWRN();
       stopAutoPlay();
     }
@@ -15028,7 +15040,7 @@ public class LizzieFrame extends JFrame {
       }
       Lizzie.leelaz.setGameStatus(false);
       if (hasGameToSave) autoSavePlayedGame();
-      Lizzie.frame.isAnaPlayingAgainstLeelaz = false;
+      endGameByAnalysis();
       restoreWRN();
       stopAutoPlay();
       showBothColorsAgain();
