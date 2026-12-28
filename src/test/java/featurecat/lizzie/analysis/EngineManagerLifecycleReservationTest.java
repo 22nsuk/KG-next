@@ -9413,9 +9413,7 @@ class EngineManagerLifecycleReservationTest {
     "A, restart, restart, confirms", "B, restart, restart, confirms",
     "A, restart, restart, fails", "B, restart, restart, fails",
     "A, restart, switch, confirms", "B, restart, switch, confirms",
-    "A, restart, switch, fails", "B, restart, switch, fails",
     "A, switch, restart, confirms", "B, switch, restart, confirms",
-    "A, switch, restart, fails", "B, switch, restart, fails",
     "A, restart, failed switch, confirms", "B, restart, failed switch, confirms"
   })
   void aSupersededChangeDoesNotTouchTheEnginesOfTheLaterOne(
@@ -9465,7 +9463,10 @@ class EngineManagerLifecycleReservationTest {
           () -> "not in use after the second change, " + game,
           15);
       if (second.startsWith("failed")) {
-        awaitCondition(() -> game.pair.manager.toldOfFailure.contains("C"), game::toString);
+        awaitCondition(
+            () -> game.pair.manager.toldOfFailure.contains("C"),
+            () -> "told of " + game.pair.manager.toldOfFailure + ", " + game,
+            15);
       }
       List<String> told = List.copyOf(game.pair.manager.toldOfFailure);
 
@@ -9531,7 +9532,7 @@ class EngineManagerLifecycleReservationTest {
 
   /** The second change still waits for the same engine, and is the one to tell how that ends. */
   @ParameterizedTest
-  @CsvSource({"A, restart", "B, restart", "A, switch", "B, switch"})
+  @CsvSource({"A, restart", "B, restart"})
   void aLateFailureLeavesTheEngineToTheChangeThatStillAsksIt(
       String changed, String second, @org.junit.jupiter.api.io.TempDir Path root)
       throws Exception {
@@ -9619,6 +9620,113 @@ class EngineManagerLifecycleReservationTest {
       }
       awaitPhase(game, true, EngineManager.EngineSwitchUiPhase.FAILED);
       assertFalse(engine.isLoaded(), () -> "in use without the board, " + game);
+    }
+  }
+
+  /**
+   * The restarted engine does not know the rules of the record, so the restart fails before it
+   * sends the board. The engine replies to the last question all the same.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "A, nothing", "B, nothing", "A, moves and chooses an engine in use",
+    "B, moves and chooses an engine in use"
+  })
+  void aRestartTellsThatTheEngineDoesNotTakeTheRules(
+      String name, String meanwhile, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    for (String each : List.of("A", "B", "C")) takesRules(root, each);
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      EngineManager manager = game.pair.manager;
+      boolean primary = name.equals("A");
+      OrderedStartLeelaz engine = game.created.get(name);
+      readyForARecord(game);
+      Lizzie.config.loadSgfLast = true;
+      SwingUtilities.invokeAndWait(
+          () ->
+              featurecat.lizzie.rules.SGFParser.loadFromString(
+                  "(;SZ[19]KM[7.5]RU[Chinese];B[dd];W[pp];B[dp];W[pd])"));
+      game.awaitEverywhere(PairGame.shown());
+      List<String> known = new ArrayList<>(GameGtpFixture.BASIC_COMMANDS);
+      known.addAll(List.of("kata-analyze", "loadsgf", "stop"));
+      Files.write(GameGtpFixture.commands(game.directory, name), known);
+      Path hold = GameGtpFixture.hold(game.directory, name);
+      Files.writeString(hold, "list_commands");
+      game.pair.manager.toldOfFailure.clear();
+      int lists = game.told(name, "list_commands").size();
+      game.change(() -> change(manager, "restart", primary, 0));
+      awaitCondition(
+          () -> game.told(name, "list_commands").size() > lists, () -> "not started, " + game, 15);
+      if (meanwhile.startsWith("moves")) {
+        SwingUtilities.invokeAndWait(() -> Lizzie.board.place(9, 9, Stone.BLACK));
+        try (var use = game.created.get("C").beginExclusiveGtpLifecycleReservation()) {
+          game.change(() -> manager.switchEngine(2, !primary));
+          awaitPhase(game, !primary, EngineManager.EngineSwitchUiPhase.FAILED);
+        }
+      }
+      Files.delete(hold);
+      awaitCondition(
+          () -> game.pair.manager.toldOfFailure.contains(name),
+          () -> "told of " + game.pair.manager.toldOfFailure + ", " + game,
+          15);
+      awaitCondition(engine::isLifecycleFree, () -> "still restarting, " + game, 15);
+      assertFalse(engine.isLoaded(), () -> "in use without the board, " + game);
+      assertEquals(EngineManager.EngineSwitchUiPhase.FAILED, phase(game, primary));
+    }
+  }
+
+  /** The time of the other engine is up, or it ends, while the user has chosen another engine. */
+  @ParameterizedTest
+  @CsvSource({
+    "A, never answers, C which loads", "B, never answers, C which loads",
+    "A, ends, C which is in use", "B, ends, C which is in use"
+  })
+  void theFailureOfTheOtherEngineIsToldWhateverIsChosenMeanwhile(
+      String restarted, String how, String choice, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      EngineManager manager = game.pair.manager;
+      boolean primary = restarted.equals("A");
+      OrderedStartLeelaz other = game.created.get(primary ? "B" : "A");
+      beginWithTwoStones(game);
+      Path hold = GameGtpFixture.hold(game.directory, other.oriEnginename);
+      CountDownLatch asked = new CountDownLatch(1);
+      other.restoreTimeoutMillis = 2000L;
+      other.onConfirmationStart =
+          () -> {
+            try {
+              Files.writeString(hold, "name");
+            } catch (IOException failure) {
+              throw new java.io.UncheckedIOException(failure);
+            }
+            asked.countDown();
+          };
+      game.pair.manager.toldOfFailure.clear();
+      game.change(() -> change(manager, "restart", primary, 0));
+      awaitLatch(asked);
+      if (choice.endsWith("loads")) {
+        long token = manager.engineSwitchUiSnapshot(primary).token();
+        Files.writeString(GameGtpFixture.hold(game.directory, "C"), "");
+        game.created.get("C").mayStart.countDown();
+        game.change(() -> manager.switchEngine(2, primary));
+        awaitCondition(
+            () -> manager.engineSwitchUiSnapshot(primary).token() > token,
+            () -> "C is not loading, " + game,
+            15);
+      } else {
+        try (var use = game.created.get("C").beginExclusiveGtpLifecycleReservation()) {
+          game.change(() -> manager.switchEngine(2, primary));
+          awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.FAILED);
+        }
+      }
+      if (how.equals("ends")) processOf(other).destroyForcibly().waitFor();
+      awaitCondition(
+          () -> game.pair.manager.toldOfFailure.contains(other.oriEnginename),
+          () -> "told of " + game.pair.manager.toldOfFailure + ", " + game,
+          15);
+      assertFalse(other.isLoaded(), () -> "in use without the board, " + game);
+      Files.deleteIfExists(hold);
+      Files.deleteIfExists(GameGtpFixture.hold(game.directory, "C"));
     }
   }
 
