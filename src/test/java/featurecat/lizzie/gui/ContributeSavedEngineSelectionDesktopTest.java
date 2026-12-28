@@ -348,9 +348,8 @@ public class ContributeSavedEngineSelectionDesktopTest {
 
     // The reloaded saved entry A analyzes again; only the explicit start launches B.
     assertEquals("Foreground A", Utils.getEngineData().get(0).name);
-    Lizzie.engineManager.switchEngineIfAvailable(0, true);
     Leelaz foregroundA = Lizzie.engineManager.engineList.get(0);
-    awaitAnalyzing(foregroundA);
+    ContributionLocalClearDesktopTest.analyzeWith(foregroundA, 0);
     Path argv = b.resolveSibling("argv.txt");
     Files.deleteIfExists(argv);
     String conflict =
@@ -431,18 +430,8 @@ public class ContributeSavedEngineSelectionDesktopTest {
     Lizzie.engineManager.refreshEngineCatalog();
     Leelaz engine = Lizzie.engineManager.engineList.get(0);
     assertEquals(id, engine.savedEntryId);
-    Lizzie.engineManager.switchEngineIfAvailable(0, true);
-    awaitAnalyzing(engine);
+    ContributionLocalClearDesktopTest.analyzeWith(engine, 0);
     return engine;
-  }
-
-  private static void awaitAnalyzing(Leelaz engine) throws Exception {
-    await(
-        () ->
-            Lizzie.leelaz == engine
-                && engine.previewExclusiveGtpLeaseAvailability()
-                    == Leelaz.ExclusiveGtpLeaseAvailability.AVAILABLE);
-    engine.ponder();
   }
 
   /** Everything the selection must leave alone, excluding the engine path itself. */
