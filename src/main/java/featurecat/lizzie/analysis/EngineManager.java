@@ -6111,9 +6111,16 @@ public class EngineManager {
     private long primaryConfirmingToken;
     private long secondaryConfirmingToken;
 
-    /** The last change of the place that asks its engine whether it has the board. */
-    synchronized long lastConfirmingToken(boolean main) {
-      return main ? primaryConfirmingToken : secondaryConfirmingToken;
+    /**
+     * Whether a later change of the place asks, or has asked, its engine whether it has the board.
+     * One that was refused or has failed leaves that to the earlier change.
+     */
+    synchronized boolean hasTakenOver(boolean main, long earlierToken) {
+      EngineSwitchUiSnapshot latest = current(main);
+      return latest.token > earlierToken
+          && latest.token == (main ? primaryConfirmingToken : secondaryConfirmingToken)
+          && (latest.phase == EngineSwitchUiPhase.SWITCHING
+              || latest.phase == EngineSwitchUiPhase.ACTIVE);
     }
 
     synchronized EngineSwitchUiSnapshot begin(
@@ -12249,7 +12256,7 @@ public class EngineManager {
               transaction.previousIndex,
               transaction.previousEngine,
               transaction.targetEngine,
-              !transaction.selectsSameEngine());
+              !transaction.selectsSameEngine() && !transaction.targetEngine.isBenchmark());
     } catch (RuntimeException | Error presentationFailure) {
       finishEngineSwitchTransaction(transaction);
       presentationFailure.printStackTrace();
@@ -13057,8 +13064,8 @@ public class EngineManager {
     if (change != null
         && change.engineSwitchUiToken > 0L
         && change.engineSynchronizationReady
-        && engineSwitchUiTracker.lastConfirmingToken(change.engineSwitchUiMain)
-            > change.engineSwitchUiToken) {
+        && engineSwitchUiTracker.hasTakenOver(
+            change.engineSwitchUiMain, change.engineSwitchUiToken)) {
       throw new SupersededChange();
     }
   }
