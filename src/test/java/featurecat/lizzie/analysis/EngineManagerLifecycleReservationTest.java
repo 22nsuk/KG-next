@@ -10404,19 +10404,20 @@ class EngineManagerLifecycleReservationTest {
   }
 
   /**
-   * The user restarts one engine. The other one ends when nothing has been sent to it, or just
-   * before the board is, or it stays but does not take the board. The user restarts it after that.
+   * The user restarts one engine. The other one ends when nothing has been sent to it, just before
+   * the board is, or before it confirms the board. That is as if it had been off all the time, so
+   * nobody fails.
    */
   @ParameterizedTest
   @CsvSource({
     "A, moves, ends early", "B, moves, ends early", "A, moves, ends", "B, moves, ends",
-    "A, moves, loses its pipe", "B, moves, loses its pipe", "A, moves, refuses",
-    "B, moves, refuses", "A, moves with rules, ends early", "B, moves with rules, ends early",
+    "A, moves with rules, ends early", "B, moves with rules, ends early",
     "A, setup stones, ends early", "B, setup stones, ends early", "A, setup stones, ends",
-    "B, setup stones, ends", "A, setup stones, refuses", "B, setup stones, refuses",
-    "A, setup stones, never replies", "B, setup stones, never replies"
+    "B, setup stones, ends", "A, moves, ends late", "B, moves, ends late",
+    "A, setup stones, ends late", "B, setup stones, ends late",
+    "A, moves, ends unnoticed", "B, moves, ends unnoticed"
   })
-  void aRestartDoesNotNeedTheOtherEngine(
+  void aRestartDoesNotNeedAnEngineThatEnds(
       String restarted, String board, String how, @org.junit.jupiter.api.io.TempDir Path root)
       throws Exception {
     try (PairGame game = new PairGame(root, "KataGo", "B")) {
@@ -10427,17 +10428,14 @@ class EngineManagerLifecycleReservationTest {
       awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.ACTIVE);
       assertTrue(engine.isLoaded(), game::toString);
       assertEquals(PairGame.shown(), game.known(engine));
-      assertFalse(other.isLoaded(), () -> "in use without the board, " + game);
-      awaitCondition(() -> !game.pair.manager.failuresTold.isEmpty(), game::toString);
-      assertEquals(List.of(other.oriEnginename), game.pair.manager.failuresTold);
+      // The check of the engines does not revive one that has failed.
+      assertTrue(other.isLoaded(), game::toString);
+      assertFalse(phase(game, !primary) == EngineManager.EngineSwitchUiPhase.FAILED);
+      assertEquals(List.of(), game.pair.manager.failuresTold);
       assertEquals(0, ((PairGameFrame) Lizzie.frame).rulesQuestions);
+      awaitCondition(engine::isLifecycleFree, () -> "still restarting, " + game, 15);
 
-      if (how.equals("refuses")) {
-        Files.delete(GameGtpFixture.commands(game.directory, other.oriEnginename));
-      }
-      Files.deleteIfExists(GameGtpFixture.hold(game.directory, other.oriEnginename));
-      Leelaz.resetLoadSgfTimeoutsForTest();
-      Process earlier = processOf(other);
+      Process earlier = processOfOrNull(other);
       restart(game, !primary);
       awaitCondition(() -> processOfOrNull(other) != earlier, () -> "no new process, " + game, 15);
       awaitPhase(game, !primary, EngineManager.EngineSwitchUiPhase.ACTIVE);
@@ -10447,6 +10445,37 @@ class EngineManagerLifecycleReservationTest {
               Lizzie.board.place(
                   9, 9, Lizzie.board.getHistory().isBlacksTurn() ? Stone.BLACK : Stone.WHITE));
       awaitTheBoardEverywhere(game);
+    }
+  }
+
+  /** The other engine still runs. Only what it has confirmed shows which of the two has failed. */
+  @ParameterizedTest
+  @CsvSource({
+    "A, moves, loses its pipe, FAILED", "B, moves, loses its pipe, FAILED",
+    "A, moves, refuses, ACTIVE", "B, moves, refuses, ACTIVE",
+    "A, setup stones, refuses, FAILED", "B, setup stones, refuses, FAILED",
+    "A, setup stones, never replies, FAILED", "B, setup stones, never replies, FAILED"
+  })
+  void aRestartDoesNotGoOnWithoutAnEngineThatRuns(
+      String restarted,
+      String board,
+      String how,
+      EngineManager.EngineSwitchUiPhase ends,
+      @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      OrderedStartLeelaz engine = game.created.get(restarted);
+      OrderedStartLeelaz other = game.created.get(restarted.equals("A") ? "B" : "A");
+      boolean primary = restarted.equals("A");
+      boolean isUsed = ends == EngineManager.EngineSwitchUiPhase.ACTIVE;
+      restartBesideAnother(game, board, primary, () -> failTheBoard(game, other, how), how);
+      awaitPhase(game, primary, ends);
+      awaitCondition(() -> engine.isLoaded() == isUsed, game::toString);
+      if (isUsed) assertFalse(other.isLoaded(), () -> "in use without the board, " + game);
+      awaitCondition(() -> !game.pair.manager.failuresTold.isEmpty(), game::toString);
+      String failed = isUsed ? other.oriEnginename : restarted;
+      assertEquals(failed, game.pair.manager.failuresTold.get(0));
+      Files.deleteIfExists(GameGtpFixture.hold(game.directory, other.oriEnginename));
     } finally {
       Leelaz.resetLoadSgfTimeoutsForTest();
     }
@@ -10517,7 +10546,9 @@ class EngineManagerLifecycleReservationTest {
       fails.run();
       engine.mayStart.countDown();
     } else {
-      ((PairGameBoard) Lizzie.board).beforeTheBoardOfARestart = fails;
+      PairGameBoard shown = (PairGameBoard) Lizzie.board;
+      if (how.equals("ends late")) shown.onceSentByARestart = fails;
+      else shown.beforeTheBoardOfARestart = fails;
       restart(game, primary);
     }
     assertTrue(failed.await(15, TimeUnit.SECONDS), () -> "no board, " + game);
@@ -10535,7 +10566,8 @@ class EngineManagerLifecycleReservationTest {
   /** Returns when Lizzie knows of it, as what it sends would be lost before that. */
   private static Void failTheBoard(PairGame game, Leelaz engine, String how) throws Exception {
     switch (how) {
-      case "ends", "ends early" -> {
+      case "ends unnoticed" -> processOf(engine).destroyForcibly().waitFor();
+      case "ends", "ends early", "ends late" -> {
         processOf(engine).destroyForcibly().waitFor();
         Method hasEnded = Leelaz.class.getDeclaredMethod("hasEnded");
         hasEnded.setAccessible(true);

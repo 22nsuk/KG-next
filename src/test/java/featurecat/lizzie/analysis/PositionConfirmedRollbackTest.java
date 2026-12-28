@@ -2417,7 +2417,7 @@ class PositionConfirmedRollbackTest {
         Class.forName("featurecat.lizzie.analysis.EngineManager$PreparedLifecycleRestore");
     java.lang.reflect.Constructor<?> restoreConstructor =
         java.util.Arrays.stream(restoreType.getDeclaredConstructors())
-            .filter(constructor -> constructor.getParameterCount() == 10)
+            .filter(constructor -> constructor.getParameterCount() == 9)
             .findFirst()
             .orElseThrow();
     restoreConstructor.setAccessible(true);
@@ -2431,8 +2431,7 @@ class PositionConfirmedRollbackTest {
             java.util.Optional.empty(),
             new ArrayList<>(),
             null,
-            false,
-            null);
+            false);
     java.lang.reflect.Constructor<?> switchConstructor =
         java.util.Arrays.stream(EngineManager.PreparedEngineSwitch.class.getDeclaredConstructors())
             .filter(constructor -> constructor.getParameterCount() == 6)
