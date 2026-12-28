@@ -4189,7 +4189,7 @@ public class Board {
       if (step.kind == HistoryNavigationStepKind.BACKWARD) {
         endpoint = endpoint.previous().orElse(endpoint);
       } else if (step.kind == HistoryNavigationStepKind.FORWARD) {
-        endpoint = endpoint.next().orElse(endpoint);
+        endpoint = nextInLine(endpoint).orElse(endpoint);
       } else {
         if (endpoint.indexOfNode(step.child) < 0) {
           return null;
@@ -4499,6 +4499,29 @@ public class Board {
     return true;
   }
 
+  /**
+   * Where "forward" goes. In a game against the engine the user comes back to the game, which can be
+   * a variation of a record that goes on. Otherwise it is the first variation.
+   */
+  private Optional<BoardHistoryNode> nextInLine(BoardHistoryNode node) {
+    LizzieFrame frame = Lizzie.frame;
+    if (frame != null && (frame.isPlayingAgainstLeelaz || frame.isGameByAnalysis())) {
+      Optional<BoardHistoryNode> next = history.nextInLine(node);
+      if (next.isPresent()) return next;
+    }
+    return node.next();
+  }
+
+  /** To be called before walking forward to a given position, which need not be in the line. */
+  public void headFor(BoardHistoryNode target) {
+    history.headFor(target);
+  }
+
+  /** For the end of an edit that has built variations again, in which the user has not been. */
+  public void headForFirstVariations() {
+    history.headFor(history.getEnd());
+  }
+
   private HistoryNavigationMutation moveHistoryForward(
       BoardHistoryList expectedHistory, BoardHistoryNode expectedChild) {
     markMoveNavigationForMovelistRefresh();
@@ -4507,6 +4530,12 @@ public class Board {
         return HistoryNavigationMutation.STALE;
       }
       BoardHistoryNode currentNode = history.getCurrentHistoryNode();
+      boolean backToTheGame = false;
+      if (expectedChild == null) {
+        BoardHistoryNode next = nextInLine(currentNode).orElse(null);
+        backToTheGame = next != currentNode.next().orElse(null);
+        if (backToTheGame) expectedChild = next;
+      }
       int childIndex = -1;
       Optional<BoardData> data;
       if (expectedChild == null) {
@@ -4529,6 +4558,9 @@ public class Board {
           history.nextVariation(0);
         else history.next();
       } else {
+        // As history.next() does. The candidates are those of the position that is left.
+        if (backToTheGame && shouldForwardHistoryNavigationToPrimaryEngine())
+          Lizzie.leelaz.clearBestMoves();
         history.nextVariation(childIndex);
       }
       if (Lizzie.config.playSound) Utils.playVoiceFile(history.getCurrentHistoryNode());
@@ -4889,7 +4921,7 @@ public class Board {
   /** Go to the position this move was played from, with any setup made since the move before it. */
   public boolean goToPositionBeforeMove(int moveNumber) {
     BoardHistoryNode current = history.getCurrentHistoryNode();
-    BoardHistoryNode node = current.nodeAtMoveNumber(moveNumber);
+    BoardHistoryNode node = nodeInLineAtMoveNumber(moveNumber);
     if (node.getData().moveNumber >= moveNumber) node = node.previous().orElse(node);
     return stepToNode(node, current.getData().moveNumber < moveNumber, false);
   }
@@ -4913,20 +4945,39 @@ public class Board {
   private boolean leaveBranch() {
     BoardHistoryNode fork = history.getCurrentHistoryNode();
     while (!fork.isMainTrunk()) fork = fork.previous().orElseThrow();
-    return stepToNode(fork, false, false);
+    boolean moved = stepToNode(fork, false, false);
+    history.headFor(history.getMainEnd());
+    return moved;
+  }
+
+  private BoardHistoryNode nodeInLineAtMoveNumber(int moveNumber) {
+    return lineUpTo(moveNumber).nodeAtMoveNumber(moveNumber);
+  }
+
+  /** The first node from here forward with this move number, or the end of the line. */
+  private BoardHistoryNode lineUpTo(int moveNumber) {
+    BoardHistoryNode node = history.getCurrentHistoryNode();
+    while (node.getData().moveNumber < moveNumber) {
+      Optional<BoardHistoryNode> next = nextInLine(node);
+      if (next.isEmpty()) break;
+      node = next.get();
+    }
+    return node;
   }
 
   private void leaveBranchShorterThan(int moveNumber) {
     // Go to main trunk if current branch is shorter than moveNumber.
-    if (moveNumber > history.currentBranchLength() && moveNumber <= history.mainTrunkLength()) {
+    if (moveNumber > lineUpTo(moveNumber).getData().moveNumber
+        && moveNumber <= history.mainTrunkLength()) {
       goToMoveNumber(0);
+      history.headFor(history.getMainEnd());
     }
   }
 
   private boolean goToMoveNumberHelper(int moveNumber, boolean withinBranch) {
     BoardHistoryNode current = history.getCurrentHistoryNode();
     return stepToNode(
-        current.nodeAtMoveNumber(moveNumber),
+        nodeInLineAtMoveNumber(moveNumber),
         current.getData().moveNumber < moveNumber,
         withinBranch);
   }
@@ -4938,6 +4989,7 @@ public class Board {
       LizzieFrame.boardRenderer.clearBranch();
       if (Lizzie.config.isDoubleEngineMode()) LizzieFrame.boardRenderer2.clearBranch();
     }
+    if (forward) history.headFor(target);
     boolean moved = false;
     while (history.getCurrentHistoryNode() != target) {
       if (withinBranch && !forward && !history.getCurrentHistoryNode().isFirstChild()) {
@@ -7838,6 +7890,7 @@ public class Board {
         if (reStoreMainListHead != null) Lizzie.board.placeLinkedListReverse(reStoreMainListHead);
       }
     }
+    Lizzie.board.headForFirstVariations();
     Lizzie.config.playSound = oriPlaySound;
     Lizzie.board.getHistory().setGameInfo(gameInfo);
   }

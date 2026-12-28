@@ -11311,6 +11311,7 @@ public class LizzieFrame extends JFrame {
 
   private boolean moveToWinrateGraphTarget(
       BoardHistoryNode targetNode, boolean backwards, boolean withinBranch) {
+    if (!backwards) Lizzie.board.headFor(targetNode);
     boolean moved = false;
     while (Lizzie.board.getHistory().getCurrentHistoryNode() != targetNode) {
       BoardHistoryNode currentNode = Lizzie.board.getHistory().getCurrentHistoryNode();
@@ -12627,6 +12628,7 @@ public class LizzieFrame extends JFrame {
               Lizzie.board.placeLinkedListReverse(reStoreMainListHead);
           }
         }
+        Lizzie.board.headForFirstVariations();
         refresh();
         Lizzie.config.playSound = oriPlaySound;
       }
@@ -19015,6 +19017,7 @@ public class LizzieFrame extends JFrame {
       Lizzie.board.placeLinkedList(listHead, null, false, -1);
       // 返回原点
       Lizzie.board.gotoAnyMoveByCoords(coords);
+      Lizzie.board.headForFirstVariations();
     }
     Lizzie.config.playSound = oriPlaySound;
     Lizzie.board.getHistory().setGameInfo(gameInfo);
