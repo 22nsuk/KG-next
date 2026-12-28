@@ -4052,10 +4052,10 @@ class EngineManagerLifecycleReservationTest {
             while (game.told("A", "loadsgf").size() < loads + 5 && System.nanoTime() < until) {
               Thread.onSpinWait();
             }
-            // What the refusal leads to waits for this thread.
             assertDoesNotThrow(
                 () -> {
-                  Thread.sleep(500L);
+                  // The refusal is counted by then, and what it leads to waits for this thread.
+                  kifuSyncQueue().submit(() -> {}).get(15, TimeUnit.SECONDS);
                   Files.delete(GameGtpFixture.commands(game.directory, "A"));
                 });
             if (user.equals("waits")) return;
@@ -4080,12 +4080,22 @@ class EngineManagerLifecycleReservationTest {
       assertEquals(user.equals("begins another"), isAGamePlayed());
       if (isAGamePlayed()) {
         userPlaysNext(2, 2);
-        theEngineGoesOn(game, kind, "C17");
+        theEngineGoesOn(game, kind, "B C17");
       }
       assertEquals(0, frame.positionFailures);
     } finally {
       LizzieFrame.toolbar = previousToolbar;
     }
+  }
+
+  /** The only thread that sends a record until the engine takes it. */
+  private static java.util.concurrent.ExecutorService kifuSyncQueue() throws Exception {
+    Field sync = LizzieFrame.class.getDeclaredField("kifuEngineSyncCoordinator");
+    sync.setAccessible(true);
+    Object coordinator = sync.get(Lizzie.frame);
+    Field queue = coordinator.getClass().getDeclaredField("executor");
+    queue.setAccessible(true);
+    return (java.util.concurrent.ExecutorService) queue.get(coordinator);
   }
 
   /** A pause is over when the analysis goes on, whatever the user has used for that. */
@@ -4510,6 +4520,35 @@ class EngineManagerLifecycleReservationTest {
       if (replies.equals("at the turn")) game.replies("A", "R4");
       game.awaitAsked("A", 2);
       theEnginesAnswer(game, "none", 2);
+    }
+  }
+
+  /** Nobody comes back to a position of another record, so nothing is to hold on to that one. */
+  @ParameterizedTest
+  @ValueSource(strings = {"steps back", "opens a record"})
+  void aGameHoldsOnToTheMoveOfAnEarlierOneOnlyInTheSameRecord(
+      String user, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    BottomToolbar previousToolbar = LizzieFrame.toolbar;
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      Files.createFile(GameGtpFixture.analysis(game.directory, "A"));
+      theEngineThinks(game, true, "none");
+      SwingUtilities.invokeAndWait(() -> Lizzie.frame.stopAiPlayingAndPolicy());
+      if (user.equals("steps back")) {
+        SwingUtilities.invokeAndWait(() -> Lizzie.board.previousMove(true));
+      } else {
+        theUser(game, user);
+      }
+      Field request = AwaitedEngineMove.class.getDeclaredField("current");
+      request.setAccessible(true);
+      assertNotNull(request.get(null));
+      assertTrue(goesOnWithTheGame(game, "analysis", true));
+      assertEquals(user.equals("steps back"), request.get(null) != null);
+
+      // The engine still owes its reply, and gets the board after that.
+      game.replies("A", "R4");
+      theEngineGoesOn(game, "analysis", "W L11");
+    } finally {
+      LizzieFrame.toolbar = previousToolbar;
     }
   }
 

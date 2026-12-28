@@ -2,6 +2,7 @@ package featurecat.lizzie.analysis;
 
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.rules.Board;
+import featurecat.lizzie.rules.BoardHistoryList;
 import featurecat.lizzie.rules.BoardHistoryNode;
 import javax.swing.SwingUtilities;
 
@@ -88,16 +89,26 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
   /**
    * To be called when a game begins. The user may have gone on from where an earlier one has ended,
    * and nobody waits for its move there. An engine that still thinks about the shown board goes on.
-   * The user may also come to a position that still has no move, which is only known then.
+   * The user may also come to a position that still has no move, which is only known then. Nobody
+   * comes to it in another record.
    */
   static void gameBegins() {
     AwaitedEngineMove move = current;
     if (move == null) return;
     synchronized (move.board) {
-      if (move.node != move.board.getHistory().getCurrentHistoryNode()) {
+      BoardHistoryList record = move.board.getHistory();
+      if (move.board != Lizzie.board || rootOf(move.node) != record.root()) {
+        if (move == current) current = null;
+      } else if (move.node != record.getCurrentHistoryNode()) {
         move.leftByEarlierGame = true;
       }
     }
+  }
+
+  private static BoardHistoryNode rootOf(BoardHistoryNode node) {
+    BoardHistoryNode root = node;
+    while (root.previous().isPresent()) root = root.previous().get();
+    return root;
   }
 
   /**
