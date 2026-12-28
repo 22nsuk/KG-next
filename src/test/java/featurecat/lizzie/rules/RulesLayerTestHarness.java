@@ -181,6 +181,10 @@ public final class RulesLayerTestHarness implements AutoCloseable {
   public void close() {
     try {
       endBackgroundEngineSync(ownedFrame);
+      // Some tests put a frame of their own in its place.
+      if (Lizzie.frame != null && Lizzie.frame != ownedFrame && Lizzie.frame != previousFrame) {
+        endBackgroundEngineSync(Lizzie.frame);
+      }
       ownedBoard.awaitMovelistRefresh();
     } finally {
       Board.boardWidth = previousBoardWidth;
