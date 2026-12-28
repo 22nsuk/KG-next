@@ -15,7 +15,7 @@ public class GroupInfo {
   final int blackCaptures;
   final int whiteCaptures;
   final int handicapStones;
-  /** What the engine told last about its rules, for when the place of the engine is empty. */
+  /** What the engine told last about its rules, for when it is gone or starts again. */
   String rules;
   /** Its position went out of the record, see {@link Board#isOnBoard}. */
   boolean ended;

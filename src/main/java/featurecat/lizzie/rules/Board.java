@@ -8069,7 +8069,8 @@ public class Board {
     if (!isScored() || boardGroupInfo != score) return null;
     Leelaz engine = Lizzie.leelaz;
     String told = engine == null ? null : engine.recentRulesLine;
-    if (told != null) score.rules = told;
+    // One that has not started yet has told nothing.
+    if (told != null && !told.isBlank()) score.rules = told;
     return ScoreTally.count(
         score, history.getGameInfo().getKomi(), Lizzie.config.useTerritoryInScore,
         score.rules);
