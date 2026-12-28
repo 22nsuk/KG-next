@@ -10503,6 +10503,59 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /**
+   * The restarted engine lists its commands late, for which a board with rules waits. By then the
+   * other one has been left out, for which the restart has let go of its engine and taken it again.
+   * The user does nothing.
+   */
+  @ParameterizedTest
+  @CsvSource({"A, ends", "B, ends", "A, stays"})
+  void aRestartWithoutTheOtherEngineStillGetsALateListOfCommands(
+      String restarted, String how, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    for (String each : List.of("A", "B")) takesRules(root, each);
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      boolean primary = restarted.equals("A");
+      OrderedStartLeelaz engine = game.created.get(restarted);
+      OrderedStartLeelaz other = game.created.get(primary ? "B" : "A");
+      readyForARecord(game);
+      Lizzie.config.loadSgfLast = true;
+      SwingUtilities.invokeAndWait(
+          () ->
+              featurecat.lizzie.rules.SGFParser.loadFromString(
+                  "(;SZ[19]KM[7.5]RU[Chinese];B[dd];W[pp];B[dp];W[pd])"));
+      game.awaitEverywhere(PairGame.shown());
+      game.pair.manager.failuresTold.clear();
+      int asked = game.told(restarted, "list_commands").size();
+      Path hold = GameGtpFixture.hold(game.directory, restarted);
+      Files.writeString(hold, "list_commands");
+      engine.startRequested = new CountDownLatch(1);
+      engine.mayStart = new CountDownLatch(1);
+      restart(game, primary);
+      awaitLatch(engine.startRequested);
+      CountDownLatch takenAgain = new CountDownLatch(1);
+      if (how.equals("ends")) {
+        failTheBoard(game, other, how);
+        engine.afterReservation = takenAgain::countDown;
+      }
+      engine.mayStart.countDown();
+      awaitCondition(
+          () -> game.told(restarted, "list_commands").size() > asked && engine.isLoaded(),
+          () -> "not asked, " + game,
+          15);
+      if (how.equals("ends")) awaitLatch(takenAgain);
+      Files.delete(hold);
+      awaitCondition(
+          () -> phase(game, primary) == EngineManager.EngineSwitchUiPhase.ACTIVE,
+          () -> "still " + phase(game, primary) + ", " + game,
+          15);
+      assertTrue(engine.isLoaded(), game::toString);
+      assertEquals(PairGame.shown(), game.known(engine));
+      if (how.equals("stays")) assertEquals(PairGame.shown(), game.known(other));
+      assertEquals(List.of(), game.pair.manager.failuresTold);
+      awaitCondition(engine::isLifecycleFree, () -> "still restarting, " + game, 15);
+    }
+  }
+
   /** The other engine still runs. Only what it has confirmed shows which of the two has failed. */
   @ParameterizedTest
   @CsvSource({
