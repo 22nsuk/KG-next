@@ -249,7 +249,8 @@ public class Input implements MouseListener, KeyListener, MouseWheelListener, Mo
 
   private void goCommentNode(boolean moveForward) {
     if (moveForward) {
-      LizzieFrame.redo(Lizzie.board.getHistory().getCurrentHistoryNode().goToNextNodeWithComment());
+      LizzieFrame.redo(
+          Lizzie.board.getHistory().getCurrentHistoryNode().goToNextNodeWithComment(), false);
     } else {
       LizzieFrame.undo(
           Lizzie.board.getHistory().getCurrentHistoryNode().goToPreviousNodeWithComment());
@@ -595,7 +596,7 @@ public class Input implements MouseListener, KeyListener, MouseWheelListener, Mo
         // if (isinsertmode) {
         // return;
         // }
-        Lizzie.frame.lastMove();
+        Lizzie.board.nextMovesOfTheUser(Integer.MAX_VALUE, true);
         break;
 
       case VK_X:

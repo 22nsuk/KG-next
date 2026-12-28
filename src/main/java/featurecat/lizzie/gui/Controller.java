@@ -50,7 +50,7 @@ public class Controller extends JDialog {
         new ActionListener() {
           @Override
           public void actionPerformed(ActionEvent e) {
-            Lizzie.frame.lastMove();
+            Lizzie.board.nextMovesOfTheUser(Integer.MAX_VALUE, true);
           }
         });
 

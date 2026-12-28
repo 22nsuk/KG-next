@@ -2,17 +2,22 @@ package featurecat.lizzie.rules;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.gui.BoardRenderer;
 import featurecat.lizzie.gui.HumanSlGameController;
+import featurecat.lizzie.gui.Input;
 import featurecat.lizzie.gui.LizzieFrame;
+import featurecat.lizzie.training.HumanSlTrainingConfig;
+import java.awt.event.InputEvent;
+import java.awt.event.KeyEvent;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import javax.swing.JPanel;
+import javax.swing.SwingUtilities;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -20,68 +25,102 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 /** A game that goes on from the middle of a record is a variation of it. */
 class GameForwardNavigationTest {
-  // The engine's move 3 is the one of the record, the user's move 4 is not.
   private static final String RECORD =
-      "(;SZ[5];B[aa];W[bb];B[cc];W[dd];B[ee];W[ae];B[ea];W[ac])";
+      "(;SZ[5];B[aa];W[bb];B[cc];W[dd];B[ee];W[ae];B[ea]C[here];W[ac])";
+  private static final String MAIN = "aa bb cc dd ee ae ea ac";
+  // The engine's move 3 is the one of the record, the user's move 4 is not.
+  private static final String GAME = "aa bb cc ca ac";
 
   private enum Forward {
     STEPS {
       @Override
       void go() {
-        for (int i = 0; i < 4; i++) Lizzie.board.nextMove(false);
+        for (int i = 0; i < 4; i++) forward(1);
       }
     },
-    NUMBER {
+    TEN {
       @Override
       void go() {
-        Lizzie.board.goToMoveNumberBeyondBranch(5);
-      }
-    },
-    BEFORE_THE_NEXT {
-      @Override
-      void go() {
-        Lizzie.board.goToPositionBeforeMoveBeyondBranch(6);
+        forward(10);
       }
     },
     LAST {
       @Override
-      void go() {
-        Lizzie.frame.lastMove();
+      void go() throws Exception {
+        key(KeyEvent.VK_END, 0);
       }
     };
 
-    abstract void go();
+    abstract void go() throws Exception;
+  }
+
+  /** What the buttons and the wheel call. */
+  private static void forward(int moves) {
+    Lizzie.board.nextMovesOfTheUser(moves, false);
   }
 
   @ParameterizedTest
   @EnumSource(Forward.class)
   void forwardComesBackToTheGame(Forward forward) throws Exception {
-    try (Game game = new Game()) {
+    try (RulesLayerTestHarness env = game(RECORD, 2, "cc", "ca", "ac")) {
       Lizzie.board.goToMoveNumber(1);
       forward.go();
-      assertEquals("game 5", game.at());
+      assertEquals(GAME, line());
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(Forward.class)
+  void alsoWhenTheFirstMoveIsNotTheOneOfTheRecord(Forward forward) throws Exception {
+    try (RulesLayerTestHarness env = game(RECORD, 2, "ce", "pass", "ac")) {
+      Lizzie.board.goToMoveNumber(1);
+      forward.go();
+      assertEquals("aa bb ce pass ac", line());
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(Forward.class)
+  void aGameWithNothingAfterItsStartGoesOnAsBefore(Forward forward) throws Exception {
+    try (RulesLayerTestHarness env = game("(;SZ[5];B[aa];W[bb])", 2, "cc", "ca", "ac")) {
+      Lizzie.board.goToMoveNumber(1);
+      forward.go();
+      assertEquals(GAME, line());
+    }
+  }
+
+  /** The control: this has always been so. */
+  @ParameterizedTest
+  @EnumSource(Forward.class)
+  void withoutAGameForwardIsTheMainLine(Forward forward) throws Exception {
+    try (RulesLayerTestHarness env = game(RECORD, 2, "cc", "ca", "ac")) {
+      Lizzie.frame.isPlayingAgainstLeelaz = false;
+      Lizzie.board.goToMoveNumber(1);
+      forward.go();
+      assertEquals(forward == Forward.STEPS ? "aa bb cc dd ee" : MAIN, line());
     }
   }
 
   @Test
   void aGameByAnalysisIsNoDifferent() throws Exception {
-    try (Game game = new Game()) {
-      Lizzie.frame.isPlayingAgainstLeelaz = false;
+    try (RulesLayerTestHarness env = record(RECORD, 2)) {
       Lizzie.frame.isAnaPlayingAgainstLeelaz = true;
+      play("cc", "ca", "ac");
       Lizzie.board.goToMoveNumber(3);
-      Lizzie.board.nextMove(false);
-      assertEquals("game 4", game.at());
+      forward(1);
+      assertEquals("aa bb cc ca", line());
     }
   }
 
   @Test
-  void aGameWithTheCoachIsNoDifferent() throws Exception {
-    try (Game game = new Game()) {
-      Lizzie.frame.isPlayingAgainstLeelaz = false;
-      Lizzie.frame.humanSlGame = RulesLayerTestHarness.allocate(HumanSlGameController.class);
+  void aBoardThatOnlyAnswersAnotherProgramIsNotAGame() throws Exception {
+    try (RulesLayerTestHarness env = record(RECORD, 2)) {
+      Lizzie.frame.isAnaPlayingAgainstLeelaz = true;
+      Lizzie.frame.bothSync = true;
+      play("cc", "ca", "ac");
       Lizzie.board.goToMoveNumber(3);
-      Lizzie.board.nextMove(false);
-      assertEquals("game 4", game.at());
+      forward(1);
+      assertEquals("aa bb cc dd", line());
     }
   }
 
@@ -89,34 +128,16 @@ class GameForwardNavigationTest {
   @ParameterizedTest
   @ValueSource(ints = {5, 4, 3, 1})
   void aSuggestionAddedAsAVariationIsNotTheGame(int from) throws Exception {
-    try (Game game = new Game()) {
+    try (RulesLayerTestHarness env = game(RECORD, 2, "cc", "ca", "ac")) {
       Lizzie.board.goToMoveNumber(from);
-      BoardHistoryNode position = Lizzie.board.getHistory().getCurrentHistoryNode();
-      int variations = position.numberOfChildren();
+      String position = line();
+      int variations = env.current().numberOfChildren();
       addSuggestion();
-      assertSame(position, Lizzie.board.getHistory().getCurrentHistoryNode());
-      assertTrue(position.numberOfChildren() > variations, "added");
-      Lizzie.board.nextMove(false);
-      assertEquals(from == 5 ? "game 5" : from == 4 ? "game 5" : from == 3 ? "game 4" : "record 2", game.at());
-      Lizzie.frame.lastMove();
-      assertEquals("game 5", game.at());
-    }
-  }
-
-  @ParameterizedTest
-  @ValueSource(ints = {3, 2, 0})
-  void aSuggestionAddedWithoutARecordIsNotTheGame(int from) throws Exception {
-    try (RulesLayerTestHarness env = RulesLayerTestHarness.open()) {
-      Lizzie.frame.isPlayingAgainstLeelaz = true;
-      for (int i = 0; i < 3; i++) Lizzie.board.place(i, i);
-      BoardHistoryNode end = env.current();
-      Lizzie.board.goToMoveNumber(from);
-      addSuggestion();
-      assertEquals(from, env.current().getData().moveNumber);
-      Lizzie.board.nextMove(false);
-      assertTrue(end == env.current() || end.isAttachedTo(env.current()), "forward");
-      Lizzie.frame.lastMove();
-      assertSame(end, env.current());
+      assertEquals(position, line());
+      assertTrue(env.current().numberOfChildren() > variations, "added");
+      if (from == 5) Lizzie.board.goToMoveNumber(3);
+      key(KeyEvent.VK_END, 0);
+      assertEquals(GAME, line());
     }
   }
 
@@ -129,130 +150,276 @@ class GameForwardNavigationTest {
     }.addSuggestionAsBranch();
   }
 
-  /** The control: this has always been so. */
+  /** What the list of the moves does for a move of the main line. */
   @ParameterizedTest
-  @EnumSource(value = Forward.class, names = {"STEPS", "NUMBER", "BEFORE_THE_NEXT"})
-  void withoutAGameForwardIsTheMainLine(Forward forward) throws Exception {
-    try (Game game = new Game()) {
-      Lizzie.frame.isPlayingAgainstLeelaz = false;
+  @ValueSource(ints = {5, 3, 1})
+  void aMoveListedFromTheMainLineIsFoundThere(int from) throws Exception {
+    try (RulesLayerTestHarness env = game(RECORD, 2, "cc", "ca", "ac")) {
+      Lizzie.board.goToMoveNumber(from);
+      Lizzie.frame.moveToMainTrunk();
+      Lizzie.board.goToPositionBeforeMove(5);
+      assertEquals("aa bb cc dd", line());
+    }
+  }
+
+  @Test
+  void aNumberIsThatOfTheRecord() throws Exception {
+    try (RulesLayerTestHarness env = game(RECORD, 2, "cc", "ca", "ac")) {
       Lizzie.board.goToMoveNumber(1);
-      forward.go();
-      assertEquals("record 5", game.at());
-    }
-  }
-
-  @Test
-  void aPositionThatNobodyHasLeftGoesOnInTheMainLine() throws Exception {
-    try (RulesLayerTestHarness env = RulesLayerTestHarness.open()) {
-      // The parser goes through the second variation last.
-      env.board().setHistory(SGFParser.parseSgf("(;SZ[5];B[aa](;W[bb];B[cc])(;W[dd];B[ee]))", true));
-      Lizzie.frame.isPlayingAgainstLeelaz = true;
-      Lizzie.board.goToMoveNumber(3);
-      assertEquals("cc", last(env.current()));
-    }
-  }
-
-  @Test
-  void aNumberThatOnlyTheRecordHasIsFoundThere() throws Exception {
-    for (int from : new int[] {5, 3, 1}) {
-      try (Game game = new Game()) {
-        Lizzie.board.goToMoveNumber(from);
-        Lizzie.board.goToMoveNumberBeyondBranch(7);
-        assertEquals("record 7", game.at(), "from " + from);
-      }
-    }
-  }
-
-  @Test
-  void aMoveListedFromTheMainTrunkIsFoundThere() throws Exception {
-    for (int from : new int[] {5, 3, 1}) {
-      try (Game game = new Game()) {
-        Lizzie.board.goToMoveNumber(from);
-        Lizzie.board.goToMoveNumberOnMainTrunk(4);
-        assertEquals("record 4", game.at(), "from " + from);
-      }
+      Lizzie.board.goToMoveNumberBeyondBranch(5);
+      assertEquals("aa bb cc dd ee", line());
+      Lizzie.board.goToMoveNumberBeyondBranch(7);
+      assertEquals("aa bb cc dd ee ae ea", line());
     }
   }
 
   @ParameterizedTest
   @ValueSource(ints = {5, 3, 1})
   void aClickOnTheMainLineOfTheGraphGoesThere(int from) throws Exception {
-    try (Game game = new Game()) {
+    try (RulesLayerTestHarness env = game(RECORD, 2, "cc", "ca", "ac")) {
+      BoardHistoryNode target = env.board().getHistory().getStart();
+      for (int i = 0; i < 6; i++) target = target.next().orElseThrow();
       Lizzie.board.goToMoveNumber(from);
       Method click =
           LizzieFrame.class.getDeclaredMethod(
               "goToWinrateGraphTarget", BoardHistoryNode.class, boolean.class);
       click.setAccessible(true);
-      assertTrue((boolean) click.invoke(Lizzie.frame, game.record.get(6), false));
-      assertEquals("record 6", game.at());
+      assertTrue((boolean) click.invoke(Lizzie.frame, target, false));
+      assertEquals("aa bb cc dd ee ae", line());
     }
   }
 
   @Test
-  void aDeletedMoveIsNotComeBackTo() throws Exception {
-    try (Game game = new Game()) {
-      Lizzie.board.goToMoveNumber(4);
-      BoardHistoryNode own = Lizzie.board.getHistory().getCurrentHistoryNode();
-      own.deleteChild(0);
-      Lizzie.board.goToMoveNumber(3);
-      Lizzie.board.goToMoveNumber(5);
-      assertEquals("game 4", game.at());
-      Lizzie.board.goToMoveNumber(3);
-      BoardHistoryNode fork = Lizzie.board.getHistory().getCurrentHistoryNode();
-      fork.deleteChild(fork.indexOfNode(own));
+  void lookingAtAMoveBeforeTheForkChangesNothing() throws Exception {
+    try (RulesLayerTestHarness env = game(RECORD, 2, "cc", "ca", "ac")) {
+      Lizzie.board.goToMoveNumberOnMainTrunk(1);
+      key(KeyEvent.VK_END, 0);
+      assertEquals(GAME, line());
       Lizzie.board.goToMoveNumber(1);
-      Lizzie.board.goToMoveNumber(5);
-      assertEquals("record 5", game.at());
+      assertFalse(Lizzie.board.goToMoveNumberOnMainTrunk(1));
+      key(KeyEvent.VK_END, 0);
+      assertEquals(GAME, line());
+    }
+  }
+
+  @Test
+  void theGameEndsBeforeTheOldMovesAfterIt() throws Exception {
+    String record = "(;SZ[5];B[aa];W[bb](;B[cc];W[dd];B[ee])(;B[ce];W[ec];B[ae];W[ea]))";
+    for (Forward forward : Forward.values()) {
+      if (forward == Forward.STEPS) continue;
+      try (RulesLayerTestHarness env = game(record, 2, "ce", "ec")) {
+        Lizzie.board.goToMoveNumber(1);
+        forward.go();
+        assertEquals("aa bb ce ec", line(), forward.name());
+        // From there on it is the record again, as always.
+        forward.go();
+        assertEquals("aa bb ce ec ae ea", line(), forward.name());
+      }
+    }
+  }
+
+  @Test
+  void aTrialLeavesTheGameAsItWas() throws Exception {
+    try (RulesLayerTestHarness env = game(RECORD, 2, "cc", "ca", "ac")) {
+      Lizzie.board.goToMoveNumber(2);
+      Board.GameStateSnapshot before = Lizzie.board.beginTrial();
+      play("da", "db");
+      Lizzie.board.restoreGameState(before);
+      assertEquals("aa bb", line());
+      key(KeyEvent.VK_END, 0);
+      assertEquals(GAME, line());
+    }
+  }
+
+  @Test
+  void anEditTakenBackLeavesTheGameAsItWas() throws Exception {
+    try (RulesLayerTestHarness env = game(RECORD, 2, "cc", "ca", "ac")) {
+      Lizzie.board.goToMoveNumber(2);
+      Lizzie.board.deleteMoveNoHintAfter();
+      Lizzie.board.cleanedit();
+      assertEquals("aa bb", line());
+      key(KeyEvent.VK_END, 0);
+      assertEquals(GAME, line());
+    }
+  }
+
+  /** The moves are played again by the edit, the last variation last. */
+  @Test
+  void afterAnEditForwardIsTheMainLineUntilTheNextMove() throws Exception {
+    try (RulesLayerTestHarness env = game(RECORD, 2, "cc", "ca", "ac")) {
+      Lizzie.board.goToMoveNumber(1);
+      Lizzie.frame.insertMove(new int[] {4, 3}, false);
+      forward(3);
+      assertEquals("aa ed bb cc dd", line());
+      play("be");
+      Lizzie.board.goToMoveNumber(1);
+      key(KeyEvent.VK_END, 0);
+      assertEquals("aa ed bb cc dd be", line());
+    }
+  }
+
+  @Test
+  void anotherMoveInstead() throws Exception {
+    try (RulesLayerTestHarness env = game(RECORD, 2, "cc", "ca", "ac")) {
+      Lizzie.board.goToMoveNumber(4);
+      play("ec", "ce");
+      Lizzie.board.goToMoveNumber(1);
+      key(KeyEvent.VK_END, 0);
+      assertEquals("aa bb cc ca ec ce", line());
+      Lizzie.board.goToMoveNumber(4);
+      play("ac");
+      Lizzie.board.goToMoveNumber(1);
+      forward(10);
+      assertEquals(GAME, line());
+    }
+  }
+
+  @Test
+  void deletedMovesAreNotComeBackTo() throws Exception {
+    try (RulesLayerTestHarness env = game(RECORD, 2, "cc", "ca", "ac")) {
+      Lizzie.board.deleteMove();
+      Lizzie.board.goToMoveNumber(1);
+      forward(10);
+      assertEquals("aa bb cc ca", line());
+      Lizzie.board.deleteMove();
+      assertEquals("aa bb cc", line());
+      forward(1);
+      assertEquals("aa bb cc dd", line());
+    }
+  }
+
+  @Test
+  void theNextGameIsNotTheOneBefore() throws Exception {
+    try (RulesLayerTestHarness env = game(RECORD, 2, "cc", "ca", "ac")) {
+      Lizzie.frame.isPlayingAgainstLeelaz = false;
+      Lizzie.frame.moveToMainTrunk();
+      Lizzie.board.goToMoveNumber(4);
+      begin();
+      Lizzie.board.goToMoveNumber(2);
+      forward(2);
+      assertEquals("aa bb cc dd", line());
+      play("ec", "ce");
+      Lizzie.board.goToMoveNumber(1);
+      forward(10);
+      assertEquals("aa bb cc dd ec ce", line());
     }
   }
 
   @Test
   void theRecordKeepsItsOrder() throws Exception {
-    try (Game game = new Game()) {
+    try (RulesLayerTestHarness env = game(RECORD, 2, "cc", "ca", "ac")) {
+      Lizzie.board.goToMoveNumber(0);
+      key(KeyEvent.VK_END, 0);
+      assertFalse(env.current().isMainTrunk());
+      assertEquals(8, Lizzie.board.getHistory().mainTrunkLength());
+      Lizzie.frame.isPlayingAgainstLeelaz = false;
       Lizzie.board.goToMoveNumber(0);
       Lizzie.frame.lastMove();
-      assertTrue(game.record.get(8).isMainTrunk());
-      assertFalse(game.own.get(1).isMainTrunk());
-      assertEquals(8, Lizzie.board.getHistory().mainTrunkLength());
+      assertEquals(MAIN, line());
     }
   }
 
-  private static String last(BoardHistoryNode node) {
-    int[] at = node.getData().lastMove.orElseThrow();
-    return "" + (char) ('a' + at[0]) + (char) ('a' + at[1]);
+  /** The keys are not blocked in a game with the coach. */
+  @ParameterizedTest
+  @ValueSource(strings = {"down", "page down", "control down", "end", "fast", "far"})
+  void theKeysComeBackToTheGameWithTheCoach(String key) throws Exception {
+    try (RulesLayerTestHarness env = coachGame()) {
+      Lizzie.board.goToMoveNumber(1);
+      switch (key) {
+        case "down" -> {
+          for (int i = 0; i < 4; i++) key(KeyEvent.VK_DOWN, 0);
+        }
+        case "page down" -> key(KeyEvent.VK_PAGE_DOWN, 0);
+        case "control down" -> key(KeyEvent.VK_DOWN, InputEvent.CTRL_DOWN_MASK);
+        case "end" -> key(KeyEvent.VK_END, 0);
+        case "fast" ->
+            SwingUtilities.invokeAndWait(
+                () -> {
+                  for (int step : new int[] {1, 1, 1, -1, 1, 1}) Lizzie.board.navigateHistorySteps(step);
+                });
+        default -> SwingUtilities.invokeAndWait(() -> Lizzie.board.navigateHistorySteps(9));
+      }
+      assertEquals(GAME, line());
+    }
   }
 
-  /** Goes on from move 2 with two moves of its own after the record's move 3. */
-  private static final class Game implements AutoCloseable {
-    private final RulesLayerTestHarness env = RulesLayerTestHarness.open();
-    private final List<BoardHistoryNode> record = new ArrayList<>();
-    private final List<BoardHistoryNode> own = new ArrayList<>();
-
-    Game() throws Exception {
-      Board board = env.board();
-      board.setHistory(SGFParser.parseSgf(RECORD, true));
-      for (BoardHistoryNode node = board.getHistory().getStart();
-          node != null;
-          node = node.next().orElse(null)) record.add(node);
-      board.goToMoveNumber(2);
-      Lizzie.frame.isPlayingAgainstLeelaz = true;
-      board.place(2, 2, Stone.BLACK);
-      assertEquals("record 3", at());
-      board.place(2, 0, Stone.WHITE);
-      own.add(env.current());
-      board.place(0, 2, Stone.BLACK);
-      own.add(env.current());
-      assertEquals("game 5", at());
+  /** The moves to the next comment are counted along the main line. */
+  @ParameterizedTest
+  @ValueSource(ints = {3, 1})
+  void theNextCommentIsThatOfTheMainLine(int from) throws Exception {
+    try (RulesLayerTestHarness env = coachGame()) {
+      Lizzie.board.goToMoveNumber(from);
+      key(KeyEvent.VK_DOWN, InputEvent.CTRL_DOWN_MASK | InputEvent.SHIFT_DOWN_MASK);
+      assertEquals("aa bb cc dd ee ae ea", line());
     }
+  }
 
-    String at() {
-      BoardHistoryNode node = env.current();
-      return (own.contains(node) ? "game " : "record ") + node.getData().moveNumber;
+  /** From move 2 of the record, played as the coach and its pupil do. */
+  private static RulesLayerTestHarness coachGame() throws Exception {
+    RulesLayerTestHarness env = record(RECORD, 2);
+    HumanSlGameController coach = RulesLayerTestHarness.allocate(HumanSlGameController.class);
+    Field config = HumanSlGameController.class.getDeclaredField("config");
+    config.setAccessible(true);
+    config.set(coach, HumanSlTrainingConfig.builder().fromCurrentPosition(true).build());
+    Lizzie.frame.humanSlGame = coach;
+    Method place =
+        HumanSlGameController.class.getDeclaredMethod("placeLocal", int.class, int.class, Stone.class);
+    place.setAccessible(true);
+    for (String move : List.of("cc", "ca", "ac")) {
+      Stone color = env.board().getData().blackToPlay ? Stone.BLACK : Stone.WHITE;
+      assertTrue((boolean) place.invoke(coach, move.charAt(0) - 'a', move.charAt(1) - 'a', color));
     }
+    assertEquals(GAME, line());
+    return env;
+  }
 
-    @Override
-    public void close() throws Exception {
-      env.close();
+  private static RulesLayerTestHarness record(String sgf, int from) throws Exception {
+    RulesLayerTestHarness env = RulesLayerTestHarness.open();
+    env.board().setHistory(SGFParser.parseSgf(sgf, true));
+    env.board().goToMoveNumber(from);
+    return env;
+  }
+
+  private static RulesLayerTestHarness game(String sgf, int from, String... moves) throws Exception {
+    RulesLayerTestHarness env = record(sgf, from);
+    begin();
+    play(moves);
+    return env;
+  }
+
+  private static void begin() throws Exception {
+    Method begin = LizzieFrame.class.getDeclaredMethod("beginGame", boolean.class);
+    begin.setAccessible(true);
+    begin.invoke(Lizzie.frame, false);
+  }
+
+  private static void play(String... moves) {
+    for (String move : moves) {
+      if (move.equals("pass")) Lizzie.board.pass();
+      else Lizzie.board.place(move.charAt(0) - 'a', move.charAt(1) - 'a');
     }
+  }
+
+  private static void key(int code, int modifiers) throws Exception {
+    KeyEvent event =
+        new KeyEvent(
+            new JPanel(), KeyEvent.KEY_PRESSED, 0L, modifiers, code, KeyEvent.CHAR_UNDEFINED);
+    SwingUtilities.invokeAndWait(() -> new Input().keyPressed(event));
+  }
+
+  /** The moves up to the position shown. */
+  private static String line() {
+    StringBuilder moves = new StringBuilder();
+    for (BoardHistoryNode node = Lizzie.board.getHistory().getCurrentHistoryNode();
+        node.previous().isPresent();
+        node = node.previous().get()) {
+      moves.insert(
+          0,
+          node.getData()
+              .lastMove
+              .map(at -> " " + (char) ('a' + at[0]) + (char) ('a' + at[1]))
+              .orElse(" pass"));
+    }
+    return moves.toString().trim();
   }
 }

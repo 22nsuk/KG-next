@@ -97,11 +97,6 @@ public class BoardHistoryList {
   private volatile GameInfo gameInfo;
   /** Changes only through {@link #moveHead}, apart from new and private copies. */
   private BoardHistoryNode head;
-  /**
-   * The position last reached on the board that shows this history. Going back from it keeps it.
-   * Null before the first move there, as a parser that builds the history has come from nowhere.
-   */
-  private BoardHistoryNode lineEnd;
   private volatile HeadListener headListener;
   /** What this board began as. A board that an engine resized while it was empty shares it. */
   private Object beginning = new Object();
@@ -382,44 +377,9 @@ public class BoardHistoryList {
   }
 
   private void moveHead(BoardHistoryNode node, boolean played) {
-    HeadListener listener = headListener;
-    if (listener != null) {
-      if (lineEnd == null) lineEnd = head;
-      headFor(node);
-    }
     head = node;
+    HeadListener listener = headListener;
     if (listener != null) listener.headMoved(node, played);
-  }
-
-  /** Has {@link #nextInLine} lead to this position, which is reached or about to be. */
-  void headFor(BoardHistoryNode target) {
-    BoardHistoryNode node = lineEnd;
-    // A move just played is the most common case, and needs no walk to the start.
-    if (node != null && target.previous().orElse(null) != node) {
-      while (node != null && node != target) node = node.previous().orElse(null);
-      if (node == target) return;
-    }
-    lineEnd = target;
-  }
-
-  /** The next position on the way back to where the user came from; empty if there is none. */
-  Optional<BoardHistoryNode> nextInLine(BoardHistoryNode from) {
-    BoardHistoryNode child = lineEnd;
-    while (child != null && child.previous().orElse(null) != from) {
-      child = child.previous().orElse(null);
-    }
-    // The line may have been deleted meanwhile.
-    return child == null || child.isEndDummay() || from.indexOfNode(child) < 0
-        ? Optional.empty() : Optional.of(child);
-  }
-
-  /** Runs an edit that adds variations, and comes back. The user has not gone where it went. */
-  public void addVariations(Runnable edit) {
-    BoardHistoryNode position = head;
-    BoardHistoryNode cameFrom = lineEnd == null ? position : lineEnd;
-    edit.run();
-    lineEnd = cameFrom;
-    moveHead(position);
   }
 
   /** Moves to the node that the action returns, which can add it after the current position. */

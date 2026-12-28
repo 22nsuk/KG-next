@@ -350,7 +350,7 @@ public class FloatBoard extends JDialog {
               if (boardRenderer.hasSelectedVariation()) {
                 doBranch(1);
               } else if (editMode) {
-                Lizzie.board.nextMove(true);
+                Lizzie.board.nextMovesOfTheUser(1, true);
               }
             } else if (e.getWheelRotation() < 0) {
               if (boardRenderer.hasSelectedVariation()) {
