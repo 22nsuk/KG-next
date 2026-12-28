@@ -231,10 +231,14 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
 
   /**
    * Whether the reply that has arrived is to be used. Without it the move is still missing, and is
-   * asked for under the komi and rules of that time.
+   * asked for under the komi and rules of that time. The board takes no move while a game is being
+   * started from here, which asks for one of its own.
    */
   private boolean accepts() {
-    return engine == Lizzie.leelaz && isForTheSameBoard() && wasChosenForThisScoring();
+    return engine == Lizzie.leelaz
+        && isForTheSameBoard()
+        && wasChosenForThisScoring()
+        && !Lizzie.frame.isHumanGameStartPending();
   }
 
   /** The reply is of no use: the engine has played a move that the board does not have. */

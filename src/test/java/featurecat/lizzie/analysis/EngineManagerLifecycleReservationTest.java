@@ -14532,6 +14532,96 @@ class EngineManagerLifecycleReservationTest {
     game.awaitAsked("A", 2);
   }
 
+  /**
+   * The user ends a game while the engine thinks, and goes on at once from there or from an earlier
+   * move. The engine gets its own limits back only behind its reply, and is sent another board
+   * before it has them, which says nothing about them. The board has no place for that reply.
+   */
+  @ParameterizedTest
+  @CsvSource({"0, once", "1, once", "2, once", "0, twice", "1, twice"})
+  void aGameGoesOnThoughTheEngineStillThinksForTheOneBefore(
+      int takenBack, String pressed, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = playsWithAClockUntilTheEngineThinks(root)) {
+      Path hold = Files.writeString(GameGtpFixture.hold(game.directory, "A"), "kata-set-param");
+      endsAndGoesOn(takenBack);
+      if (pressed.equals("twice")) endsAndGoesOn(0);
+      game.replies("A", "R4");
+      if (takenBack > 0) {
+        awaitCondition(() -> isBeingRestored(Lizzie.leelaz), () -> "no board, " + game, 15);
+      }
+      Files.delete(hold);
+      awaitCondition(() -> !Lizzie.frame.isHumanGameStartPending(), game::toString, 15);
+      SwingUtilities.invokeAndWait(() -> {});
+      assertTrue(Lizzie.frame.isPlayingAgainstLeelaz, "the game is refused");
+      if (takenBack == 1) game.userPlays(4, 4);
+      game.awaitAsked("A", 3);
+      game.replies("A", "S5");
+      game.awaitEverywhere(
+          switch (takenBack) {
+            case 0 -> "{C17=B, D16=B, Q16=W, S5=W}";
+            case 1 -> "{C17=B, E15=B, Q16=W, S5=W}";
+            default -> "{C17=B, S5=W}";
+          });
+      assertEquals(3, game.timesAsked("A"));
+      List<String> limits = new ArrayList<>();
+      for (String told : game.told("A", "kata-set-param maxTime")) {
+        if (limits.isEmpty() || !limits.get(limits.size() - 1).equals(told)) limits.add(told);
+      }
+      assertEquals(
+          List.of("kata-set-param maxTime 7", "kata-set-param maxTime", "kata-set-param maxTime 7"),
+          limits);
+    }
+  }
+
+  /** No game may begin with the limits of the one before. */
+  @ParameterizedTest
+  @ValueSource(ints = {0, 1})
+  void aGameDoesNotGoOnIfTheEngineRefusesItsOwnLimits(
+      int takenBack, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = playsWithAClockUntilTheEngineThinks(root)) {
+      endsAndGoesOn(takenBack);
+      takesRules(root, "A");
+      game.replies("A", "R4");
+      awaitCondition(() -> !Lizzie.frame.isHumanGameStartPending(), game::toString, 15);
+      SwingUtilities.invokeAndWait(() -> {});
+      assertFalse(Lizzie.frame.isPlayingAgainstLeelaz);
+      assertTrue(Lizzie.leelaz.hasPendingSearchLimitRestore());
+      game.awaitEverywhere(takenBack == 0 ? "{C17=B, D16=B, Q16=W}" : "{C17=B, Q16=W}");
+      assertNotAskedAgain(game, "A", 2);
+    }
+  }
+
+  private static PairGame playsWithAClockUntilTheEngineThinks(Path root) throws Exception {
+    takesRules(root, "A");
+    Files.writeString(
+        GameGtpFixture.commands(root.resolve("engines"), "A"),
+        "kata-get-param\nkata-set-param\nkata-time_settings\nknown_command\n",
+        java.nio.file.StandardOpenOption.APPEND);
+    PairGame game = new PairGame(root, "KataGo", null);
+    try {
+      Lizzie.config.genmoveGameNoTime = false;
+      Lizzie.config.maxGameThinkingTimeSeconds = 7;
+      SwingUtilities.invokeAndWait(
+          () -> {
+            Lizzie.frame.isPlayingAgainstLeelaz = false;
+            Lizzie.frame.continueAiPlaying(true, false, true, false);
+          });
+      awaitCondition(() -> !Lizzie.frame.isHumanGameStartPending(), game::toString, 15);
+      playUntilTheEngineThinks(game);
+      return game;
+    } catch (Exception | Error failure) {
+      closeAfter(failure, game);
+      throw failure;
+    }
+  }
+
+  private static void endsAndGoesOn(int takenBack) throws Exception {
+    SwingUtilities.invokeAndWait(() -> Lizzie.frame.stopAiPlayingAndPolicy());
+    if (takenBack > 0) takeBack(takenBack);
+    SwingUtilities.invokeAndWait(() -> Lizzie.frame.continueAiPlaying(true, false, true, false));
+  }
+
   private static void typeInTheConsole(String command) throws Exception {
     GtpConsolePane console = allocate(SilentGtpConsole.class);
     for (Map.Entry<String, Object> each :
