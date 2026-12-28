@@ -6102,6 +6102,23 @@ public class EngineManager {
     }
   }
 
+  /** The engine must confirm the board before it is used again, unless its process ends. */
+  private record OwedBoard(Leelaz engine, Object incarnation) {}
+
+  /** By the place of the engine, true for the primary. */
+  private static final Map<Boolean, OwedBoard> OWED_BOARDS = new ConcurrentHashMap<>();
+
+  private static boolean owesBoard(boolean main, Leelaz engine) {
+    OwedBoard owed = OWED_BOARDS.get(main);
+    return owed != null && owed.engine == engine;
+  }
+
+  /** Whoever takes it brings the engine the board, or puts it back. */
+  private static OwedBoard takeOwedBoard(boolean main, Leelaz engine) {
+    OwedBoard owed = OWED_BOARDS.get(main);
+    return owesBoard(main, engine) && OWED_BOARDS.remove(main, owed) ? owed : null;
+  }
+
   static final class EngineSwitchUiTracker {
     private long sequence;
     private EngineSwitchUiSnapshot primary = EngineSwitchUiSnapshot.idle(true);
@@ -6125,6 +6142,14 @@ public class EngineManager {
           && latest.token == (main ? primaryOwner : secondaryOwner)
           && (latest.phase == EngineSwitchUiPhase.SWITCHING
               || latest.phase == EngineSwitchUiPhase.ACTIVE);
+    }
+
+    /** The earlier change ends quietly then. The later one can still fail and leave the engine. */
+    synchronized boolean hasTakenOver(PreparedLifecycleRestore earlier) {
+      boolean main = earlier.engineSwitchUiMain;
+      if (!hasTakenOver(main, earlier.engineSwitchUiToken)) return false;
+      OWED_BOARDS.put(main, new OwedBoard(earlier.targetEngine, earlier.awaitedTarget));
+      return true;
     }
 
     synchronized EngineSwitchUiSnapshot begin(
@@ -6848,6 +6873,35 @@ public class EngineManager {
       engineSwitchTransaction.compareAndSet(transaction, null);
       transaction.publishCompletion();
       installWaitingCatalog();
+      failEnginesWithoutTheirBoard();
+    }
+  }
+
+  /** Once no change is under way, an engine that is back in use without its board cannot stay. */
+  private void failEnginesWithoutTheirBoard() {
+    if (OWED_BOARDS.isEmpty()) return;
+    for (boolean main : new boolean[] {true, false}) {
+      synchronized (ENGINE_SELECTION_STATE_LOCK) {
+        EngineSwitchUiPhase phase = engineSwitchUiTracker.current(main).phase;
+        if (engineSwitchTransaction.get() != null
+            || failedRollbackRecovery.get() != null
+            || phase == EngineSwitchUiPhase.SWITCHING) continue;
+        // A change that went well has confirmed the engine that is in use now.
+        if (phase == EngineSwitchUiPhase.ACTIVE) OWED_BOARDS.remove(main);
+        Leelaz engine = main ? Lizzie.leelaz : Lizzie.leelaz2;
+        OwedBoard owed = takeOwedBoard(main, engine);
+        boolean tells = owed != null && engine.isLoaded();
+        if (owed == null || !engine.markUnavailableUnlessReplaced(owed.incarnation)) continue;
+        if (!main) rollbackSecondaryEngineSelection(engine, null, -1);
+        SwingUtilities.invokeLater(
+            () -> {
+              publishEngineSwitchUiState(engineSwitchUiTracker.current(main));
+              // Whoever has turned it off meanwhile, or ends the app, need not hear of it.
+              if (!tells || !engine.isStarted()) return;
+              failOtherEngineBoardSynchronization(engine, engineFailedText());
+              showEngineSynchronizationFailure(engine, engineFailedText());
+            });
+      }
     }
   }
 
@@ -7066,6 +7120,7 @@ public class EngineManager {
     dispatchFailedRollbackRecovery(rollbackRecovery);
     dispatchFailedEngineStop(
         settledTarget == null ? null : settledTarget.runtimeStop, failed.token);
+    failEnginesWithoutTheirBoard();
   }
 
   private EngineSwitchTransaction installedTransactionFor(EngineSwitchUiSnapshot failed) {
@@ -7735,6 +7790,7 @@ public class EngineManager {
       ENGINE_GAME_ANALYSIS_OUTPUT_MUTATION_LOCK.unlock();
     }
     installWaitingCatalog();
+    failEnginesWithoutTheirBoard();
   }
 
   /**
@@ -7988,6 +8044,7 @@ public class EngineManager {
                 "Rollback engine changed before analysis ownership commit");
           }
           recoveryCompleted = true;
+          takeOwedBoard(true, recovery.engine);
         } catch (RuntimeException | Error finalInitializationFailure) {
           failRecoveredPrimaryFinalInitialization(recovery, finalInitializationFailure);
           return;
@@ -13051,8 +13108,7 @@ public class EngineManager {
     if (change != null
         && change.engineSwitchUiToken > 0L
         && change.engineSynchronizationReady
-        && engineSwitchUiTracker.hasTakenOver(
-            change.engineSwitchUiMain, change.engineSwitchUiToken)) {
+        && engineSwitchUiTracker.hasTakenOver(change)) {
       throw new SupersededChange();
     }
   }
@@ -16745,7 +16801,9 @@ public class EngineManager {
             failure = runLifecycleCloseStep(failure, claim::abandonBeforeFence);
           }
           if (restorePrimary) runFailedSwitchCleanup(this::restorePairAfterFailedSecondary);
-          else runFailedSwitchCleanup(this::restorePreviousSecondary);
+          if (!restorePrimary || owesBoard(false, previousEngine)) {
+            runFailedSwitchCleanup(this::restorePreviousSecondary);
+          }
           closeFailure = failure;
           if (failure instanceof RuntimeException) {
             throw (RuntimeException) failure;
@@ -16796,7 +16854,8 @@ public class EngineManager {
         if (previousSecondaryRestored
             || engineGameTransaction != null
             || previousSecondaryFrame == null
-            || previousSecondaryFrame.matches(BoardFrame.capture(board))
+            || (!owesBoard(false, previousEngine)
+                && previousSecondaryFrame.matches(BoardFrame.capture(board)))
             || Lizzie.board != board
             || Lizzie.leelaz != mirrorEngine
             || !mirrorEngine.isLoaded()
@@ -16806,10 +16865,15 @@ public class EngineManager {
           return;
         }
         previousSecondaryRestored = true;
+        OwedBoard owed = takeOwedBoard(false, previousEngine);
         mirrorEngine.beginMissedMoveRestore();
         board.resendMoveToSecondary(
             previousEngine,
             confirmed -> {
+              if (owed != null && !confirmed) {
+                OWED_BOARDS.putIfAbsent(false, owed);
+                Lizzie.engineManager.failEnginesWithoutTheirBoard();
+              }
               mirrorEngine.endMissedMoveRestoreOfTheOther();
               // The restore ends the search of the secondary, which copies that of the primary.
               mirrorEngine.ponderAfterComparisonRestartIfAnalysisControlAllows(previousEngine);
@@ -16841,9 +16905,9 @@ public class EngineManager {
           handedOver = true;
           board.resendMoveToEachEngine(
               mirrorEngine,
-              secondary == targetEngine ? null : secondary,
+              secondary == targetEngine || owesBoard(false, secondary) ? null : secondary,
               confirmed -> AwaitedEngineMove.missedMoveRestoreEnded(mirrorEngine, confirmed));
-          previousSecondaryRestored = secondary == previousEngine;
+          previousSecondaryRestored = secondary == previousEngine && !owesBoard(false, secondary);
         }
       } finally {
         if (!handedOver) {
