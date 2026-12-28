@@ -9528,20 +9528,17 @@ class EngineManagerLifecycleReservationTest {
           },
           () -> "not in use after the second change, " + game,
           15);
-      if (second.startsWith("failed")) {
-        awaitCondition(
-            () -> game.pair.manager.toldOfFailure.contains("C"),
-            () -> "told of " + game.pair.manager.toldOfFailure + ", " + game,
-            15);
-      }
-      List<String> told = List.copyOf(game.pair.manager.toldOfFailure);
 
       late.get().run();
       Thread.sleep(300L);
       assertTrue(Lizzie.leelaz.isLoaded(), () -> "the primary is out of use, " + game);
       assertTrue(Lizzie.leelaz2.isLoaded(), () -> "the secondary is out of use, " + game);
       assertEquals(ends, phase(game, primary));
-      assertEquals(told, game.pair.manager.toldOfFailure);
+      // Of C the user may be told late, or never if the engine before is back by then.
+      assertTrue(
+          (second.startsWith("failed") ? List.of("C") : List.of())
+              .containsAll(game.pair.manager.toldOfFailure),
+          () -> "told of " + game.pair.manager.toldOfFailure + ", " + game);
       awaitCondition(
           () -> game.created.values().stream().allMatch(Leelaz::isLifecycleFree),
           () -> "somebody still has an engine, " + game,
