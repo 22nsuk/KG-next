@@ -27108,7 +27108,11 @@ public class Leelaz {
   }
 
   public void analyzeAvoid(String type, String coordList, int untilMove) {
+    if (shouldRejectCommandDuringLifecycleCompletion()) return;
     analyzeAvoid(type, coordList, untilMove, false, false);
+    if (this == Lizzie.leelaz && LizzieFrame.menu != null) {
+      LizzieFrame.menu.toggleEngineMenuStatus(isAnalysisOn(), false);
+    }
   }
 
   public void analyzeAvoid(

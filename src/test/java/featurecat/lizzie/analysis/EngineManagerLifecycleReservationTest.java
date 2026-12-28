@@ -9244,6 +9244,7 @@ class EngineManagerLifecycleReservationTest {
         assertEquals(analyzes, front.isPondering());
         assertEquals(analyzes, front.isAnalysisOn());
       }
+      assertFalse(EngineManager.isEngineGameWoundUp());
       Thread.sleep(200L);
       Files.delete(hold);
       awaitCondition(EngineManager::isEngineGameWoundUp, game::toString, 15);
@@ -9274,12 +9275,22 @@ class EngineManagerLifecycleReservationTest {
     else game.awaitAnalysisAfter("A", "W Q16");
     Path hold = GameGtpFixture.hold(game.directory, ended);
     Files.writeString(hold, "");
-    processOf(game.created.get(ended)).destroyForcibly().waitFor();
+    Leelaz engine = game.created.get(ended);
+    Process killed = processOf(engine);
+    killed.destroyForcibly().waitFor();
     awaitCondition(EngineManager::hasDeferredEngineGameRecoveryGateForTest, game::toString, 15);
     awaitCondition(() -> Lizzie.leelaz == game.created.get("C"), game::toString, 15);
     game.presses("stopGame");
     awaitCondition(
         () -> !featurecat.lizzie.gui.EngineGameDesktop.batchActive(), game::toString, 15);
+    // The analysis is switched off when the app clears the old process away.
+    awaitCondition(
+        () -> {
+          Process started = processOfOrNull(engine);
+          return started != null && started != killed;
+        },
+        game::toString,
+        15);
     return hold;
   }
 
@@ -9522,6 +9533,44 @@ class EngineManagerLifecycleReservationTest {
                   && says("BottomToolbar.analyse"),
           () -> "the button says " + LizzieFrame.toolbar.analyse.getText() + ", " + pair,
           15);
+    } finally {
+      LizzieFrame.toolbar = previousToolbar;
+      featurecat.lizzie.gui.Menu.engineMenu = previousMenu;
+    }
+  }
+
+  /**
+   * The right click menu asks for some points only, or for all but some, and that analyzes. An
+   * engine that is still being started again takes no such request, and the button stays.
+   */
+  @ParameterizedTest
+  @CsvSource({"allow, false", "avoid, false", "allow, true", "avoid, true"})
+  void theAnalysisButtonFollowsAnAnalysisOfSomePointsAfterAnEngineGame(
+      String type, boolean startsAgain, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    BottomToolbar previousToolbar = LizzieFrame.toolbar;
+    JFontMenu previousMenu = featurecat.lizzie.gui.Menu.engineMenu;
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      game.hasTheToolbarOfAnAnalysisGame(true);
+      LizzieFrame.toolbar.analyse = new javax.swing.JButton();
+      featurecat.lizzie.gui.Menu.engineMenu = new JFontMenu();
+      Path hold = startsAgain ? endsAnEngineThatStartsSlowly(game, true, "C") : null;
+      if (!startsAgain) restsAfterAnEngineGame(game, true);
+      awaitCondition(() -> says("BottomToolbar.analyse"), game::toString, 15);
+      SwingUtilities.invokeAndWait(
+          () -> {
+            if (type.equals("allow")) Lizzie.leelaz.Pondering();
+            Lizzie.leelaz.analyzeAvoid(type, "D4", 1);
+          });
+      if (startsAgain) assertFalse(EngineManager.isEngineGameWoundUp());
+      else
+        awaitCondition(
+            () -> game.lastTold(Lizzie.leelaz).contains(type + " b D4 1"), game::toString, 15);
+      SwingUtilities.invokeAndWait(() -> {});
+      assertEquals(!startsAgain, says("BottomToolbar.pauseAnalyse"), game::toString);
+      if (!startsAgain) assertTrue(showsTheAnalysis());
+      if (startsAgain) Files.delete(hold);
+      awaitCondition(EngineManager::isEngineGameWoundUp, game::toString, 15);
     } finally {
       LizzieFrame.toolbar = previousToolbar;
       featurecat.lizzie.gui.Menu.engineMenu = previousMenu;
