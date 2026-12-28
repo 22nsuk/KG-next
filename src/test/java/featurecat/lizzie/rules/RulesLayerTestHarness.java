@@ -11,11 +11,13 @@ import featurecat.lizzie.gui.Menu;
 import featurecat.lizzie.gui.WinrateGraph;
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import javax.swing.SwingUtilities;
 
 /**
  * Minimal headless fixture for Board / SGFParser rules tests. Stubs GUI and engine callbacks so
@@ -23,6 +25,7 @@ import java.util.concurrent.TimeUnit;
  */
 public final class RulesLayerTestHarness implements AutoCloseable {
   private final TrackingBoard ownedBoard;
+  private final LizzieFrame ownedFrame;
   private final int previousBoardWidth;
   private final int previousBoardHeight;
   private final Board previousBoard;
@@ -41,6 +44,7 @@ public final class RulesLayerTestHarness implements AutoCloseable {
 
   private RulesLayerTestHarness(
       TrackingBoard ownedBoard,
+      LizzieFrame ownedFrame,
       int previousBoardWidth,
       int previousBoardHeight,
       Board previousBoard,
@@ -57,6 +61,7 @@ public final class RulesLayerTestHarness implements AutoCloseable {
       String previousFileNameTitle,
       featurecat.lizzie.analysis.EngineFollowController previousEngineFollowController) {
     this.ownedBoard = ownedBoard;
+    this.ownedFrame = ownedFrame;
     this.previousBoardWidth = previousBoardWidth;
     this.previousBoardHeight = previousBoardHeight;
     this.previousBoard = previousBoard;
@@ -134,6 +139,7 @@ public final class RulesLayerTestHarness implements AutoCloseable {
 
     return new RulesLayerTestHarness(
         board,
+        frame,
         previousBoardWidth,
         previousBoardHeight,
         previousBoard,
@@ -174,6 +180,7 @@ public final class RulesLayerTestHarness implements AutoCloseable {
   @Override
   public void close() {
     try {
+      endBackgroundEngineSync(ownedFrame);
       ownedBoard.awaitMovelistRefresh();
     } finally {
       Board.boardWidth = previousBoardWidth;
@@ -272,6 +279,27 @@ public final class RulesLayerTestHarness implements AutoCloseable {
             .getDeclaredConstructor(java.util.concurrent.ScheduledExecutorService.class);
     constructor.setAccessible(true);
     field.set(frame, constructor.newInstance(idle));
+  }
+
+  /**
+   * Ends what {@link #stopBackgroundEngineSync} keeps from starting. A frame goes on trying to send
+   * its game after the test has ended, and what it does then is done to the board of the next test.
+   * To be called while the board and the engine of the frame are still in place.
+   */
+  public static void endBackgroundEngineSync(LizzieFrame frame) {
+    if (SwingUtilities.isEventDispatchThread()) {
+      frame.shutdownKifuEngineSyncCoordinator();
+      return;
+    }
+    try {
+      // On the event thread, so that no event of the frame is still at work when this returns.
+      SwingUtilities.invokeAndWait(frame::shutdownKifuEngineSyncCoordinator);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw new AssertionError("Interrupted while ending the engine sync of a frame.", interrupted);
+    } catch (InvocationTargetException failure) {
+      throw new AssertionError("Could not end the engine sync of a frame.", failure.getCause());
+    }
   }
 
   public AutoCloseable installIdleToolbar() {
