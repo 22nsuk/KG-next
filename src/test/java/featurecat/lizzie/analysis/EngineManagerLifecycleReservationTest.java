@@ -9279,6 +9279,71 @@ class EngineManagerLifecycleReservationTest {
     return hold;
   }
 
+  /**
+   * The engines rest after a game between them, and it shows: one press starts the analysis. It also
+   * goes on with the next position that the user looks at, and with the next engine.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "true, waits, false", "false, waits, false",
+    "true, presses space, true", "false, presses space, true",
+    "true, uses the floating board, true", "false, uses the floating board, true",
+    "true, presses space twice, false", "false, presses space twice, false",
+    "true, presses space twice and steps back, false",
+    "true, steps back, true", "false, steps back, true",
+    "true, switches the engine, true", "false, switches the engine, true"
+  })
+  void theAnalysisIsOffAfterAnEngineGameUntilTheUserGoesOn(
+      boolean endsByItself,
+      String user,
+      boolean analyzes,
+      @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      game.pair.manager.saveWriter = (path, text, sgf) -> {};
+      game.startsAnEngineGame(false, start -> start.autosave(true));
+      if (endsByItself) {
+        game.enginesPlay(List.of("C17", "Q16", "D16", "pass", "pass"), 0, () -> null);
+      } else {
+        game.enginesPlay(List.of("C17", "Q16"), 0, () -> null);
+        game.awaitAnalysisAfter("A", "W Q16");
+        game.presses("stopGame");
+      }
+      awaitCondition(
+          () ->
+              !featurecat.lizzie.gui.EngineGameDesktop.batchActive()
+                  && EngineManager.isEngineGameWoundUp()
+                  && !EngineManager.hasUnrestoredEngineGameParameters()
+                  && Lizzie.leelaz.isLifecycleFree()
+                  && !Lizzie.board.isEngineAlignmentPending(),
+          game::toString,
+          15);
+      Leelaz front = Lizzie.leelaz;
+      if (user.startsWith("waits")) Thread.sleep(300L);
+      if (user.startsWith("presses space")) {
+        SwingUtilities.invokeAndWait(Lizzie.frame::togglePonderMannul);
+        if (user.contains("twice")) {
+          assertTrue(front.isPondering());
+          SwingUtilities.invokeAndWait(Lizzie.frame::togglePonderMannul);
+        }
+      }
+      if (user.startsWith("uses")) SwingUtilities.invokeAndWait(Lizzie.frame::togglePonderAlone);
+      if (user.endsWith("steps back")) takeBack(1);
+      if (user.startsWith("switches")) {
+        int next = front == game.created.get("A") ? 2 : 0;
+        SwingUtilities.invokeAndWait(() -> game.pair.manager.switchEngine(next, true));
+        awaitCondition(() -> Lizzie.leelaz != front, game::toString, 15);
+      }
+      if (!analyzes) Thread.sleep(300L);
+      awaitCondition(
+          () -> game.lastTold(Lizzie.leelaz).contains("analyze") == analyzes,
+          () -> "told last " + game.lastTold(Lizzie.leelaz) + ", " + game,
+          15);
+      assertEquals(analyzes, Lizzie.leelaz.isPondering());
+      game.awaitEverywhere(PairGame.shown());
+    }
+  }
+
   /** The next game of a match has not set any parameters yet when it ends. */
   @ParameterizedTest
   @ValueSource(strings = {"the user stops it", "an engine ends"})

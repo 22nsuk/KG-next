@@ -4015,7 +4015,7 @@ public class EngineManager {
                 previousForegroundEngine == null ? "" : previousForegroundEngine.oriEnginename,
                 secondaryInUse ? previousSecondaryEngine.savedEntryId : "",
                 secondaryInUse ? previousSecondaryEngine.oriEnginename : "",
-                previousForegroundEngine != null && previousForegroundEngine.isPondering());
+                previousForegroundEngine != null && previousForegroundEngine.isAnalysisToGoOn());
     int preIndex = stoppedEngines.slot();
     long generation = savedCatalogGeneration();
     ArrayList<EngineData> engineData = Utils.getEngineData();
@@ -5003,7 +5003,7 @@ public class EngineManager {
       return;
     }
     if (rejectSameEngineSelection(index, main)) return;
-    boolean resumePonder = foreground != null && foreground.isPondering();
+    boolean resumePonder = foreground != null && foreground.isAnalysisToGoOn();
     PreparedEngineSwitch prepared;
     try {
       prepared = prepareEngineSwitch(index, main, true, false, null, target, previous);
@@ -13577,11 +13577,11 @@ public class EngineManager {
     boolean resumePonder =
         foregroundActivation
             || (previousEngine != null
-                && previousEngine.isPondering())
+                && previousEngine.isAnalysisToGoOn())
             || (!isMain
                 && Lizzie.config.isDoubleEngineMode()
                 && Lizzie.leelaz != null
-                && Lizzie.leelaz.isPondering());
+                && Lizzie.leelaz.isAnalysisToGoOn());
     Leelaz proposedRestoreMirror =
         Lizzie.config.isDoubleEngineMode() ? (isMain ? Lizzie.leelaz2 : Lizzie.leelaz) : null;
     // An engine that is off stays selected but cannot follow the board. One that is being started
@@ -16921,6 +16921,7 @@ public class EngineManager {
             + Lizzie.leelaz.oriEnginename);
     changeEngIco(1);
     LizzieFrame.menu.setBtnRankMark();
+    LizzieFrame.menu.toggleEngineMenuStatus(Lizzie.leelaz.isPondering(), false);
     if (plan != null && canUseCatalog(catalog)) {
       if (catalog.get(plan.whiteIndex()).isKatago || catalog.get(plan.whiteIndex()).isSayuri)
         Lizzie.board.isPkBoardKataW = true;
