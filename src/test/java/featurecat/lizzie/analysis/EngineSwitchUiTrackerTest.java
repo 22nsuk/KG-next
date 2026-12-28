@@ -186,4 +186,17 @@ class EngineSwitchUiTrackerTest {
     assertTrue(rendered.await(1, TimeUnit.SECONDS));
     assertTrue(renderedOnEdt.get());
   }
+
+  @Test
+  void aChangeThatNeverAsksForTheBoardIsNotTheLastConfirmingOne() {
+    EngineManager.EngineSwitchUiTracker tracker = new EngineManager.EngineSwitchUiTracker();
+    long restart = tracker.begin(true, 0, "A", 0, "A").token();
+    tracker.begin(true, 0, "A", null, 0, "A", null, false);
+
+    assertEquals(restart, tracker.lastConfirmingToken(true));
+    assertEquals(0L, tracker.lastConfirmingToken(false));
+
+    long later = tracker.begin(true, 0, "A", 1, "B").token();
+    assertEquals(later, tracker.lastConfirmingToken(true));
+  }
 }
