@@ -1109,7 +1109,9 @@ public class EngineManager {
     }
     EngineSwitchUiSnapshot submitted;
     try {
-      submitted = beginEngineSwitchUiSnapshot(candidate.index, true, -1, null, candidate.engine);
+      submitted =
+          beginEngineSwitchUiSnapshot(
+              candidate.index, true, -1, null, candidate.engine, true);
     } catch (RuntimeException | Error presentationFailure) {
       finishEngineSwitchTransaction(transaction);
       throw presentationFailure;
@@ -6104,6 +6106,13 @@ public class EngineManager {
     private long sequence;
     private EngineSwitchUiSnapshot primary = EngineSwitchUiSnapshot.idle(true);
     private EngineSwitchUiSnapshot secondary = EngineSwitchUiSnapshot.idle(false);
+    private long primaryConfirmingToken;
+    private long secondaryConfirmingToken;
+
+    /** The last change of the place that asks its engine whether it has the board. */
+    synchronized long lastConfirmingToken(boolean main) {
+      return main ? primaryConfirmingToken : secondaryConfirmingToken;
+    }
 
     synchronized EngineSwitchUiSnapshot begin(
         boolean main, int activeIndex, String activeName, int targetIndex, String targetName) {
@@ -6118,6 +6127,19 @@ public class EngineManager {
         int targetIndex,
         String targetName,
         Leelaz targetEngine) {
+      return begin(
+          main, activeIndex, activeName, activeEngine, targetIndex, targetName, targetEngine, true);
+    }
+
+    synchronized EngineSwitchUiSnapshot begin(
+        boolean main,
+        int activeIndex,
+        String activeName,
+        Leelaz activeEngine,
+        int targetIndex,
+        String targetName,
+        Leelaz targetEngine,
+        boolean confirmsBoard) {
       EngineSwitchUiSnapshot next =
           new EngineSwitchUiSnapshot(
               ++sequence,
@@ -6134,6 +6156,10 @@ public class EngineManager {
               targetEngine,
               activeEngine);
       set(main, next);
+      if (confirmsBoard) {
+        if (main) primaryConfirmingToken = next.token;
+        else secondaryConfirmingToken = next.token;
+      }
       return next;
     }
 
@@ -6301,6 +6327,11 @@ public class EngineManager {
     private final Object completionLock = new Object();
     private boolean completionPublished;
     private Runnable afterCompletion;
+
+    /** Such a change sends the board, but does not ask the engine whether it has it. */
+    private boolean selectsSameEngine() {
+      return previousEngine != null && previousEngine == targetEngine && previousIndex >= 0;
+    }
 
     private EngineSwitchTransaction(
         boolean main,
@@ -6942,11 +6973,17 @@ public class EngineManager {
     synchronized (ENGINE_SELECTION_STATE_LOCK) {
       activeIndex = isMain ? currentEngineNo : currentEngineNo2;
     }
-    return beginEngineSwitchUiSnapshot(index, isMain, activeIndex, activeEngine, targetEngine);
+    return beginEngineSwitchUiSnapshot(
+        index, isMain, activeIndex, activeEngine, targetEngine, true);
   }
 
   private EngineSwitchUiSnapshot beginEngineSwitchUiSnapshot(
-      int index, boolean isMain, int activeIndex, Leelaz activeEngine, Leelaz targetEngine) {
+      int index,
+      boolean isMain,
+      int activeIndex,
+      Leelaz activeEngine,
+      Leelaz targetEngine,
+      boolean confirmsBoard) {
     EngineSwitchUiSnapshot snapshot =
         engineSwitchUiTracker.begin(
             isMain,
@@ -6955,7 +6992,8 @@ public class EngineManager {
             activeEngine,
             index,
             engineDisplayNameWithoutCatalogLookup(targetEngine, index),
-            targetEngine);
+            targetEngine,
+            confirmsBoard);
     publishEngineSwitchUiState(snapshot);
     return snapshot;
   }
@@ -12197,7 +12235,8 @@ public class EngineManager {
               isMain,
               transaction.previousIndex,
               transaction.previousEngine,
-              transaction.targetEngine);
+              transaction.targetEngine,
+              !transaction.selectsSameEngine());
     } catch (RuntimeException | Error presentationFailure) {
       finishEngineSwitchTransaction(transaction);
       presentationFailure.printStackTrace();
@@ -12601,11 +12640,9 @@ public class EngineManager {
     // same quarantined incarnation.  Leave terminal UI publication to the ordinary after-sync
     // wrapper once this lifecycle owner has been released.
     if (!explicitRestart
-        && current != null
-        && current == target
         && lifecycleRestore != null
         && lifecycleRestore.engineSwitchTransaction != null
-        && lifecycleRestore.engineSwitchTransaction.previousIndex >= 0) {
+        && lifecycleRestore.engineSwitchTransaction.selectsSameEngine()) {
       return releaseLifecycle;
     }
     if (lifecycleRestore != null) {
@@ -13007,7 +13044,7 @@ public class EngineManager {
     if (change != null
         && change.engineSwitchUiToken > 0L
         && change.engineSynchronizationReady
-        && engineSwitchUiTracker.current(change.engineSwitchUiMain).token
+        && engineSwitchUiTracker.lastConfirmingToken(change.engineSwitchUiMain)
             > change.engineSwitchUiToken) {
       throw new SupersededChange();
     }

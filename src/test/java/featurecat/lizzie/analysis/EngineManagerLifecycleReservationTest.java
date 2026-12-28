@@ -9687,6 +9687,55 @@ class EngineManagerLifecycleReservationTest {
   }
 
   /**
+   * The user chooses the restarted engine again before it has confirmed the board. That sends the
+   * board once more, but never asks for it, so nobody but the restart can tell of a refusal. The
+   * restart cannot tell the two boards apart, and also fails if the engine has taken both.
+   */
+  @ParameterizedTest
+  @CsvSource({"refuses, before", "refuses, after", "takes it, before", "takes it, after"})
+  void aRestartFailsIfItsEngineIsChosenAgain(
+      String how, String confirms, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      EngineManager manager = game.pair.manager;
+      OrderedStartLeelaz engine = game.created.get("A");
+      beginWithTwoStones(game);
+      if (how.equals("refuses")) {
+        List<String> known = new ArrayList<>(GameGtpFixture.BASIC_COMMANDS);
+        known.remove("play");
+        Files.write(GameGtpFixture.commands(game.directory, "A"), known);
+      }
+      AtomicReference<Runnable> late = new AtomicReference<>();
+      boolean isLate = confirms.equals("after");
+      if (isLate) engine.onLateOutcome = (succeeds, fails) -> late.set(succeeds);
+      CountDownLatch asked = new CountDownLatch(1);
+      engine.onConfirmationStart = asked::countDown;
+      game.pair.manager.toldOfFailure.clear();
+      Path hold = Files.writeString(GameGtpFixture.hold(game.directory, "A"), "play clear_board");
+      SwingUtilities.invokeAndWait(manager::reStartEngine);
+      awaitLatch(asked);
+      // The new choice waits for the engine, which the restart can take out of use before that.
+      engine.startTimeoutMillis = 3000L;
+      Lizzie.config.fastChange = true;
+      long token = manager.engineSwitchUiSnapshot(true).token();
+      SwingUtilities.invokeAndWait(() -> manager.switchEngine(0, true));
+      assertTrue(manager.engineSwitchUiSnapshot(true).token() > token, "not chosen again");
+      Files.delete(hold);
+      if (isLate) {
+        awaitPhase(game, true, EngineManager.EngineSwitchUiPhase.ACTIVE);
+        awaitCondition(() -> late.get() != null, () -> "no confirmation, " + game, 15);
+        assertEquals(List.of(), game.pair.manager.toldOfFailure);
+        late.get().run();
+        assertFalse(engine.isLoaded(), () -> "in use, " + game);
+      }
+      awaitCondition(
+          () -> game.pair.manager.toldOfFailure.contains("A"),
+          () -> "told of " + game.pair.manager.toldOfFailure + ", " + game,
+          15);
+      awaitCondition(engine::isLifecycleFree, () -> "still restarting, " + game, 15);
+    }
+  }
+
+  /**
    * The restarted engine does not know the rules of the record, so the restart fails before it
    * sends the board. The engine replies to the last question all the same.
    */
