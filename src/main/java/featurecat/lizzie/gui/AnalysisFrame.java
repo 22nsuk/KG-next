@@ -434,7 +434,7 @@ public class AnalysisFrame extends JFrame {
               Lizzie.board.previousMove(true);
             }
             if (e.getKeyCode() == KeyEvent.VK_DOWN) {
-              Lizzie.board.nextMove(true);
+              Lizzie.board.nextMovesOfTheUser(1, true);
             }
             if (e.getKeyCode() == KeyEvent.VK_Y) {
               Lizzie.frame.toggleBadMoves();

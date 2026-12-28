@@ -128,6 +128,12 @@ public class Board {
   private boolean hasBigBranch = false;
   public boolean isExtremlySmallBoard = false;
   private boolean neverPassedInGame = true;
+
+  /** The moves of all games of the user on this board, so that no two have the same number. */
+  private int gameMoves;
+
+  /** {@link #gameMoves} when the game began. No restored board brings an earlier game back. */
+  private int gameMovesBefore;
   private volatile int movelistRefreshEpoch = 0;
   private MovelistRefresh movelistRefresh;
   private volatile long lastMoveNavigationAt = 0L;
@@ -3240,6 +3246,7 @@ public class Board {
   }
 
   private boolean canForwardRecordedMove() {
+    markLineOfTheGame();
     if (Lizzie.leelaz == null) return false;
     Lizzie.frame.moveWasMade();
     boolean follows =
@@ -4103,8 +4110,15 @@ public class Board {
       }
       HistoryNavigationStep step = delta > 0 ? HistoryNavigationStep.FORWARD : HistoryNavigationStep.BACKWARD;
       long count = Math.abs((long) delta);
+      int last = delta > 0 ? lastMoveOfTheGame() : 0;
+      BoardHistoryNode node = last == 0 ? null : pendingHistoryNavigationEndpoint(steps);
+      boolean inTheGame = node != null && node.gameMove == last;
       for (long index = 0; index < count; index++) {
-        steps.addLast(step);
+        if (inTheGame) {
+          node = nextInTheGame(node, last);
+          if (node == null) break;
+        }
+        steps.addLast(inTheGame ? HistoryNavigationStep.child(node) : step);
       }
     }
     drainHistoryNavigationOnEdt();
@@ -4489,9 +4503,82 @@ public class Board {
         successfulDisposition).ownNavigationAlignment();
   }
 
+  private static boolean isUserInAGame() {
+    LizzieFrame frame = Lizzie.frame;
+    return frame != null
+        && (frame.isPlayingAgainstLeelaz || frame.isGameByAnalysis() || frame.hasActiveHumanSlGame());
+  }
+
+  /** Every move that is played comes here, also one that the record has already. */
+  private void markLineOfTheGame() {
+    if (!isUserInAGame()) return;
+    gameMoves++;
+    for (BoardHistoryNode node = history.getCurrentHistoryNode();
+        node != null;
+        node = node.previous().orElse(null)) node.gameMove = gameMoves;
+  }
+
+  /** The moves that are marked until now are those of earlier games. */
+  public void beginLineOfTheGame() {
+    gameMovesBefore = gameMoves;
+  }
+
+  /**
+   * After moves that were added to the record or put there again, which were marked like those of
+   * the game. The next move marks the line, or the undo of an edit restores it.
+   */
+  public void unmarkLineOfTheGame() {
+    history.getStart().gameMove = 0;
+  }
+
+  /** The number of the last move of the game, 0 before it and without a game. */
+  private int lastMoveOfTheGame() {
+    if (!isUserInAGame()) return 0;
+    int last = history.getStart().gameMove;
+    return last > gameMovesBefore ? last : 0;
+  }
+
+  /** Where the game goes on after {@code node}, null at its end. The engine can add its move there. */
+  private synchronized BoardHistoryNode nextInTheGame(BoardHistoryNode node, int lastMove) {
+    for (BoardHistoryNode child : node.getVariations()) {
+      if (child.gameMove == lastMove) return child;
+    }
+    return null;
+  }
+
+  /**
+   * The user goes forward. From a position of the game only along it, so not past its end, and from
+   * any other as {@link #nextMove(boolean)}.
+   */
+  public boolean nextMovesOfTheUser(int steps, boolean needRefresh) {
+    int last;
+    boolean inTheGame;
+    BoardHistoryNode next;
+    synchronized (this) {
+      BoardHistoryNode node = history.getCurrentHistoryNode();
+      last = lastMoveOfTheGame();
+      inTheGame = last != 0 && node.gameMove == last;
+      next = inTheGame ? nextInTheGame(node, last) : null;
+    }
+    boolean moved = false;
+    for (int i = 0; i < steps && (next != null || !inTheGame) && nextMove(false, next); i++) {
+      moved = true;
+      if (inTheGame) next = nextInTheGame(history.getCurrentHistoryNode(), last);
+    }
+    if (moved && needRefresh) {
+      clearAfterMove();
+      Lizzie.frame.refresh();
+    }
+    return moved;
+  }
+
   /** Goes to the next coordinate, thread safe */
   public boolean nextMove(boolean needRefresh) {
-    HistoryNavigationMutation mutation = moveHistoryForward(null, null);
+    return nextMove(needRefresh, null);
+  }
+
+  private boolean nextMove(boolean needRefresh, BoardHistoryNode child) {
+    HistoryNavigationMutation mutation = moveHistoryForward(null, child);
     if (!mutation.moved) {
       return false;
     }
@@ -7849,6 +7936,7 @@ public class Board {
         if (reStoreMainListHead != null) Lizzie.board.placeLinkedListReverse(reStoreMainListHead);
       }
     }
+    unmarkLineOfTheGame();
     Lizzie.config.playSound = oriPlaySound;
     Lizzie.board.getHistory().setGameInfo(gameInfo);
   }

@@ -1772,7 +1772,7 @@ public class MoveListFrame extends JFrame {
         new MouseAdapter() {
           public void mouseWheelMoved(MouseWheelEvent e) {
             if (e.getWheelRotation() > 0) {
-              Lizzie.board.nextMove(true);
+              Lizzie.board.nextMovesOfTheUser(1, true);
               repaint();
             } else if (e.getWheelRotation() < 0) {
               Lizzie.board.previousMove(true);

@@ -34,6 +34,9 @@ public class BoardHistoryNode {
   // Save the children for restore to branch
   private int fromBackChildren;
 
+  /** The last move of a game of the user that came through here, 0 if none did. Not saved. */
+  int gameMove;
+
   static void runWithoutGlobalMoveSideEffects(boolean newMoveNumberInBranch, Runnable action) {
     Objects.requireNonNull(action, "action");
     Boolean previous = DETACHED_BRANCH_NUMBERING.get();
@@ -516,6 +519,7 @@ public class BoardHistoryNode {
     copy.extraStones = cloneExtraStones(extraStones);
     copy.hasRemovedStone = hasRemovedStone;
     copy.fromBackChildren = fromBackChildren;
+    copy.gameMove = gameMove;
     return copy;
   }
 

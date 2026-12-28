@@ -1301,7 +1301,7 @@ public class BottomToolbar extends JPanel {
         new ActionListener() {
           public void actionPerformed(ActionEvent e) {
             if (EngineGamePresentation.current().playing()) return;
-            for (int i = 0; i < 10; i++) Lizzie.board.nextMove(false);
+            Lizzie.board.nextMovesOfTheUser(10, false);
             if (Lizzie.frame.commentEditPane.isVisible()) Lizzie.frame.setCommentEditable(false);
             Lizzie.board.clearAfterMove();
             Lizzie.frame.refresh();
@@ -1324,7 +1324,7 @@ public class BottomToolbar extends JPanel {
           public void actionPerformed(ActionEvent e) {
             if (EngineGamePresentation.current().playing()) return;
             if (Lizzie.frame.commentEditPane.isVisible()) Lizzie.frame.setCommentEditable(false);
-            Lizzie.board.nextMove(true);
+            Lizzie.board.nextMovesOfTheUser(1, true);
             setTxtUnfocuse();
           }
         });
@@ -1397,7 +1397,7 @@ public class BottomToolbar extends JPanel {
           public void actionPerformed(ActionEvent e) {
             if (EngineGamePresentation.current().startingOrPlaying()) return;
             if (Lizzie.frame.commentEditPane.isVisible()) Lizzie.frame.setCommentEditable(false);
-            Lizzie.frame.lastMove();
+            Lizzie.board.nextMovesOfTheUser(Integer.MAX_VALUE, true);
             setTxtUnfocuse();
           }
         });

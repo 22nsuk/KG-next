@@ -3878,7 +3878,7 @@ public class Menu extends JMenuBar {
     jumpToLast.addActionListener(
         new ActionListener() {
           public void actionPerformed(ActionEvent e) {
-            Lizzie.frame.lastMove();
+            Lizzie.board.nextMovesOfTheUser(Integer.MAX_VALUE, true);
           }
         });
     editMenu.add(jumpToLast);

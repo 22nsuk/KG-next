@@ -341,6 +341,7 @@ public final class HumanSlGameController {
         configurePlayerNames();
       }
       configureAnalysisVisuals();
+      Lizzie.board.beginLineOfTheGame();
       Lizzie.frame.humanSlGame = this;
       trainingSession.setState(HumanSlTrainingSession.State.PLAYING);
       turnStartedAt = System.currentTimeMillis();

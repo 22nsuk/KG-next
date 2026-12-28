@@ -6390,6 +6390,7 @@ public class LizzieFrame extends JFrame {
   void beginGame(boolean byAnalysis) {
     Leelaz.leaveMoveOfEarlierGame();
     gameHasMoves = false;
+    if (Lizzie.board != null) Lizzie.board.beginLineOfTheGame();
     if (byAnalysis) isAnaPlayingAgainstLeelaz = true;
     else isPlayingAgainstLeelaz = true;
   }
@@ -12629,6 +12630,7 @@ public class LizzieFrame extends JFrame {
               Lizzie.board.placeLinkedListReverse(reStoreMainListHead);
           }
         }
+        Lizzie.board.unmarkLineOfTheGame();
         refresh();
         Lizzie.config.playSound = oriPlaySound;
       }
@@ -12774,9 +12776,9 @@ public class LizzieFrame extends JFrame {
 
   public void addSuggestionAsBranch(BoardRenderer owner) {
     if (!Lizzie.board.getHistory().getCurrentHistoryNode().isMainTrunk()
-        && !Lizzie.board.getHistory().getCurrentHistoryNode().next().isPresent())
-      playCurrentVariation(owner);
-    else owner.addSuggestionAsBranch();
+        && !Lizzie.board.getHistory().getCurrentHistoryNode().next().isPresent()) {
+      if (playCurrentVariation(owner)) Lizzie.board.unmarkLineOfTheGame();
+    } else owner.addSuggestionAsBranch();
     if (Lizzie.leelaz.isPondering()) Lizzie.leelaz.ponder();
   }
 
@@ -18790,6 +18792,11 @@ public class LizzieFrame extends JFrame {
   }
 
   public static void redo(int movesToAdvance) {
+    redo(movesToAdvance, true);
+  }
+
+  /** @param inTheGame whether a game goes before the main line, along which some moves are counted */
+  static void redo(int movesToAdvance, boolean inTheGame) {
     if (Lizzie.frame.isPlayingAgainstLeelaz || Lizzie.frame.isAnaPlayingAgainstLeelaz) {
       return;
     }
@@ -18810,7 +18817,8 @@ public class LizzieFrame extends JFrame {
       }
     }
     if (!EngineGamePresentation.current().startingOrPlaying()) {
-      for (int i = 0; i < movesToAdvance; i++) Lizzie.board.nextMove(false);
+      if (inTheGame) Lizzie.board.nextMovesOfTheUser(movesToAdvance, false);
+      else for (int i = 0; i < movesToAdvance; i++) Lizzie.board.nextMove(false);
       Lizzie.board.clearAfterMove();
       Lizzie.frame.refresh();
     }
@@ -19020,6 +19028,7 @@ public class LizzieFrame extends JFrame {
       // 返回原点
       Lizzie.board.gotoAnyMoveByCoords(coords);
     }
+    Lizzie.board.unmarkLineOfTheGame();
     Lizzie.config.playSound = oriPlaySound;
     Lizzie.board.getHistory().setGameInfo(gameInfo);
   }
