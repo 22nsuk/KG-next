@@ -3,6 +3,7 @@ package featurecat.lizzie.gui;
 import static org.junit.jupiter.api.Assertions.*;
 
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.analysis.EngineManager;
 import featurecat.lizzie.analysis.Leelaz;
 import featurecat.lizzie.rules.Stone;
 import featurecat.lizzie.util.AtomicTextFileWriter;
@@ -100,13 +101,7 @@ public class ContributionLocalClearDesktopTest {
     Lizzie.engineManager.refreshEngineCatalog();
     Leelaz engine = Lizzie.engineManager.engineList.get(index);
     assertEquals(entry.id, engine.savedEntryId);
-    Lizzie.engineManager.switchEngineIfAvailable(index, true);
-    await(
-        () ->
-            Lizzie.leelaz == engine
-                && engine.previewExclusiveGtpLeaseAvailability()
-                    == Leelaz.ExclusiveGtpLeaseAvailability.AVAILABLE);
-    engine.ponder();
+    analyzeWith(engine, index);
     await(() -> read(commands).contains("kata-analyze B"));
     SwingUtilities.invokeAndWait(() -> Lizzie.board.place(3, 3, Stone.BLACK));
     // Observe the new position, not the earlier empty-board analysis, before freezing I/O.
@@ -278,6 +273,26 @@ public class ContributionLocalClearDesktopTest {
     if (component instanceof Container container)
       for (Component child : container.getComponents()) if (containsText(child, text)) return true;
     return false;
+  }
+
+  /**
+   * Switches to {@code engine} and has it analyze. While the switch still waits for the engine to
+   * confirm its board, the engine is not leased either, and what is analyzed or played by then has
+   * the board sent once more, which owns the engine again for a moment.
+   */
+  static void analyzeWith(Leelaz engine, int index) throws Exception {
+    long requested =
+        Lizzie.engineManager.switchEngineTrackedIfAvailable(index, true).orElseThrow().token();
+    await(
+        () -> {
+          var now = Lizzie.engineManager.engineSwitchUiSnapshot(true);
+          return now.token() == requested
+              && now.phase() == EngineManager.EngineSwitchUiPhase.ACTIVE
+              && Lizzie.leelaz == engine
+              && engine.previewExclusiveGtpLeaseAvailability()
+                  == Leelaz.ExclusiveGtpLeaseAvailability.AVAILABLE;
+        });
+    engine.ponder();
   }
 
   static void await(BooleanSupplier condition) throws Exception {
