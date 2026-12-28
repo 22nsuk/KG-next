@@ -3175,10 +3175,10 @@ public class Leelaz {
   }
 
   /**
-   * To be asked wherever this engine would go on with its analysis by itself, as after a window or
-   * after its start. In a game by analysis it leaves the user's turn alone if the user has switched
-   * the thinking off: the game goes on without a search, and this returns true. An analysis that
-   * the user asks for does not come here.
+   * To be asked where this engine would go on with its analysis by itself, as after a window or
+   * after a switch to it. In a game by analysis it leaves the user's turn alone if the user has
+   * switched the thinking off: the game goes on without a search, and this returns true. An
+   * analysis that the user asks for does not come here.
    */
   public boolean restsOnTheUsersTurn() {
     if (!isLeftToTheUser()) return false;
@@ -3382,22 +3382,8 @@ public class Leelaz {
   }
 
   void resumeClosedEngineAfterBoardSynchronization(boolean resumePonder) {
-    initializeAfterRestart(resumePonder);
-  }
-
-  private void initializeAfterRestart(boolean resumePonder) {
-    boolean rests =
-        resumePonder
-            && this == Lizzie.leelaz
-            && isLeftToTheUser()
-            && !Lizzie.config.notStartPondering
-            && !Lizzie.frame.isUserAnalysisPaused();
     Lizzie.initializeAfterVersionCheck(
-        false, this, resumePonder && !rests, startupPrimaryEngineGeneration);
-    if (!rests) return;
-    // The next analysis that is asked for finds out what this process can do.
-    moveFocusProbeRequestedBinding = currentReaderStreamBinding();
-    if (!restsOnTheUsersTurn()) ponderIfAnalysisControlAllows();
+        false, this, resumePonder, startupPrimaryEngineGeneration);
   }
 
   void bindCurrentPrimaryEngineGeneration() {
@@ -3412,7 +3398,8 @@ public class Leelaz {
   }
 
   void initializeAfterExplicitRestartBoardSynchronization(boolean resumePonder) {
-    initializeAfterRestart(resumePonder);
+    Lizzie.initializeAfterVersionCheck(
+        false, this, resumePonder, startupPrimaryEngineGeneration);
   }
   void completeSecondaryExplicitRestartBoardSynchronization() {
     notPondering();

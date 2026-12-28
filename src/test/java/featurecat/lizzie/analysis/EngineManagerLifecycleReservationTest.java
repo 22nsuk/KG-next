@@ -9780,10 +9780,8 @@ class EngineManagerLifecycleReservationTest {
    */
   @ParameterizedTest
   @CsvSource({
-    "begun, false", "switched, false", "restarted, false", "died, false", "back, false",
-    "again, false", "scored, false",
-    "begun, true", "switched, true", "restarted, true", "died, true", "back, true", "again, true",
-    "scored, true"
+    "begun, false", "switched, false", "back, false", "again, false", "scored, false",
+    "begun, true", "switched, true", "back, true", "again, true", "scored, true"
   })
   void theUsersTurnIsLeftAloneInAGameByAnalysis(
       String how, boolean think, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
@@ -9811,12 +9809,11 @@ class EngineManagerLifecycleReservationTest {
         plays(game, 2, 2, "R4");
         thinksOnTheUsersTurn(game, think);
         switch (how) {
-          case "switched", "restarted", "died" -> {
-            Object before = front.engineIncarnationToken();
+          case "switched" -> {
             startAgain(game, how);
             awaitCondition(
                 () ->
-                    (Lizzie.leelaz != front || front.engineIncarnationToken() != before)
+                    Lizzie.leelaz != front
                         && Lizzie.leelaz.isLoaded()
                         && Lizzie.leelaz.isLifecycleFree()
                         && !Lizzie.board.isEngineAlignmentPending(),
