@@ -3166,9 +3166,41 @@ public class Leelaz {
 
   /** The search of an analysis game that begins: always, or only for a move of the engine. */
   public void startSearchOfAnalysisGame() {
+    boolean searches = isPondering;
     if (Lizzie.config.UsePureNetInGame && !isheatmap) toggleHeatmap(false);
     Pondering();
+    // The analysis from before the game would go on.
+    if (searches && !searchesNowInAnalysisGame()) nameCmd();
     if (searchesNowInAnalysisGame()) ponder();
+  }
+
+  /**
+   * To be asked wherever this engine would go on with its analysis by itself, as after a window or
+   * after its start. In a game by analysis it leaves the user's turn alone if the user has switched
+   * the thinking off: the game goes on without a search, and this returns true. An analysis that
+   * the user asks for does not come here.
+   */
+  public boolean restsOnTheUsersTurn() {
+    if (!isLeftToTheUser()) return false;
+    boolean searches = isPondering;
+    Pondering();
+    if (searches) nameCmd();
+    // The user may have moved meanwhile, and that move is to be answered.
+    return isLeftToTheUser();
+  }
+
+  private static boolean isLeftToTheUser() {
+    return Lizzie.board != null && isLeftToTheUser(Lizzie.board.getHistory().isBlacksTurn());
+  }
+
+  /** Not on a board that is recognised on the screen: that does not say who the user is. */
+  private static boolean isLeftToTheUser(boolean blacksTurn) {
+    return Lizzie.config != null
+        && !Lizzie.config.playponder
+        && Lizzie.frame != null
+        && Lizzie.frame.isGameByAnalysis()
+        && !Lizzie.frame.syncBoard
+        && Lizzie.frame.playerIsBlack == blacksTurn;
   }
 
   private static boolean searchesNowInAnalysisGame() {
@@ -3350,8 +3382,22 @@ public class Leelaz {
   }
 
   void resumeClosedEngineAfterBoardSynchronization(boolean resumePonder) {
+    initializeAfterRestart(resumePonder);
+  }
+
+  private void initializeAfterRestart(boolean resumePonder) {
+    boolean rests =
+        resumePonder
+            && this == Lizzie.leelaz
+            && isLeftToTheUser()
+            && !Lizzie.config.notStartPondering
+            && !Lizzie.frame.isUserAnalysisPaused();
     Lizzie.initializeAfterVersionCheck(
-        false, this, resumePonder, startupPrimaryEngineGeneration);
+        false, this, resumePonder && !rests, startupPrimaryEngineGeneration);
+    if (!rests) return;
+    // The next analysis that is asked for finds out what this process can do.
+    moveFocusProbeRequestedBinding = currentReaderStreamBinding();
+    if (!restsOnTheUsersTurn()) ponderIfAnalysisControlAllows();
   }
 
   void bindCurrentPrimaryEngineGeneration() {
@@ -3366,8 +3412,7 @@ public class Leelaz {
   }
 
   void initializeAfterExplicitRestartBoardSynchronization(boolean resumePonder) {
-    Lizzie.initializeAfterVersionCheck(
-        false, this, resumePonder, startupPrimaryEngineGeneration);
+    initializeAfterRestart(resumePonder);
   }
   void completeSecondaryExplicitRestartBoardSynchronization() {
     notPondering();
@@ -27089,7 +27134,9 @@ public class Leelaz {
     synchronized (this) {
       boolean continuePonderAfterUndo = isPondering();
       sendCommand("undo");
-      if (continuePonderAfterUndo)
+      if (continuePonderAfterUndo
+          && !isLeftToTheUser(
+              addPlayer ? blackToPlay : Lizzie.board.getHistory().isBlacksTurn()))
         if (Lizzie.config.isAutoAna
             || ((Lizzie.config.analyzeBlack && Lizzie.board.getHistory().isBlacksTurn())
                 || (Lizzie.config.analyzeWhite && !Lizzie.board.getHistory().isBlacksTurn())))

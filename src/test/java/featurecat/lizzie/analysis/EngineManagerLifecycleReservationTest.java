@@ -9775,6 +9775,91 @@ class EngineManagerLifecycleReservationTest {
   }
 
   /**
+   * The user has switched off the thinking on the own turn. Whatever has the engine go on by itself
+   * keeps to that in a game by analysis, and the engine still searches on its own turn.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "begun, false", "switched, false", "restarted, false", "died, false", "back, false",
+    "again, false", "scored, false",
+    "begun, true", "switched, true", "restarted, true", "died, true", "back, true", "again, true",
+    "scored, true"
+  })
+  void theUsersTurnIsLeftAloneInAGameByAnalysis(
+      String how, boolean think, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    BottomToolbar previousToolbar = LizzieFrame.toolbar;
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      for (String engine : List.of("A", "C")) {
+        Files.createFile(GameGtpFixture.analysis(game.directory, engine));
+      }
+      Leelaz front = Lizzie.leelaz;
+      SwingUtilities.invokeAndWait(
+          () -> {
+            game.beginsByAnalysis(true);
+            // After "go on from here" the analysis of the shown board is still at work.
+            if (!how.equals("begun")) front.togglePonder();
+            Lizzie.config.playponder = think;
+            Lizzie.frame.allowPlaceStone = true;
+          });
+      awaitCondition(
+          () -> game.lastTold(front).contains("analyze") == how.equals("begun"),
+          game::toString,
+          15);
+      SwingUtilities.invokeAndWait(front::startSearchOfAnalysisGame);
+      thinksOnTheUsersTurn(game, think);
+      if (!how.equals("begun")) {
+        plays(game, 2, 2, "R4");
+        thinksOnTheUsersTurn(game, think);
+        switch (how) {
+          case "switched", "restarted", "died" -> {
+            Object before = front.engineIncarnationToken();
+            startAgain(game, how);
+            awaitCondition(
+                () ->
+                    (Lizzie.leelaz != front || front.engineIncarnationToken() != before)
+                        && Lizzie.leelaz.isLoaded()
+                        && Lizzie.leelaz.isLifecycleFree()
+                        && !Lizzie.board.isEngineAlignmentPending(),
+                game::toString,
+                15);
+            game.awaitEverywhere(PairGame.shown());
+          }
+          case "back" -> SwingUtilities.invokeAndWait(() -> Lizzie.board.goToMoveNumber(0));
+          case "again" -> SwingUtilities.invokeAndWait(Lizzie.frame::refreshCurrentMove);
+          default ->
+              SwingUtilities.invokeAndWait(
+                  () -> {
+                    Lizzie.frame.ponderStatusBeforeScore = true;
+                    Lizzie.leelaz.togglePonder();
+                    Lizzie.frame.endFinalScore();
+                  });
+        }
+        thinksOnTheUsersTurn(game, think);
+      }
+      assertTrue(Lizzie.leelaz.isPondering(), "the game goes on");
+      plays(game, 4, 4, "Q3");
+      thinksOnTheUsersTurn(game, think);
+    } finally {
+      LizzieFrame.toolbar = previousToolbar;
+    }
+  }
+
+  private static void plays(PairGame game, int x, int y, String answer) throws Exception {
+    game.userPlays(x, y);
+    game.awaitAnalysisAfter(
+        Lizzie.leelaz.oriEnginename, "B " + Board.convertCoordinatesToName(x, y));
+    game.replies(Lizzie.leelaz.oriEnginename, answer);
+    awaitCondition(() -> PairGame.shown().contains(answer + "=W"), game::toString, 15);
+  }
+
+  private static void thinksOnTheUsersTurn(PairGame game, boolean think) throws Exception {
+    awaitCondition(
+        () -> game.lastTold(Lizzie.leelaz).contains("analyze") == think, game::toString, 15);
+    Thread.sleep(300L);
+    assertEquals(think, game.lastTold(Lizzie.leelaz).contains("analyze"), game::toString);
+  }
+
+  /**
    * What the user does while the engine gets its parameters and then the board counts, not whether
    * it analyzed before.
    */

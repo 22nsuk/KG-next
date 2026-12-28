@@ -569,8 +569,8 @@ public class SetAiTimes extends JDialog {
     } catch (Exception ex) {
       LizzieFrame.toolbar.chkAutoPlayFirstPlayouts.setSelected(false);
     }
-    if (Lizzie.frame.isAnaPlayingAgainstLeelaz || Lizzie.leelaz.isPondering())
-      Lizzie.leelaz.ponder();
+    if ((Lizzie.frame.isAnaPlayingAgainstLeelaz || Lizzie.leelaz.isPondering())
+        && !Lizzie.leelaz.restsOnTheUsersTurn()) Lizzie.leelaz.ponder();
     return true;
   }
 
