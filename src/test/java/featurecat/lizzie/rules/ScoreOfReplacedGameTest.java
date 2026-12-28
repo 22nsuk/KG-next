@@ -525,12 +525,12 @@ class ScoreOfReplacedGameTest {
 
   /** No engine is the primary while a failed change brings the one before back, or after it. */
   @ParameterizedTest
-  @CsvSource({"before the score, false", "during the score, false", "during the score, true"})
-  void aScoreNeedsNoEngine(String leaves, boolean pondering) throws Exception {
+  @ValueSource(booleans = {false, true})
+  void aScoreGoesOnWhenItsEngineLeaves(boolean pondering) throws Exception {
     env.board().place(2, 2, Stone.BLACK);
     var engine = RulesLayerTestHarness.allocate(PonderingEngine.class);
     engine.pondering = pondering;
-    Lizzie.leelaz = leaves.startsWith("before") ? null : engine;
+    Lizzie.leelaz = engine;
     frame.afterTheCheck = () -> {};
     SwingUtilities.invokeAndWait(() -> {
       frame.toggleScoreMode();
@@ -543,6 +543,62 @@ class ScoreOfReplacedGameTest {
       env.board().place(3, 3, Stone.WHITE);
     });
     assertEquals(Stone.WHITE, env.board().getStones()[Board.getIndex(3, 3)]);
+  }
+
+  /** Nobody knows the rules then, and the points would be wrong without a word. */
+  @Test
+  void noScoreBeginsWithoutAnEngine() throws Exception {
+    env.board().place(2, 2, Stone.BLACK);
+    Lizzie.leelaz = null;
+    frame.afterTheCheck = () -> {};
+    frame.ponderStatusBeforeScore = true;
+    SwingUtilities.invokeAndWait(frame::toggleScoreMode);
+
+    assertFalse(frame.isInScoreMode);
+    assertSame(null, env.board().boardGroupInfo);
+    assertTrue(frame.ponderStatusBeforeScore);
+    assertEquals(0, frame.started);
+    SwingUtilities.invokeAndWait(() -> env.board().place(3, 3, Stone.WHITE));
+    assertEquals(Stone.WHITE, env.board().getStones()[Board.getIndex(3, 3)]);
+  }
+
+  /** The rules of the engine give White points for the handicap stones, with and without it. */
+  @ParameterizedTest
+  @CsvSource({
+    "leaves, 4", "leaves and is counted again, 4", "leaves and comes back, 4",
+    "tells no rules, 4", "gets other rules, 3", "has no such rules, 0"
+  })
+  void theScoreOfAHandicapGameKeepsItsRules(String engineDoes, int bonus) throws Exception {
+    for (int[] stone : new int[][] {{2, 2}, {6, 6}, {2, 6}, {6, 2}}) {
+      env.board().place(stone[0], stone[1], Stone.BLACK);
+    }
+    env.board().place(4, 4, Stone.WHITE);
+    var engine = RulesLayerTestHarness.allocate(PonderingEngine.class);
+    engine.recentRulesLine = "= {\"whiteHandicapBonus\":\"N\"}";
+    Lizzie.leelaz = engine;
+    frame.afterTheCheck = () -> {};
+    SwingUtilities.invokeAndWait(() -> {
+      frame.startFinalScore();
+      ScoreTally first = env.board().boardGroupInfo.scoreResult.shown();
+      assertEquals(4, first.handicapBonus());
+      switch (engineDoes) {
+        case "tells no rules" -> engine.recentRulesLine = null;
+        case "gets other rules" ->
+            engine.recentRulesLine = "= {\"whiteHandicapBonus\":\"N-1\"}";
+        case "has no such rules" -> engine.recentRulesLine = "";
+        default -> Lizzie.leelaz = null;
+      }
+      if (engineDoes.endsWith("again")) click("btnRecalculate");
+      env.board().toggleDeadStoneOrEmptyPoint(4, 4);
+      ScoreTally marked = env.board().boardGroupInfo.scoreResult.shown();
+      assertEquals(bonus, marked.handicapBonus());
+      assertEquals(1, marked.blackCaptures());
+      if (engineDoes.endsWith("back")) Lizzie.leelaz = engine;
+      env.board().toggleDeadStoneOrEmptyPoint(4, 4);
+      ScoreTally last = env.board().boardGroupInfo.scoreResult.shown();
+      assertEquals(first.blackTotal() + 4 - bonus, last.blackTotal());
+      assertEquals(first.whiteTotal(), last.whiteTotal());
+    });
   }
 
   /** A failed opening gives the score back, but not over the score of a game that came between. */

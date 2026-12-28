@@ -19074,15 +19074,19 @@ public class LizzieFrame extends JFrame {
 
   public void startFinalScore() {
     GroupInfo last = Lizzie.board.boardGroupInfo;
+    boolean countsAgain = isInScoreMode;
+    if (!Lizzie.board.countPoints()) {
+      Utils.showMsg(Lizzie.resourceBundle.getString("LizzieFrame.setParamNoEngineHint"));
+      return;
+    }
     if (last != null && last.scoreResult != null) last.scoreResult.setVisible(false);
-    if (!isInScoreMode) ponderStatusBeforeScore = false;
-    Lizzie.board.countPoints();
+    if (!countsAgain) ponderStatusBeforeScore = false;
     showFinalScore();
   }
 
   /** Shows the score that was just counted. Another game may have taken the board since. */
   public void showFinalScore() {
-    // The place of the primary can be empty, and the board has a score then as well.
+    // The engine can leave while the score is on display.
     Leelaz engine = Lizzie.leelaz;
     boolean ponders = engine != null && engine.isPondering();
     // Asked right before the engine command, which must not be sent under the board lock.
