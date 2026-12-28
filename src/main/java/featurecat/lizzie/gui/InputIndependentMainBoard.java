@@ -220,7 +220,7 @@ public class InputIndependentMainBoard implements KeyListener {
         }
         break;
       case VK_SPACE:
-        Lizzie.frame.togglePonderMannul();
+        Lizzie.frame.pressAnalysisKey();
         break;
 
       case VK_L:

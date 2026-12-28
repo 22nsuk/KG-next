@@ -14708,6 +14708,16 @@ public class LizzieFrame extends JFrame {
     Lizzie.frame.refresh();
   }
 
+  /** The user asks for the analysis, or ends it. Two engines that play each other take no notice. */
+  public void pressAnalysisKey() {
+    if (!Lizzie.engineGame.needsItsEngines()) togglePonderMannul();
+  }
+
+  /** The same for the controls that let a game with the user go on. */
+  public void pressAnalysisButton() {
+    if (!Lizzie.engineGame.needsItsEngines()) togglePonderAlone();
+  }
+
   public void togglePonderMannul() {
     if (Lizzie.leelaz == null) {
       if (hasActiveAutomaticQuickAnalysis()) {

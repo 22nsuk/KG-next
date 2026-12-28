@@ -382,6 +382,17 @@ public final class EngineGameModule implements EngineGameControl, EngineGameStat
   }
 
   /**
+   * Whether the engines are in a game, or the next one is still to come. Not in a pause, and not
+   * after the last game either, though that one may still be waiting for its file.
+   */
+  public boolean needsItsEngines() {
+    synchronized (lock) {
+      return (snapshot.startingOrPlaying() && !snapshot.paused())
+          || (snapshot.betweenGames() && pendingSuccessor);
+    }
+  }
+
+  /**
    * Commits resource shutdown only after every accepted completion has confirmed its file save.
    * This shares completion's lock so shutdown cannot pass through the gap before a pending save is
    * installed. No engine resources are stopped here.

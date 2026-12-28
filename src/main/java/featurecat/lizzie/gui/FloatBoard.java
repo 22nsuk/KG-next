@@ -164,7 +164,7 @@ public class FloatBoard extends JDialog {
     btnStopGo.addActionListener(
         new ActionListener() {
           public void actionPerformed(ActionEvent e) {
-            Lizzie.frame.togglePonderAlone();
+            Lizzie.frame.pressAnalysisButton();
           }
         });
     btnStopGo.setFocusable(false);
@@ -306,7 +306,7 @@ public class FloatBoard extends JDialog {
               toggleHide();
             }
             if (e.getKeyCode() == KeyEvent.VK_SPACE) {
-              Lizzie.frame.togglePonderMannul();
+              Lizzie.frame.pressAnalysisKey();
             }
           }
         });
