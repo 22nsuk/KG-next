@@ -4080,7 +4080,7 @@ class EngineManagerLifecycleReservationTest {
       assertEquals(user.equals("begins another"), isAGamePlayed());
       if (isAGamePlayed()) {
         userPlaysNext(2, 2);
-        theEngineGoesOn(game, kind, null);
+        theEngineGoesOn(game, kind, "C17");
       }
       assertEquals(0, frame.positionFailures);
     } finally {
