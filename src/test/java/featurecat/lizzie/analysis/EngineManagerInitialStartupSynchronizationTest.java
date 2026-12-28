@@ -6332,6 +6332,40 @@ class EngineManagerInitialStartupSynchronizationTest {
     }
   }
 
+  /** Whoever has the engine by then, but only from the process that was asked. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aLateReplyToAStartCountsUnlessItsProcessWasReplaced(boolean replaced) throws Exception {
+    try (StartupTestEnvironment env = StartupTestEnvironment.open()) {
+      Leelaz engine = new Leelaz("");
+      ByteArrayOutputStream output = new ByteArrayOutputStream();
+      installRestartBootstrapBinding(engine, output);
+      env.publish(engine, boardWithHistory(emptyRootHistory(0)));
+      engine.started = true;
+      engine.isLoaded = true;
+      Object asked = getLeelazField(engine, "readerStreamBinding");
+      engine
+          .withCurrentRestartBootstrapReceipt(() -> engine.sendCommand("list_commands"))
+          .run();
+      assertEquals("list_commands", output.toString(StandardCharsets.UTF_8).trim());
+      Method release =
+          Leelaz.class.getDeclaredMethod("endExclusiveGtpLifecycleTransition", Object.class);
+      release.setAccessible(true);
+      release.invoke(engine, getLeelazField(engine, "exclusiveGtpLifecycleOwner"));
+      try (var next = engine.beginExclusiveGtpLifecycleReservation()) {
+        assertNotNull(next);
+        if (replaced) engine.installFreshCommandOutputForTest(new ByteArrayOutputStream());
+        Method reply =
+            Leelaz.class.getDeclaredMethod(
+                "processCommandResponseLine", String.class, asked.getClass());
+        reply.setAccessible(true);
+        reply.invoke(engine, "= protocol_version", asked);
+        engine.dispatchReaderLineForTest("");
+      }
+      assertEquals(!replaced, engine.isRulesCapabilityDiscoveryComplete());
+    }
+  }
+
   @Test
   void staleRestartBootstrapReceiptAfterDequeueSettlesAndRetiresCount() throws Exception {
     try (StartupTestEnvironment env = StartupTestEnvironment.open()) {
