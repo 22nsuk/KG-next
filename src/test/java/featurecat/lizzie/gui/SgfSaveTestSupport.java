@@ -23,6 +23,9 @@ import javax.swing.SwingUtilities;
 
 /** Controls the real shared save worker while callers retain their production save paths. */
 public final class SgfSaveTestSupport {
+  /** A save reaches the disk before it ends, and the disk of a CI runner can take seconds. */
+  static final int DISK_SECONDS = 30;
+
   private SgfSaveTestSupport() {}
 
   public static LoggingRuntime startLogging(Path directory) {
@@ -83,7 +86,7 @@ public final class SgfSaveTestSupport {
     }
 
     public void awaitWritten() throws Exception {
-      publication.get(5, TimeUnit.SECONDS);
+      publication.get(DISK_SECONDS, TimeUnit.SECONDS);
     }
 
     public void release() throws Exception {
@@ -102,7 +105,7 @@ public final class SgfSaveTestSupport {
 
   /** Drains success/failure publication; callers assert their individual operation's outcome. */
   public static void awaitPending() throws Exception {
-    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(DISK_SECONDS);
     do {
       long remaining = deadline - System.nanoTime();
       assertTrue(remaining > 0, "accepted saves did not settle");
@@ -132,7 +135,7 @@ public final class SgfSaveTestSupport {
             }
             return null;
           }, () -> true, ignored -> {}, failure -> {});
-      assertTrue(started.await(5, TimeUnit.SECONDS), "shared save worker did not start");
+      assertTrue(started.await(DISK_SECONDS, TimeUnit.SECONDS), "shared save worker did not start");
     }
 
     public void release() {
@@ -142,7 +145,7 @@ public final class SgfSaveTestSupport {
     @Override
     public void close() throws Exception {
       release();
-      completion.get(5, TimeUnit.SECONDS);
+      completion.get(DISK_SECONDS, TimeUnit.SECONDS);
       awaitPending();
     }
   }

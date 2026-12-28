@@ -41,6 +41,8 @@ public class ScoreResult extends JDialog {
   private ScoreTextLine whiteScore =
       new ScoreTextLine(Lizzie.resourceBundle.getString("ScoreResult.lblWhiteScore"));
   private ScoreTextLine scoreResult = new ScoreTextLine();
+  private ScoreTextLine bonusUnknown =
+      new ScoreTextLine(Lizzie.resourceBundle.getString("ScoreResult.handicapBonusUnknown"));
 
   private JButton btnRecalculate;
   private JButton btnClose;
@@ -144,12 +146,15 @@ public class ScoreResult extends JDialog {
     ScoreTextLine hint = new ScoreTextLine(Lizzie.resourceBundle.getString("ScoreResult.hint"));
     hint.setForeground(new Color(30, 100, 200));
     scoreResult.setOpaque(true);
+    bonusUnknown.setForeground(new Color(160, 40, 0));
+    bonusUnknown.setVisible(false);
 
     int row = 0;
     addScoreLine(hint, row++, new Insets(0, 0, 8, 0));
     addScoreLine(lblRule, row++, new Insets(0, 0, 4, 0));
     addScoreLine(blackScore, row++, new Insets(0, 0, 4, 0));
     addScoreLine(whiteScore, row++, new Insets(0, 0, 8, 0));
+    addScoreLine(bonusUnknown, row++, new Insets(0, 0, 8, 0));
     addScoreLine(scoreResult, row, new Insets(0, 0, 0, 0));
     dialogPane.add(contentPanel, BorderLayout.CENTER);
   }
@@ -276,6 +281,7 @@ public class ScoreResult extends JDialog {
     }
     blackScore.setText(black + "=" + tally.blackTotal());
     whiteScore.setText(white + "+" + tally.komi() + "=" + tally.whiteTotal());
+    bonusUnknown.setVisible(tally.lacksHandicapBonus());
     scoreResult.setText(tally.result());
     int winner = Double.compare(tally.blackTotal(), tally.whiteTotal());
     scoreResult.setBackground(
