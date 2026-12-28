@@ -7602,7 +7602,7 @@ public class LizzieFrame extends JFrame {
           int commentX1 = 0;
           int commentX2 = 0;
 
-          String statusKey = "LizzieFrame.display." + (Lizzie.leelaz.isPondering() ? "on" : "off");
+          String statusKey = "LizzieFrame.display." + (Lizzie.leelaz.isAnalysisOn() ? "on" : "off");
           String statusText =
               Lizzie.resourceBundle.getString(statusKey)
                   + (Lizzie.config.userKnownX
@@ -7623,7 +7623,7 @@ public class LizzieFrame extends JFrame {
           if (Lizzie.leelaz2 != null) {
             weightText2 = statusEngineName(Lizzie.leelaz2);
             String statusKey2 =
-                "LizzieFrame.display." + (Lizzie.leelaz.isPondering() ? "on" : "off");
+                "LizzieFrame.display." + (Lizzie.leelaz.isAnalysisOn() ? "on" : "off");
             String statusText2 = Lizzie.resourceBundle.getString(statusKey2);
             String ponderingText2 =
                 Lizzie.resourceBundle.getString("LizzieFrame.display.pondering");
@@ -9192,7 +9192,7 @@ public class LizzieFrame extends JFrame {
   }
 
   private void drawEngineStatus(Graphics2D g, int x, int statusAreaTop) {
-    String state = "LizzieFrame.display." + (Lizzie.leelaz.isPondering() ? "on" : "off");
+    String state = "LizzieFrame.display." + (Lizzie.leelaz.isAnalysisOn() ? "on" : "off");
     String ponderingText =
         Lizzie.resourceBundle.getString("LizzieFrame.display.pondering")
             + " "
@@ -9978,7 +9978,7 @@ public class LizzieFrame extends JFrame {
     int statusDiam = 10;
     if ((height / 4) < 10) statusDiam = height / 4;
 
-    g.setColor((Lizzie.leelaz != null && Lizzie.leelaz.isPondering()) ? Color.GREEN : Color.RED);
+    g.setColor((Lizzie.leelaz != null && Lizzie.leelaz.isAnalysisOn()) ? Color.GREEN : Color.RED);
     g.fillOval(
         posX - strokeRadius + width / 2 - statusDiam / 2,
         posY + height * 7 / 26 + (diam - statusDiam) / 2,
@@ -11817,7 +11817,9 @@ public class LizzieFrame extends JFrame {
     }
     boolean pk = hasEnginePkTitile && enginePkTitile != null;
     StringBuilder speed = new StringBuilder();
-    if (pk || (!EngineManager.isEmpty && Lizzie.leelaz.isPondering())) speed.append(visitsString);
+    // The title of an engine game stays when it is over, but not the speed of an engine at rest.
+    if ((pk && snapshot.playing()) || (!EngineManager.isEmpty && Lizzie.leelaz.isAnalysisOn()))
+      speed.append(visitsString);
     if (pk || !EngineManager.isEmpty) appendSpeedModelNotice(speed, Lizzie.leelaz);
     String engine = pk || !EngineManager.isEmpty ? Lizzie.leelaz.oriEnginename : "";
     String title =
@@ -14728,6 +14730,7 @@ public class LizzieFrame extends JFrame {
               + unrestoredGuidance);
       return;
     }
+    Lizzie.leelaz.switchOffAfterEngineGame();
     if (shouldPauseFromAnalysisControl()) {
       pauseFromAnalysisControl();
       return;
@@ -14740,6 +14743,7 @@ public class LizzieFrame extends JFrame {
    * the analysis again that the user stops here, and so would a later one in a game by analysis.
    */
   public void togglePonderAlone() {
+    Lizzie.leelaz.switchOffAfterEngineGame();
     boolean stops = Lizzie.leelaz.isPondering();
     if (stops && (isGameByAnalysis() || Lizzie.board.hasPendingRestorePonder())) {
       pauseFromAnalysisControl();

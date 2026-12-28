@@ -158,7 +158,7 @@ public class FloatBoard extends JDialog {
     }
 
     btnStopGo = new JButton();
-    if (Lizzie.leelaz.isPondering()) btnStopGo.setIcon(toStop);
+    if (Lizzie.leelaz.isAnalysisOn()) btnStopGo.setIcon(toStop);
     else btnStopGo.setIcon(toPlay);
     btnStopGo.setContentAreaFilled(false);
     btnStopGo.addActionListener(
@@ -879,7 +879,7 @@ public class FloatBoard extends JDialog {
       setButton();
     }
     this.boardType = boardType;
-    if (Lizzie.leelaz.isPondering()) btnStopGo.setIcon(toStop);
+    if (Lizzie.leelaz.isAnalysisOn()) btnStopGo.setIcon(toStop);
     else btnStopGo.setIcon(toPlay);
     if (!isVisible()) {
       setVisible(true);

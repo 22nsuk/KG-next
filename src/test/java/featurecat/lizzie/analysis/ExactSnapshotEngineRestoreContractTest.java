@@ -2877,7 +2877,7 @@ class ExactSnapshotEngineRestoreContractTest {
 
       assertEquals("clear_board", commandPayload(output.commands().get(0)));
 
-      setOutputStream(engine, null);
+      setOutputStreamOnceIdle(engine, null);
       triggerQueuedSend(engine, output.commands().get(0));
 
       restoreThread.join(2000L);
@@ -3779,6 +3779,21 @@ class ExactSnapshotEngineRestoreContractTest {
     engine.installCommandOutputForTest(stream);
   }
 
+  /** An output records a command before its writer is done, and only an idle one is replaced. */
+  private static void setOutputStreamOnceIdle(Leelaz engine, OutputStream stream)
+      throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+    while (true) {
+      try {
+        setOutputStream(engine, stream);
+        return;
+      } catch (IllegalStateException busy) {
+        if (System.nanoTime() >= deadline) throw busy;
+        Thread.sleep(5L);
+      }
+    }
+  }
+
   private static void invokeResponseHandlerForLine(Leelaz engine, String line) {
     engine.runPendingResponseHandlerForTest(line);
   }
@@ -4537,6 +4552,8 @@ class ExactSnapshotEngineRestoreContractTest {
       Lizzie.gtpConsole = allocate(SilentGtpConsole.class);
       Lizzie.leelaz = null;
       Lizzie.leelaz2 = null;
+      // As in the application, the board has a game before an engine can tell its rules.
+      Lizzie.board.setHistory(new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE)));
       return harness;
     }
 

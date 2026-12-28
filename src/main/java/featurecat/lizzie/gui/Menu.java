@@ -10820,6 +10820,7 @@ public class Menu extends JMenuBar {
               }
               BottomToolbar toolbar = LizzieFrame.toolbar;
               updateAnalysisToolbarButton(toolbar == null ? null : toolbar.analyse, isPondering);
+              if (toolbar != null) toolbar.updateDetailAnalysisButton(isPondering);
             }
             if (Lizzie.config.isDoubleEngineMode() && Lizzie.leelaz2 == null)
               engineMenu2.setIcon(ready2);

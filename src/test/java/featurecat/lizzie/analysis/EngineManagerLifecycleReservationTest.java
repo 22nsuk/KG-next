@@ -9131,7 +9131,7 @@ class EngineManagerLifecycleReservationTest {
         case "lets it analyze" ->
             SwingUtilities.invokeAndWait(
                 () -> {
-                  if (Lizzie.leelaz.isPondering()) Lizzie.frame.togglePonderMannul();
+                  if (Lizzie.leelaz.isAnalysisOn()) Lizzie.frame.togglePonderMannul();
                   Lizzie.frame.togglePonderMannul();
                 });
         default -> theUser(game, user);
@@ -9212,6 +9212,7 @@ class EngineManagerLifecycleReservationTest {
     "C, false, steps back and space, true", "C, false, clears it and space, true",
     "C, false, space and off, false", "C, false, button and off, false",
     "A, true, button and off, false",
+    "C, false, space and off and again, true", "A, false, button and off and again, true",
     "C, false, nothing, false", "C, true, nothing, false", "A, false, nothing, false",
     "A, true, nothing, false"
   })
@@ -9235,12 +9236,15 @@ class EngineManagerLifecycleReservationTest {
                 : Lizzie.frame::togglePonderMannul;
         SwingUtilities.invokeAndWait(
             () -> {
-              if (front.isPondering()) presses.run();
+              if (front.isAnalysisOn()) presses.run();
               presses.run();
-              if (user.endsWith("off")) presses.run();
+              if (user.contains("off")) presses.run();
+              if (user.endsWith("again")) presses.run();
             });
         assertEquals(analyzes, front.isPondering());
+        assertEquals(analyzes, front.isAnalysisOn());
       }
+      assertFalse(EngineManager.isEngineGameWoundUp());
       Thread.sleep(200L);
       Files.delete(hold);
       awaitCondition(EngineManager::isEngineGameWoundUp, game::toString, 15);
@@ -9252,6 +9256,7 @@ class EngineManagerLifecycleReservationTest {
           () -> "told last " + game.lastTold(front) + ", " + game,
           10);
       if (!user.equals("nothing")) assertEquals(analyzes, front.isPondering());
+      assertEquals(analyzes, front.isAnalysisOn());
       assertEquals(0, ((PairGameFrame) Lizzie.frame).restoreFailures);
     }
   }
@@ -9270,13 +9275,375 @@ class EngineManagerLifecycleReservationTest {
     else game.awaitAnalysisAfter("A", "W Q16");
     Path hold = GameGtpFixture.hold(game.directory, ended);
     Files.writeString(hold, "");
-    processOf(game.created.get(ended)).destroyForcibly().waitFor();
+    Leelaz engine = game.created.get(ended);
+    Process killed = processOf(engine);
+    killed.destroyForcibly().waitFor();
     awaitCondition(EngineManager::hasDeferredEngineGameRecoveryGateForTest, game::toString, 15);
     awaitCondition(() -> Lizzie.leelaz == game.created.get("C"), game::toString, 15);
     game.presses("stopGame");
     awaitCondition(
         () -> !featurecat.lizzie.gui.EngineGameDesktop.batchActive(), game::toString, 15);
+    // The analysis is switched off when the app clears the old process away.
+    awaitCondition(
+        () -> {
+          Process started = processOfOrNull(engine);
+          return started != null && started != killed;
+        },
+        game::toString,
+        15);
     return hold;
+  }
+
+  /**
+   * The engines rest after a game between them, and it shows: one press starts the analysis. It also
+   * goes on with the next position that the user looks at, and with the next engine.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "true, waits, false", "false, waits, false",
+    "true, presses space, true", "false, presses space, true",
+    "true, uses the floating board, true", "false, uses the floating board, true",
+    "true, presses space twice, false", "false, presses space twice, false",
+    "true, presses space twice and steps back, false",
+    "true, uses the floating board twice, false",
+    "true, steps back, true", "false, steps back, true",
+    "true, switches the engine, true", "false, switches the engine, true"
+  })
+  void theAnalysisIsShownAsOffAfterAnEngineGameUntilTheUserGoesOn(
+      boolean endsByItself,
+      String user,
+      boolean analyzes,
+      @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      restsAfterAnEngineGame(game, endsByItself);
+      assertFalse(showsTheAnalysis());
+      Leelaz front = Lizzie.leelaz;
+      if (user.startsWith("waits")) Thread.sleep(300L);
+      if (user.startsWith("presses") || user.startsWith("uses")) {
+        Runnable press =
+            user.startsWith("presses")
+                ? Lizzie.frame::togglePonderMannul
+                : Lizzie.frame::togglePonderAlone;
+        SwingUtilities.invokeAndWait(press);
+        if (user.contains("twice")) {
+          awaitTheAnalysis(game, true);
+          SwingUtilities.invokeAndWait(press);
+          awaitTheAnalysis(game, false);
+        }
+      }
+      if (user.endsWith("steps back")) takeBack(1);
+      if (user.startsWith("switches")) {
+        int next = front == game.created.get("A") ? 2 : 0;
+        SwingUtilities.invokeAndWait(() -> game.pair.manager.switchEngine(next, true));
+        awaitCondition(() -> Lizzie.leelaz != front, game::toString, 15);
+      }
+      if (!analyzes) Thread.sleep(300L);
+      awaitTheAnalysis(game, analyzes);
+      game.awaitEverywhere(PairGame.shown());
+    }
+  }
+
+  /**
+   * The analysis is only shown as off then. What stops it for a while or lets it go on finds it
+   * switched on: it does not start again behind a new game or another analysis.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "begins a game, false", "begins a game with the coach, false",
+    "analyzes with another engine and steps back, false", "saves in a window, true",
+    "rotates the board, true", "takes an edit back, true", "changes the komi, true",
+    "adds a secondary, true"
+  })
+  void whatTheUserBeginsAfterAnEngineGameFindsTheAnalysisSwitchedOn(
+      String user, boolean analyzes, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    BottomToolbar previousToolbar = LizzieFrame.toolbar;
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      LizzieFrame.menu.txtKomi = new javax.swing.JTextField();
+      Lizzie.config.playponder = false;
+      Lizzie.config.genmoveGameNoTime = true;
+      restsAfterAnEngineGame(game, true);
+      Leelaz front = Lizzie.leelaz;
+      switch (user) {
+        case "begins a game" -> {
+          OpenNewGameDialog dialog = OpenNewGameDialog.with(front);
+          dialog.isOpened();
+          dialog.isClosed(false);
+          awaitCondition(() -> Lizzie.frame.allowPlaceStone, game::toString, 15);
+        }
+        case "begins a game with the coach" ->
+            SwingUtilities.invokeAndWait(
+                () -> {
+                  try {
+                    Method pause =
+                        Class.forName("featurecat.lizzie.gui.ForegroundAnalysisPause")
+                            .getDeclaredMethod("pauseCurrent");
+                    pause.setAccessible(true);
+                    pause.invoke(null);
+                  } catch (ReflectiveOperationException failure) {
+                    throw new AssertionError(failure);
+                  }
+                  Lizzie.board.clear(false);
+                });
+        case "analyzes with another engine and steps back" -> {
+          AnalysisEngine other = allocate(AnalysisEngine.class);
+          Method pause =
+              AnalysisEngine.class.getDeclaredMethod(
+                  "pauseForegroundAnalysisForRequest", boolean.class);
+          pause.setAccessible(true);
+          pause.invoke(other, true);
+          takeBack(1);
+        }
+        case "saves in a window" ->
+            SwingUtilities.invokeAndWait(
+                () -> {
+                  assertTrue(front.isPondering());
+                  front.togglePonder();
+                  assertFalse(front.isPondering());
+                  front.togglePonder();
+                });
+        case "rotates the board" ->
+            SwingUtilities.invokeAndWait(() -> Lizzie.board.SpinAndMirror(1));
+        case "takes an edit back" ->
+            SwingUtilities.invokeAndWait(
+                () -> {
+                  Lizzie.board.saveListForEdit();
+                  Lizzie.board.addStone(9, 9, Stone.BLACK);
+                  Lizzie.board.cleanedit();
+                });
+        case "changes the komi" -> game.pair.chooseKomi(5.5);
+        case "adds a secondary" -> {
+          game.pair.choose("B", false);
+          awaitCondition(
+              () -> game.lastTold(game.created.get("B")).contains("analyze"), game::toString, 15);
+        }
+        default -> throw new IllegalArgumentException(user);
+      }
+      if (!analyzes) Thread.sleep(700L);
+      awaitTheAnalysis(game, analyzes);
+    } finally {
+      LizzieFrame.toolbar = previousToolbar;
+    }
+  }
+
+  /** The engine that moves second has rested since the last game, and nobody has asked it since. */
+  @Test
+  void theNextEngineGameIsShownToBeAnalyzedByBothEngines(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      restsAfterAnEngineGame(game, false);
+      int before = game.told("C", "play B C17").size();
+      game.startsAnEngineGame(false, start -> start.secondVisits(1000));
+      game.enginesPlay(List.of("C17"), 0, () -> null);
+      awaitCondition(() -> game.told("C", "play B C17").size() > before, game::toString, 15);
+      game.awaitAnalysisAfter("C", "B C17");
+      // Too few visits for a move: the engine in front is the one that thinks, and goes on.
+      game.replies("C", "Q16");
+      awaitCondition(() -> Lizzie.leelaz == game.created.get("C"), game::toString, 15);
+      awaitTheAnalysis(game, true);
+    }
+  }
+
+  @Test
+  void theNextEngineGameOfAMatchIsAnalyzedByBothEngines(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      game.pair.manager.saveWriter = (path, text, sgf) -> {};
+      game.startsAnEngineGame(false, start -> start.batch(true).batchLimit(2));
+      game.enginesPlay(List.of("C17", "Q16", "D16", "pass", "pass"), 0, () -> null);
+      awaitCondition(
+          () -> game.isEngineGameOn() && Lizzie.board.getHistory().getMoveNumber() == 0,
+          game::toString,
+          15);
+      game.enginesPlay(List.of("E3"), 0, () -> null);
+      game.awaitAnalysisAfter("C", "B E3");
+      for (String engine : List.of("A", "C")) {
+        assertTrue(game.created.get(engine).isPondering(), engine);
+        assertTrue(game.created.get(engine).isAnalysisOn(), engine);
+      }
+    }
+  }
+
+  /** The button of the toolbar is drawn again on each way out, also if the game never begins. */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "ends by itself", "is stopped", "does not start", "is stopped at its start",
+        "is stopped before the next one"
+      })
+  void theAnalysisButtonStartsTheAnalysisAfterAnEngineGame(
+      String game, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    BottomToolbar previousToolbar = LizzieFrame.toolbar;
+    JFontMenu previousMenu = featurecat.lizzie.gui.Menu.engineMenu;
+    try (PairGame pair = new PairGame(root, "KataGo", null)) {
+      pair.hasTheToolbarOfAnAnalysisGame(true);
+      LizzieFrame.toolbar.analyse = new javax.swing.JButton();
+      featurecat.lizzie.gui.Menu.engineMenu = new JFontMenu();
+      Lizzie.frame.isPlayingAgainstLeelaz = false;
+      Lizzie.leelaz.ponder();
+      awaitCondition(() -> says("BottomToolbar.pauseAnalyse"), pair::toString, 15);
+      List<String> moves = List.of("C17", "Q16", "D16", "pass", "pass");
+      Path hold = GameGtpFixture.hold(pair.directory, "C");
+      switch (game) {
+        case "ends by itself" -> restsAfterAnEngineGame(pair, true);
+        case "is stopped" -> restsAfterAnEngineGame(pair, false);
+        case "does not start" -> {
+          List<String> commands = new ArrayList<>(GameGtpFixture.BASIC_COMMANDS);
+          commands.remove("genmove");
+          commands.add("kata-analyze");
+          Files.write(GameGtpFixture.commands(pair.directory, "C"), commands);
+          pair.startsAnEngineGame(false);
+          awaitCondition(() -> !pair.failedStarts.isEmpty(), pair::toString, 15);
+        }
+        case "is stopped at its start" -> {
+          Files.writeString(hold, "name list_commands");
+          pair.startsAnEngineGame(false);
+          awaitCondition(() -> Lizzie.engineGame.current().starting(), pair::toString, 15);
+          pair.presses("stopGame");
+          Files.deleteIfExists(hold);
+        }
+        case "is stopped before the next one" -> {
+          pair.pair.manager.saveWriter = (path, text, sgf) -> {};
+          pair.startsAnEngineGame(false, start -> start.batch(true).batchLimit(2));
+          int[] cleared = new int[1];
+          pair.enginesPlay(
+              moves,
+              0,
+              () -> {
+                cleared[0] = pair.told("A", "clear_board").size();
+                return Files.writeString(hold, "clear_board");
+              });
+          awaitCondition(
+              () ->
+                  pair.told("A", "clear_board").size() == cleared[0] + 2
+                      && pair.lastTold(pair.created.get("C")).equals("clear_board"),
+              pair::toString,
+              15);
+          pair.presses("stopGame");
+          Files.delete(hold);
+        }
+        default -> throw new IllegalArgumentException(game);
+      }
+      awaitCondition(
+          () ->
+              !featurecat.lizzie.gui.EngineGameDesktop.batchActive()
+                  && EngineManager.isEngineGameWoundUp()
+                  && !Lizzie.leelaz.isAnalysisOn()
+                  && says("BottomToolbar.analyse"),
+          () -> "the button says " + LizzieFrame.toolbar.analyse.getText() + ", " + pair,
+          15);
+    } finally {
+      LizzieFrame.toolbar = previousToolbar;
+      featurecat.lizzie.gui.Menu.engineMenu = previousMenu;
+    }
+  }
+
+  /**
+   * The right click menu asks for some points only, or for all but some, and that analyzes. An
+   * engine that is still being started again takes no such request, and the button stays.
+   */
+  @ParameterizedTest
+  @CsvSource({"allow, false", "avoid, false", "allow, true", "avoid, true"})
+  void theAnalysisButtonFollowsAnAnalysisOfSomePointsAfterAnEngineGame(
+      String type, boolean startsAgain, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    BottomToolbar previousToolbar = LizzieFrame.toolbar;
+    JFontMenu previousMenu = featurecat.lizzie.gui.Menu.engineMenu;
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      game.hasTheToolbarOfAnAnalysisGame(true);
+      LizzieFrame.toolbar.analyse = new javax.swing.JButton();
+      featurecat.lizzie.gui.Menu.engineMenu = new JFontMenu();
+      Path hold = startsAgain ? endsAnEngineThatStartsSlowly(game, true, "C") : null;
+      if (!startsAgain) restsAfterAnEngineGame(game, true);
+      awaitCondition(() -> says("BottomToolbar.analyse"), game::toString, 15);
+      SwingUtilities.invokeAndWait(
+          () -> {
+            if (type.equals("allow")) Lizzie.leelaz.Pondering();
+            Lizzie.leelaz.analyzeAvoid(type, "D4", 1);
+          });
+      if (startsAgain) assertFalse(EngineManager.isEngineGameWoundUp());
+      else
+        awaitCondition(
+            () -> game.lastTold(Lizzie.leelaz).contains(type + " b D4 1"), game::toString, 15);
+      SwingUtilities.invokeAndWait(() -> {});
+      assertEquals(!startsAgain, says("BottomToolbar.pauseAnalyse"), game::toString);
+      if (!startsAgain) assertTrue(showsTheAnalysis());
+      if (startsAgain) Files.delete(hold);
+      awaitCondition(EngineManager::isEngineGameWoundUp, game::toString, 15);
+    } finally {
+      LizzieFrame.toolbar = previousToolbar;
+      featurecat.lizzie.gui.Menu.engineMenu = previousMenu;
+    }
+  }
+
+  private static boolean says(String key) {
+    return Lizzie.resourceBundle.getString(key).equals(LizzieFrame.toolbar.analyse.getText());
+  }
+
+  private static void restsAfterAnEngineGame(PairGame game, boolean endsByItself)
+      throws Exception {
+    game.pair.manager.saveWriter = (path, text, sgf) -> {};
+    game.startsAnEngineGame(false, start -> start.autosave(true));
+    if (endsByItself) {
+      game.enginesPlay(List.of("C17", "Q16", "D16", "pass", "pass"), 0, () -> null);
+    } else {
+      game.enginesPlay(List.of("C17", "Q16"), 0, () -> null);
+      game.awaitAnalysisAfter("A", "W Q16");
+      game.presses("stopGame");
+    }
+    awaitCondition(
+        () ->
+            !featurecat.lizzie.gui.EngineGameDesktop.batchActive()
+                && EngineManager.isEngineGameWoundUp()
+                && !EngineManager.hasUnrestoredEngineGameParameters()
+                && Lizzie.leelaz.isLifecycleFree()
+                && !Lizzie.board.isEngineAlignmentPending(),
+        game::toString,
+        15);
+  }
+
+  /** The engine in front has answered all that it was told, and is shown to do what it does. */
+  private static void awaitTheAnalysis(PairGame game, boolean on) throws InterruptedException {
+    awaitCondition(
+        () ->
+            Lizzie.leelaz.isResponseUpToDate()
+                && !Lizzie.board.isEngineAlignmentPending()
+                && game.lastTold(Lizzie.leelaz).contains("analyze") == on
+                && showsTheAnalysis() == on,
+        () ->
+            "told last " + game.lastTold(Lizzie.leelaz) + ", shown " + showsTheAnalysis() + ", "
+                + game,
+        15);
+  }
+
+  /** The dot between the captured stones is green. */
+  private static boolean showsTheAnalysis() {
+    var image =
+        new java.awt.image.BufferedImage(200, 100, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+    java.awt.Graphics2D graphics = image.createGraphics();
+    try {
+      Method draw =
+          LizzieFrame.class.getDeclaredMethod(
+              "drawCaptured", java.awt.Graphics2D.class, int.class, int.class, int.class,
+              int.class, boolean.class);
+      draw.setAccessible(true);
+      draw.invoke(Lizzie.frame, graphics, 0, 0, 200, 100, true);
+    } catch (ReflectiveOperationException failure) {
+      throw new AssertionError(failure);
+    } finally {
+      graphics.dispose();
+    }
+    boolean green = false;
+    boolean red = false;
+    for (int y = 0; y < 100; y++) {
+      for (int x = 80; x < 120; x++) {
+        green |= image.getRGB(x, y) == java.awt.Color.GREEN.getRGB();
+        red |= image.getRGB(x, y) == java.awt.Color.RED.getRGB();
+      }
+    }
+    assertTrue(green != red, "one dot");
+    return green;
   }
 
   /** The next game of a match has not set any parameters yet when it ends. */

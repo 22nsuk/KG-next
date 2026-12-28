@@ -5673,6 +5673,15 @@ public class EngineManager {
                         Menu.engineMenu.setEnabled(true);
                       }
                     });
+            failure =
+                runEngineGameCleanupStep(
+                    failure,
+                    () -> {
+                      if (LizzieFrame.menu != null && Lizzie.leelaz != null) {
+                        LizzieFrame.menu.toggleEngineMenuStatus(
+                            Lizzie.leelaz.isAnalysisOn(), false);
+                      }
+                    });
             if (failure != null) {
               failure.printStackTrace();
             }
@@ -10269,6 +10278,9 @@ public class EngineManager {
                             transaction.blackIncarnation = blackIncarnation;
                             transaction.whiteIncarnation = whiteIncarnation;
                             transaction.phase = EngineGamePhase.ACTIVE;
+                            // The end of an earlier game no longer counts for either of them.
+                            transaction.blackEngine.userHasMovedOn();
+                            transaction.whiteEngine.userHasMovedOn();
                             activated.set(true);
                           }
                         }));
@@ -16921,6 +16933,7 @@ public class EngineManager {
             + Lizzie.leelaz.oriEnginename);
     changeEngIco(1);
     LizzieFrame.menu.setBtnRankMark();
+    LizzieFrame.menu.toggleEngineMenuStatus(Lizzie.leelaz.isAnalysisOn(), false);
     if (plan != null && canUseCatalog(catalog)) {
       if (catalog.get(plan.whiteIndex()).isKatago || catalog.get(plan.whiteIndex()).isSayuri)
         Lizzie.board.isPkBoardKataW = true;
