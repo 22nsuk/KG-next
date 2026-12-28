@@ -9715,6 +9715,7 @@ class EngineManagerLifecycleReservationTest {
       awaitLatch(asked);
       // The new choice waits for the engine, which the restart can take out of use before that.
       engine.startTimeoutMillis = 3000L;
+      Process restarted = (Process) getLeelazField(engine, "process");
       Lizzie.config.fastChange = true;
       long token = manager.engineSwitchUiSnapshot(true).token();
       SwingUtilities.invokeAndWait(() -> manager.switchEngine(0, true));
@@ -9731,6 +9732,22 @@ class EngineManagerLifecycleReservationTest {
           () -> game.pair.manager.toldOfFailure.contains("A"),
           () -> "told of " + game.pair.manager.toldOfFailure + ", " + game,
           15);
+      awaitCondition(
+          () -> phase(game, true) != EngineManager.EngineSwitchUiPhase.SWITCHING,
+          () -> "still changing, " + game,
+          15);
+      if (phase(game, true) == EngineManager.EngineSwitchUiPhase.FAILED) {
+        // The new choice has failed too. The app then starts the engine it had before, the same
+        // one, but cannot use the new process, and never ends it. That is another defect.
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+        while (getLeelazField(engine, "process") == restarted && System.nanoTime() < until) {
+          Thread.sleep(5L);
+        }
+        Process unused = (Process) getLeelazField(engine, "process");
+        assertNotSame(restarted, unused, () -> "not started, " + game);
+        awaitTheReturnToTheEngineBefore(manager);
+        unused.destroyForcibly();
+      }
       awaitCondition(engine::isLifecycleFree, () -> "still restarting, " + game, 15);
     }
   }
