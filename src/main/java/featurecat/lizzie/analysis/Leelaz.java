@@ -5989,13 +5989,16 @@ public class Leelaz {
         && outputStream == receipt.output;
   }
 
+  /**
+   * A clean handoff retires write authority, not acknowledgements for bytes already sent. They count
+   * whoever has the engine by now: a start lets go of it and takes it again whenever the board has
+   * changed meanwhile, and nobody asks the same process a second time.
+   */
   private boolean isCurrentRestartBootstrapResponseLocked(RestartBootstrapReceipt receipt) {
-    // A clean handoff retires write authority, not acknowledgements for bytes already sent.
     return isCurrentRestartBootstrapReceiptLocked(receipt)
         || (receipt != null
             && receipt.engine == this
             && receipt.completionReleased
-            && !exclusiveGtpLifecycleTransition
             && restartBootstrapAttemptIds.get() == receipt.restartAttempt
             && readerStreamBinding == receipt.binding
             && !receipt.binding.terminated

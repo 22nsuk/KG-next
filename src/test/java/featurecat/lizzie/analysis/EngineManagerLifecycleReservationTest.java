@@ -928,6 +928,61 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /**
+   * The engine has told its name, but not yet its commands, for which a board with rules waits. A
+   * start whose board has changed lets go of the engine and takes it again.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "restart the primary, moves", "restart the primary, takes back", "restart the primary, waits",
+    "switch the primary, moves", "switch the primary, takes back", "switch the primary, waits",
+    "restart the secondary, takes back", "restart the secondary, waits",
+    "replace the secondary, takes back", "replace the secondary, waits"
+  })
+  void aStartGoesOnWhenTheBoardChangesBeforeTheEngineHasListedItsCommands(
+      String change, String action, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    boolean primary = change.endsWith("the primary");
+    for (String name : List.of("A", "B", "C")) takesRules(root, name);
+    try (PairGame game = new PairGame(root, "KataGo", primary ? null : "B")) {
+      readyForARecord(game);
+      Lizzie.config.loadSgfLast = true;
+      SwingUtilities.invokeAndWait(
+          () ->
+              featurecat.lizzie.rules.SGFParser.loadFromString(
+                  "(;SZ[19]KM[7.5]RU[Chinese];B[dd];W[pp];B[dp];W[pd])"));
+      game.awaitEverywhere(PairGame.shown());
+      String name = change.startsWith("restart") ? (primary ? "A" : "B") : "C";
+      Leelaz started = game.created.get(name);
+      Path hold = GameGtpFixture.hold(game.directory, name);
+      int asked = game.told(name, "list_commands").size();
+      Files.writeString(hold, "list_commands");
+      game.change(() -> change(game.pair.manager, change));
+      awaitCondition(
+          () -> game.told(name, "list_commands").size() > asked && started.isLoaded(),
+          game::toString,
+          15);
+      Object start = getLeelazField(started, "restartBootstrapReceipt");
+      assertNotNull(start);
+      if (!action.equals("waits")) {
+        theUser(game, action);
+        awaitCondition(
+            () -> {
+              try {
+                return getLeelazField(started, "restartBootstrapReceipt") != start
+                    && started.hasExclusiveGtpWorkInProgress();
+              } catch (ReflectiveOperationException failure) {
+                throw new AssertionError(failure);
+              }
+            },
+            game::toString);
+      }
+      Files.delete(hold);
+      game.awaitEverywhere(PairGame.shown());
+      assertSame(started, primary ? Lizzie.leelaz : Lizzie.leelaz2);
+      assertTrue(started.isLoaded() && !started.hasExclusiveGtpWorkInProgress());
+    }
+  }
+
   /** The first engine is still starting when the second one has begun. */
   @Test
   void bothEnginesOfASavedListGetTheCommandsOfTheirOwnEntry(
