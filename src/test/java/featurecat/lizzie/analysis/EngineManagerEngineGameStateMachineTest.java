@@ -1473,29 +1473,27 @@ class EngineManagerEngineGameStateMachineTest {
       }
       assertEquals(2.0, kata.pda(white), "no restore was confirmed for Engine 2's aggressiveness");
       String reported = Lizzie.engineGame.parameterRestoreFailure();
+      if (failure.equals("replacement")) {
+        assertNull(reported, "the new process has its own parameters");
+        return;
+      }
       // The participant and the application's own reason are in the user's language.
       String engine2 = Lizzie.resourceBundle.getString("EngineGameParameters.position2");
       String engine1 = Lizzie.resourceBundle.getString("EngineGameParameters.position1");
       assertTrue(reported != null && reported.startsWith(engine2 + ": "), String.valueOf(reported));
       assertFalse(reported.contains(engine1), reported);
       assertFalse(reported.contains("Engine 2"), reported);
-      if (failure.equals("replacement")) {
-        assertEquals(
-            engine2 + ": " + Lizzie.resourceBundle.getString("EngineGameParameters.processChanged"),
-            reported);
-      } else {
-        // The engine's own response is quoted unchanged inside the translated reason.
-        String command =
-            failure.equals("reject")
-                ? "kata-set-params " + new org.json.JSONObject().put(WRN, "0.7")
-                : "kata-set-params " + new org.json.JSONObject().put(PDA, "0.5");
-        String[] reason =
-            java.text.MessageFormat.format(
-                    Lizzie.resourceBundle.getString("EngineGameCommand.rejected"), command, "\0")
-                .split("\0");
-        assertTrue(reported.startsWith(engine2 + ": " + reason[0]), reported);
-        assertTrue(reported.endsWith(" unsupported" + (reason.length > 1 ? reason[1] : "")));
-      }
+      // The engine's own response is quoted unchanged inside the translated reason.
+      String command =
+          failure.equals("reject")
+              ? "kata-set-params " + new org.json.JSONObject().put(WRN, "0.7")
+              : "kata-set-params " + new org.json.JSONObject().put(PDA, "0.5");
+      String[] reason =
+          java.text.MessageFormat.format(
+                  Lizzie.resourceBundle.getString("EngineGameCommand.rejected"), command, "\0")
+              .split("\0");
+      assertTrue(reported.startsWith(engine2 + ": " + reason[0]), reported);
+      assertTrue(reported.endsWith(" unsupported" + (reason.length > 1 ? reason[1] : "")));
     } finally {
       Lizzie.resourceBundle = previousBundle;
     }

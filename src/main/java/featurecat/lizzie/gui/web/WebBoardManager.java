@@ -685,11 +685,14 @@ public class WebBoardManager {
 
   /**
    * Whether the desktop has the engines for a game. One of the engines against each other has them
-   * from its start until it is saved and they have their own parameters back. It cannot begin while
-   * the entry of a trial has the first engine reserved.
+   * from its start until it is saved, wound up and they have their own parameters back. Until it is
+   * wound up, an engine may still name a move for it, which the trial would get. It cannot begin
+   * while the entry of a trial has the first engine reserved.
    */
   private boolean isDesktopPlaying() {
-    return desktopPlayingProbe.getAsBoolean() || EngineGameDesktop.batchActive();
+    return desktopPlayingProbe.getAsBoolean()
+        || EngineGameDesktop.batchActive()
+        || !EngineManager.isEngineGameWoundUp();
   }
 
   private static boolean sameTrialOwner(

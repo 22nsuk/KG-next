@@ -52,6 +52,13 @@ public record GtpCommandText(String payload, int id, String wireId) {
     };
   }
 
+  /** The engine chooses for as long as it likes, and puts what it has chosen on its own board. */
+  boolean asksForAChoice() {
+    return playsGeneratedMove()
+        || verb().equals("fixed_handicap")
+        || verb().equals("place_free_handicap");
+  }
+
   /** KataGo evaluates a search with ownership if any of these asks for it. */
   boolean asksForOwnership() {
     return isAnalyze() && OWNERSHIP_REQUEST.matcher(payload).find();

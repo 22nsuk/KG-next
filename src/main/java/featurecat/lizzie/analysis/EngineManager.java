@@ -268,8 +268,10 @@ public class EngineManager {
   private static final AtomicLong INITIAL_MANAGER_STARTUP_SEQUENCE = new AtomicLong();
   private static volatile InitialManagerStartupAuthority activeInitialManagerStartup;
   private static long engineGameTransactionSequence;
-  private static EngineGameOwnerTransaction activeEngineGameTransaction;
-  private static EngineGameOwnerTransaction retiringEngineGameTransaction;
+  // Written with the lock. engineGameNotWoundUp reads this one, the next one and the recovery batch
+  // without it, so a game that ends is put in the next one before it leaves the one before.
+  private static volatile EngineGameOwnerTransaction activeEngineGameTransaction;
+  private static volatile EngineGameOwnerTransaction retiringEngineGameTransaction;
   private volatile PendingEngineGameSave pendingEngineGameSave;
 
   /** The terminal owner's files and continuation survive IO failure, but never own engine leases. */
@@ -352,7 +354,7 @@ public class EngineManager {
    * gate is installed no successor game may be admitted: the recovery worker owns the exact failed
    * slot/incarnation until it either publishes a replacement incarnation or gives up.
    */
-  private static EngineGameRecoveryBatch activeEngineGameRecoveryBatch;
+  private static volatile EngineGameRecoveryBatch activeEngineGameRecoveryBatch;
   private final ResourceBundle resourceBundle = Lizzie.resourceBundle;
   public static volatile boolean isUpdating = false;
   public volatile List<Leelaz> engineList;
@@ -1982,7 +1984,7 @@ public class EngineManager {
             Leelaz mover = Lizzie.leelaz;
             changeEngIcoForEndPk();
             // The other engine was not told the move that ended the game.
-            if (Lizzie.leelaz != mover) save.board.engineLacksTheBoard(save.history, null);
+            if (Lizzie.leelaz != mover) save.board.engineLacksTheBoard(save.history);
           }
           save.board.sendEndedEngineGame(save.history);
           save.diagnosticVisibility.logFailure(
@@ -3106,7 +3108,7 @@ public class EngineManager {
     Lizzie.frame.removeInput(true);
     LizzieFrame.winrateGraph.resetMaxScoreLead();
     Lizzie.frame.isPlayingAgainstLeelaz = false;
-    Lizzie.frame.isAnaPlayingAgainstLeelaz = false;
+    Lizzie.frame.endGameByAnalysis();
     Leelaz.isGamePaused = false;
     Lizzie.config.isAutoAna = false;
     Lizzie.board.isPkBoard = true;
@@ -8216,6 +8218,8 @@ public class EngineManager {
                   expectedPrimaryGeneration,
                   retainedForegroundLifecycleOwner,
                   deadlineNanos);
+          // From here on, as the game may end before it has set any of them.
+          if (!plan.genmove()) transaction.parameters = manager.engineGameParameterSession;
           if (!manager.canUseCatalog(catalog)) return null;
           if (productModule != null) {
             if (Lizzie.engineGame != productModule
@@ -8242,6 +8246,11 @@ public class EngineManager {
     attachEngineGameBindings(owner, product);
     engineGameTransactionSequence = owner.epoch;
     activeEngineGameTransaction = owner;
+    owner.retirementCompleted.thenRun(
+        () -> {
+          Board shown = Lizzie.board;
+          if (shown != null) shown.goOnWithAnalysisAfterEngineGame();
+        });
     isEmpty = false;
   }
 
@@ -9198,8 +9207,8 @@ public class EngineManager {
           transaction.phase = terminalPhase;
           transaction.terminalFailure = failure;
           transaction.externalTerminalOwner = externalTerminalOwner;
-          activeEngineGameTransaction = null;
           retiringEngineGameTransaction = transaction;
+          activeEngineGameTransaction = null;
           transaction.inactiveEpoch = ++engineGameTransactionSequence;
           claimed = true;
         }
@@ -9222,9 +9231,9 @@ public class EngineManager {
       }
       if (transaction.komiUnconfirmed) {
         cancellationFailure = runEngineGameCleanupStep(cancellationFailure,
-            () -> transaction.blackEngine.markUnavailableIfCurrentIncarnation(transaction.blackIncarnation));
+            () -> transaction.blackEngine.markToBeStoppedIfCurrentIncarnation(transaction.blackIncarnation));
         cancellationFailure = runEngineGameCleanupStep(cancellationFailure,
-            () -> transaction.whiteEngine.markUnavailableIfCurrentIncarnation(transaction.whiteIncarnation));
+            () -> transaction.whiteEngine.markToBeStoppedIfCurrentIncarnation(transaction.whiteIncarnation));
       }
       if (cancellationFailure != null) {
         appendEngineGameTerminalFailure(transaction, cancellationFailure);
@@ -9596,13 +9605,17 @@ public class EngineManager {
     EngineGameRecoveryBatch recoveryBatch = null;
     synchronized (ENGINE_SELECTION_STATE_LOCK) {
       if (retiringEngineGameTransaction == transaction) {
-        retiringEngineGameTransaction = null;
         if (!transaction.deferredRecoveries.isEmpty()) {
           recoveryBatch =
               new EngineGameRecoveryBatch(
                   transaction, new ArrayList<>(transaction.deferredRecoveries));
           activeEngineGameRecoveryBatch = recoveryBatch;
         }
+        retiringEngineGameTransaction = null;
+      } else if (activeEngineGameRecoveryBatch != null
+          && activeEngineGameRecoveryBatch.transaction == transaction) {
+        // It is completed already, but for the engines that start again.
+        return;
       }
     }
     EngineGameParameterSession.restoreIfBatchEnded(transaction, true);
@@ -16934,9 +16947,25 @@ public class EngineManager {
 
   /** Until then its engines take no board, though the game may be decided already. */
   public static boolean isEngineGameWoundUp() {
-    synchronized (ENGINE_SELECTION_STATE_LOCK) {
-      return activeEngineGameTransaction == null && retiringEngineGameTransaction == null;
-    }
+    return engineGameNotWoundUp() == null;
+  }
+
+  /** Whether a game has ended whose engines take nothing yet, and no other one has begun. */
+  public static boolean isEndedEngineGameWindingUp() {
+    EngineGameOwnerTransaction game = engineGameNotWoundUp();
+    return game != null && game != activeEngineGameTransaction;
+  }
+
+  /**
+   * An engine that has ended during the game is still started again after it, or null. Takes no
+   * lock, as the board asks this while it changes the record.
+   */
+  private static EngineGameOwnerTransaction engineGameNotWoundUp() {
+    EngineGameOwnerTransaction game = activeEngineGameTransaction;
+    if (game == null) game = retiringEngineGameTransaction;
+    if (game != null) return game;
+    EngineGameRecoveryBatch recovery = activeEngineGameRecoveryBatch;
+    return recovery == null ? null : recovery.transaction;
   }
 
   /** Whether a game goes on that is not the one whose engines this session gives back. */
@@ -16949,13 +16978,7 @@ public class EngineManager {
 
   /** Runs {@code action} then; returns false, and does not run it, if that is so already. */
   public static boolean runOnceEngineGameIsWoundUp(Runnable action) {
-    EngineGameOwnerTransaction game;
-    synchronized (ENGINE_SELECTION_STATE_LOCK) {
-      game =
-          activeEngineGameTransaction != null
-              ? activeEngineGameTransaction
-              : retiringEngineGameTransaction;
-    }
+    EngineGameOwnerTransaction game = engineGameNotWoundUp();
     if (game == null) return false;
     game.retirementCompleted.thenRun(action);
     return true;
