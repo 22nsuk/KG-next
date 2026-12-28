@@ -6054,13 +6054,16 @@ public class Leelaz {
         && outputStream == receipt.output;
   }
 
+  /**
+   * A clean handoff retires write authority, not acknowledgements for bytes already sent. They count
+   * whoever has the engine by now: a start lets go of it and takes it again whenever the board has
+   * changed meanwhile, and nobody asks the same process a second time.
+   */
   private boolean isCurrentRestartBootstrapResponseLocked(RestartBootstrapReceipt receipt) {
-    // A clean handoff retires write authority, not acknowledgements for bytes already sent.
     return isCurrentRestartBootstrapReceiptLocked(receipt)
         || (receipt != null
             && receipt.engine == this
             && receipt.completionReleased
-            && !exclusiveGtpLifecycleTransition
             && restartBootstrapAttemptIds.get() == receipt.restartAttempt
             && readerStreamBinding == receipt.binding
             && !receipt.binding.terminated
@@ -14397,6 +14400,21 @@ public class Leelaz {
     return binding == null
         ? isDownWithError
         : binding.terminated || binding.readerShutdownRequested;
+  }
+
+  /** Whether this engine has ended, also if its reader does not know yet, or does so in time. */
+  boolean hasEndedWithin(long millis) {
+    long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
+    while (!hasEnded() && !isProcessDead()) {
+      if (System.nanoTime() >= deadline) return false;
+      try {
+        Thread.sleep(5L);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        return false;
+      }
+    }
+    return true;
   }
 
   public void loadSgf(Path sgfFile, Runnable afterConsumed) {
