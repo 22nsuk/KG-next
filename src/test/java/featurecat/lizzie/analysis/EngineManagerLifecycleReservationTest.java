@@ -1161,8 +1161,9 @@ class EngineManagerLifecycleReservationTest {
         chosen.onConfirmationStart = asked::countDown;
         chosen.restoreTimeoutMillis = 2000L;
         Files.writeString(hold, "play clear_board");
-        Files.writeString(holdTheReturn, "clear_board");
       }
+      // The place of the primary is empty until the engine before is back.
+      Files.writeString(holdTheReturn, "clear_board");
       game.change(() -> manager.switchEngine(2, true));
       awaitLatch(asked);
       if (order.endsWith("return")) awaitTheBeginOfTheReturn(manager);
@@ -1283,7 +1284,6 @@ class EngineManagerLifecycleReservationTest {
         == featurecat.lizzie.EngineStartupStatus.State.START_FAILED;
   }
 
-  /** That lasts for some milliseconds only. */
   private static void awaitTheEmptyPlace() {
     long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
     while (Lizzie.leelaz != null && System.nanoTime() < until) Thread.onSpinWait();
