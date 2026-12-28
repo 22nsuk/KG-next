@@ -4712,20 +4712,20 @@ public class BoardRenderer {
             m -> {
               if (!m.isEmpty()) {
                 var history = Lizzie.board.getHistory();
-                boolean advanced = isMouseOverNextBlunder && history.next().isPresent();
-                var parent = history.getCurrentHistoryNode();
-                for (int i = 0; i < m.size(); i++) {
-                  Stone color = history.isBlacksTurn() ? Stone.BLACK : Stone.WHITE;
-                  Optional<int[]> coordOpt = Board.asCoordinates(m.get(i));
-                  if (!coordOpt.isPresent()
-                      || !Board.isValid(coordOpt.get()[0], coordOpt.get()[1])) {
-                    break;
-                  }
-                  int[] coord = coordOpt.get();
-                  if (!history.appendVariationMove(coord[0], coord[1], color, i == 0)) break;
-                }
-                history.setHead(parent);
-                if (advanced) history.previous();
+                history.addVariations(
+                    () -> {
+                      if (isMouseOverNextBlunder) history.next();
+                      for (int i = 0; i < m.size(); i++) {
+                        Stone color = history.isBlacksTurn() ? Stone.BLACK : Stone.WHITE;
+                        Optional<int[]> coordOpt = Board.asCoordinates(m.get(i));
+                        if (!coordOpt.isPresent()
+                            || !Board.isValid(coordOpt.get()[0], coordOpt.get()[1])) {
+                          break;
+                        }
+                        int[] coord = coordOpt.get();
+                        if (!history.appendVariationMove(coord[0], coord[1], color, i == 0)) break;
+                      }
+                    });
                 Lizzie.frame.reRenderTree();
                 Lizzie.frame.refresh();
               }

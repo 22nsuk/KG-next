@@ -4505,7 +4505,10 @@ public class Board {
    */
   private Optional<BoardHistoryNode> nextInLine(BoardHistoryNode node) {
     LizzieFrame frame = Lizzie.frame;
-    if (frame != null && (frame.isPlayingAgainstLeelaz || frame.isGameByAnalysis())) {
+    if (frame != null
+        && (frame.isPlayingAgainstLeelaz
+            || frame.isGameByAnalysis()
+            || frame.hasActiveHumanSlGame())) {
       Optional<BoardHistoryNode> next = history.nextInLine(node);
       if (next.isPresent()) return next;
     }

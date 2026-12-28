@@ -413,6 +413,15 @@ public class BoardHistoryList {
         ? Optional.empty() : Optional.of(child);
   }
 
+  /** Runs an edit that adds variations, and comes back. The user has not gone where it went. */
+  public void addVariations(Runnable edit) {
+    BoardHistoryNode position = head;
+    BoardHistoryNode cameFrom = lineEnd == null ? position : lineEnd;
+    edit.run();
+    lineEnd = cameFrom;
+    moveHead(position);
+  }
+
   /** Moves to the node that the action returns, which can add it after the current position. */
   private void playFromHead(UnaryOperator<BoardHistoryNode> action) {
     BoardHistoryNode before = head;

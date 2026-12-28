@@ -2,13 +2,17 @@ package featurecat.lizzie.rules;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.gui.BoardRenderer;
+import featurecat.lizzie.gui.HumanSlGameController;
 import featurecat.lizzie.gui.LizzieFrame;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -68,6 +72,61 @@ class GameForwardNavigationTest {
       Lizzie.board.nextMove(false);
       assertEquals("game 4", game.at());
     }
+  }
+
+  @Test
+  void aGameWithTheCoachIsNoDifferent() throws Exception {
+    try (Game game = new Game()) {
+      Lizzie.frame.isPlayingAgainstLeelaz = false;
+      Lizzie.frame.humanSlGame = RulesLayerTestHarness.allocate(HumanSlGameController.class);
+      Lizzie.board.goToMoveNumber(3);
+      Lizzie.board.nextMove(false);
+      assertEquals("game 4", game.at());
+    }
+  }
+
+  /** The menu of the board adds the line of a suggestion, here with the renderer that shows it. */
+  @ParameterizedTest
+  @ValueSource(ints = {5, 4, 3, 1})
+  void aSuggestionAddedAsAVariationIsNotTheGame(int from) throws Exception {
+    try (Game game = new Game()) {
+      Lizzie.board.goToMoveNumber(from);
+      BoardHistoryNode position = Lizzie.board.getHistory().getCurrentHistoryNode();
+      int variations = position.numberOfChildren();
+      addSuggestion();
+      assertSame(position, Lizzie.board.getHistory().getCurrentHistoryNode());
+      assertTrue(position.numberOfChildren() > variations, "added");
+      Lizzie.board.nextMove(false);
+      assertEquals(from == 5 ? "game 5" : from == 4 ? "game 5" : from == 3 ? "game 4" : "record 2", game.at());
+      Lizzie.frame.lastMove();
+      assertEquals("game 5", game.at());
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {3, 2, 0})
+  void aSuggestionAddedWithoutARecordIsNotTheGame(int from) throws Exception {
+    try (RulesLayerTestHarness env = RulesLayerTestHarness.open()) {
+      Lizzie.frame.isPlayingAgainstLeelaz = true;
+      for (int i = 0; i < 3; i++) Lizzie.board.place(i, i);
+      BoardHistoryNode end = env.current();
+      Lizzie.board.goToMoveNumber(from);
+      addSuggestion();
+      assertEquals(from, env.current().getData().moveNumber);
+      Lizzie.board.nextMove(false);
+      assertTrue(end == env.current() || end.isAttachedTo(env.current()), "forward");
+      Lizzie.frame.lastMove();
+      assertSame(end, env.current());
+    }
+  }
+
+  private static void addSuggestion() {
+    new BoardRenderer(false) {
+      @Override
+      public Optional<List<String>> selectedVariation() {
+        return Optional.of(List.of("E4", "E3", "D2"));
+      }
+    }.addSuggestionAsBranch();
   }
 
   /** The control: this has always been so. */
