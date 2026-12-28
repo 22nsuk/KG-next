@@ -8112,8 +8112,8 @@ public class Board {
 
   /**
    * Counts with the rules that the running engine has confirmed, else with those that an engine
-   * told earlier during this score, else with those of the game, else with those that an engine
-   * told earlier during this game.
+   * told earlier during this score, else with those of the game. Only when the game names none, it
+   * counts with those that an engine told earlier during this game.
    *
    * @return null when the game has left the board. The new one has another komi
    */
@@ -8123,7 +8123,8 @@ public class Board {
     OptionalInt bonus = OptionalInt.empty();
     for (KataGoRules rules :
         new KataGoRules[] {
-          score.rules.get(), history.ownRules().orElse(null), history.heardRules().get()
+          score.rules.get(), history.ownRules().orElse(null),
+          history.namesRules() ? null : history.heardRules().get()
         }) {
       if (bonus.isEmpty()) bonus = ScoreTally.handicapBonus(rules, score.handicapStones);
     }

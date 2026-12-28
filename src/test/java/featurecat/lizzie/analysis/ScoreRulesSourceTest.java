@@ -226,9 +226,7 @@ class ScoreRulesSourceTest {
     }
     leaves(engine);
 
-    ScoreTally tally = count();
-    assertEquals(bonus < 0, tally.lacksHandicapBonus());
-    assertEquals(Math.max(bonus, 0), tally.handicapBonus());
+    assertCounts(bonus);
     assertFalse(SGFParser.saveToString(false).contains("RU["));
   }
 
@@ -242,6 +240,55 @@ class ScoreRulesSourceTest {
     ask();
     if (how.equals("refuses")) answer("?", "unknown command");
     else answer("=", "{\"ko\":\"SIMPLE\",\"scoring\":\"AREA\"}");
+  }
+
+  /** An engine told AGA rules during the game, or none did. The record is asked first. */
+  @ParameterizedTest
+  @CsvSource({
+    "Chinese, true, 4", "Chinese, false, 4", ", true, 3", ", false, -1", "'', true, 3",
+    "'', false, -1", "House, true, -1", "House, false, -1",
+    "koSITUATIONALscoreAREAtaxNONEsui0button1whbN-1fpok1, true, -1",
+    "koSITUATIONALscoreAREAtaxNONEsui0button1whbN-1fpok1, false, -1"
+  })
+  void whatAnEngineToldCountsOnlyInAGameThatNamesNoRules(
+      String recorded, boolean told, int bonus) throws Exception {
+    open(record(recorded));
+    if (told) engineThat("confirms");
+    leaves("is gone");
+    assertCounts(bonus);
+
+    // A record that was read apart from the board has not published what it names.
+    BoardHistoryList apart = SGFParser.parseSgf(record(recorded), false);
+    apart.setHead(apart.getMainEnd());
+    Lizzie.board.replaceOnlineHistory(apart, current -> true);
+    assertCounts(bonus);
+  }
+
+  private void assertCounts(int bonus) throws Exception {
+    ScoreTally tally = count();
+    assertEquals(bonus < 0, tally.lacksHandicapBonus());
+    assertEquals(Math.max(bonus, 0), tally.handicapBonus());
+  }
+
+  /** The other engine has confirmed its rules already, so no answer of it will come. */
+  @ParameterizedTest
+  @CsvSource({"true, 4", "false, 3"})
+  void aShownScoreFollowsAChangeToAnEngineThatHasToldItsRules(boolean visible, int bonus)
+      throws Exception {
+    engineThat("confirms");
+    open(record(null));
+    assertEquals(3, count().handicapBonus());
+    window.visible = visible;
+    engine = new Leelaz("");
+    newProcess();
+    ask();
+    answer("=", CHINESE);
+
+    Lizzie.setPrimaryEngine(engine);
+    SwingUtilities.invokeAndWait(() -> {});
+
+    assertEquals(visible, window.visible);
+    assertEquals(bonus, window.shown().handicapBonus());
   }
 
   /** What the record says comes before what an engine told while no score was on display. */
@@ -283,7 +330,7 @@ class ScoreRulesSourceTest {
   @ParameterizedTest
   @CsvSource({
     "flatten, 3", "return to a saved state, 3", "a newer online record, 3",
-    "a corrected online record, 3", "another online room, -1", "clear for a room, -1",
+    "a longer online record, 3", "another online room, -1", "clear for a room, -1",
     "clear the board, -1", "open a file, -1"
   })
   void theRulesStayWithTheirGame(String change, int bonus) throws Exception {
@@ -301,9 +348,9 @@ class ScoreRulesSourceTest {
       }
       case "return to a saved state" -> Lizzie.board.restoreGameState(saved);
       case "a newer online record" -> Lizzie.board.replaceOnlineHistory(record, current -> true);
-      case "a corrected online record" ->
+      case "a longer online record" ->
           Lizzie.board.syncOnlineHistory(
-              SGFParser.parseSgf(record("House"), true), current -> null);
+              SGFParser.parseSgf(record(null).replace(")", ";B[aa])"), true), current -> null);
       case "another online room" -> Lizzie.board.replaceOnlineHistory(record, current -> false);
       case "clear for a room", "clear the board" -> {
         if (change.equals("clear the board")) Lizzie.board.clear(false);
@@ -316,9 +363,7 @@ class ScoreRulesSourceTest {
       default -> throw new AssertionError(change);
     }
 
-    ScoreTally tally = count();
-    assertEquals(bonus < 0, tally.lacksHandicapBonus());
-    assertEquals(Math.max(bonus, 0), tally.handicapBonus());
+    assertCounts(bonus);
   }
 
   /** The names and values are those of Rules::parseRules in KataGo's cpp/game/rules.cpp. */

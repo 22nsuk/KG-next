@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.*;
 import featurecat.lizzie.Config;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.GameInfo;
-import featurecat.lizzie.analysis.KataGoRules;
 import featurecat.lizzie.gui.AppleStyleSupport;
 import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.ScoreResult;
@@ -58,13 +57,16 @@ class ManualScoreResultTest {
                   for (boolean territory : new boolean[] {false, true}) {
                     Lizzie.config.useTerritoryInScore = territory;
                     // Area: 184 = 177 + 7. Territory: 20 - 3 = 14 - 4 + 7.
-                    if (territory) show(dialog, 100, 20, 200, 14, 4, 3, 7, 0);
-                    else show(dialog, 100, 84, 100, 77, 19, 23, 7, 0);
+                    if (territory) show(dialog, 100, 20, 200, 14, 4, 3, 7);
+                    else show(dialog, 100, 84, 100, 77, 19, 23, 7);
                     assertEquals(language[1], text(dialog, "scoreResult"), language[0]);
                     assertEquals(Color.GRAY, line(dialog, "scoreResult").getBackground());
                     assertEquals(Color.WHITE, line(dialog, "scoreResult").getForeground());
                     assertEquals("", Lizzie.board.getHistory().getGameInfo().getResult());
                     if (!territory && theme == 0) capture(dialog, language[0]);
+                    // Only what the board gives can be confirmed.
+                    scoreWalls(dialog, territory ? 37 : 38);
+                    assertEquals(language[1], text(dialog, "scoreResult"), language[0]);
                     confirmAndReopen(dialog, language[1]);
                     Lizzie.board.getHistory().getGameInfo().setResultNoUI("");
                   }
@@ -96,7 +98,7 @@ class ManualScoreResultTest {
             ScoreResult dialog = new ScoreResult(null);
             try {
               for (double komi : new double[] {6, 6.5, 7.5, 8}) {
-                show(dialog, 100, 84, 100, 77, 0, 0, komi, 0);
+                show(dialog, 100, 84, 100, 77, 0, 0, komi);
                 String expected = komi < 7 ? "Black win" : "White win";
                 expected += Math.abs(7 - komi) + " points";
                 assertEquals(expected, text(dialog, "scoreResult"));
@@ -106,6 +108,8 @@ class ManualScoreResultTest {
                 assertEquals(
                     komi < 7 ? Color.WHITE : Color.BLACK,
                     line(dialog, "scoreResult").getForeground());
+                scoreWalls(dialog, 31 + komi);
+                assertEquals(expected, text(dialog, "scoreResult"));
                 confirmAndReopen(dialog, expected);
               }
               scoreWalls(dialog, 37);
@@ -120,18 +124,14 @@ class ManualScoreResultTest {
               ((JButton) field(dialog, "btnToggleRules")).doClick(0);
               confirmAndReopen(dialog, "Draw");
               Lizzie.config.useTerritoryInScore = false;
-              assertTrue(SGFParser.loadFromStringforedit("(;SZ[19];B[aa];B[bb];W[cc])"));
+              // Area: three points of Black for two stones, one of White.
+              assertTrue(SGFParser.loadFromStringforedit("(;SZ[19];B[ab];B[ba];W[cc])"));
               for (String bonus : new String[] {"N", "N-1"}) {
                 while (Lizzie.board.getHistory().next().isPresent()) {}
                 Lizzie.leelaz.recentRulesLine = "= {\"whiteHandicapBonus\":\"" + bonus + "\"}";
-                int stones =
-                    Lizzie.board.countHandicapStones(
-                        Lizzie.board.getHistory().getCurrentHistoryNode());
-                show(
-                    dialog, bonus.equals("N") ? 186 : 185, 0, 177, 0, 0, 0, 7,
-                    ScoreTally.handicapBonus(
-                            KataGoRules.parse(Lizzie.leelaz.recentRulesLine).orElseThrow(), stones)
-                        .getAsInt());
+                Lizzie.board.getHistory().getGameInfo().setKomiNoMenu(bonus.equals("N") ? 0 : 1);
+                score(dialog);
+                assertEquals(bonus.equals("N") ? 2 : 1, dialog.shown().handicapBonus());
                 assertEquals("Draw", text(dialog, "scoreResult"), bonus);
                 confirmAndReopen(dialog, "Draw");
               }
@@ -218,25 +218,27 @@ class ManualScoreResultTest {
     assertTrue(
         SGFParser.loadFromStringforedit(
             "(;SZ[19]KM[" + komi + "]AB[ja:js][bb][cc]AW[la:ls][aa])"));
+    score(dialog);
+    Lizzie.board.toggleDeadStoneOrEmptyPoint(0, 0);
+  }
+
+  /** As in the app, the window has the score of the game on the board. */
+  private static void score(ScoreResult dialog) {
     Lizzie.board.countPoints();
     Lizzie.board.boardGroupInfo.scoreResult = dialog;
-    Lizzie.board.toggleDeadStoneOrEmptyPoint(0, 0);
+    Lizzie.board.showGroupResult();
   }
 
   private static void show(
       ScoreResult dialog, int blackAlive, int blackPoints, int whiteAlive, int whitePoints,
-      int blackCaptures, int whiteCaptures, double komi, int handicapBonus) {
+      int blackCaptures, int whiteCaptures, double komi) {
     dialog.display(
         ScoreTally.of(
             blackAlive, blackPoints, whiteAlive, whitePoints, blackCaptures, whiteCaptures, komi,
-            OptionalInt.of(handicapBonus), Lizzie.config.useTerritoryInScore));
+            OptionalInt.of(0), Lizzie.config.useTerritoryInScore));
   }
 
   private void confirmAndReopen(ScoreResult dialog, String expected) throws Exception {
-    // As in the app, the window has the score of the game on the board.
-    Lizzie.board.countPoints();
-    Lizzie.board.boardGroupInfo.scoreResult = dialog;
-    Lizzie.board.getHistory().getGameInfo().setKomiNoMenu(dialog.shown().komi());
     ((JButton) field(dialog, "confirmResult")).doClick(0);
     Lizzie.frame.isInScoreMode = false;
     assertEquals(expected, Lizzie.board.getHistory().getGameInfo().getResult());

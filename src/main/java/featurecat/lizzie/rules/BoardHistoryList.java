@@ -425,6 +425,14 @@ public class BoardHistoryList {
         ? parseDeclaredRules(getStart().getData().getProperty("RU")) : target.parsedRules();
   }
 
+  /** Whether this game names any rules, even ones that {@link #ownRules} cannot read. */
+  boolean namesRules() {
+    SessionRulesTarget target = captureSessionRules();
+    String named = target.source() == SessionRulesSource.NONE
+        ? getStart().getData().getProperty("RU") : target.rawDeclaration();
+    return target.parsedRules().isPresent() || (named != null && !named.isBlank());
+  }
+
   private Optional<KataGoRules> rulesForReplay() {
     Optional<KataGoRules> declared = ownRules();
     // An unspecified target leaves the primary engine's current rules in force during restore.
