@@ -188,15 +188,22 @@ class EngineSwitchUiTrackerTest {
   }
 
   @Test
-  void aChangeThatNeverAsksForTheBoardIsNotTheLastConfirmingOne() {
+  void onlyALaterChangeThatAsksForTheBoardAndHasNotFailedTakesOver() {
     EngineManager.EngineSwitchUiTracker tracker = new EngineManager.EngineSwitchUiTracker();
     long restart = tracker.begin(true, 0, "A", 0, "A").token();
-    tracker.begin(true, 0, "A", null, 0, "A", null, false);
-
-    assertEquals(restart, tracker.lastConfirmingToken(true));
-    assertEquals(0L, tracker.lastConfirmingToken(false));
+    assertFalse(tracker.hasTakenOver(true, restart), "itself");
 
     long later = tracker.begin(true, 0, "A", 1, "B").token();
-    assertEquals(later, tracker.lastConfirmingToken(true));
+    assertTrue(tracker.hasTakenOver(true, restart), "still changing");
+    assertFalse(tracker.hasTakenOver(false, restart), "of the other place");
+    assertTrue(tracker.succeed(later, true, 1, "B").isPresent());
+    assertTrue(tracker.hasTakenOver(true, restart), "has succeeded");
+    assertTrue(tracker.fail(later, true, "refused").isPresent());
+    assertFalse(tracker.hasTakenOver(true, restart), "has failed");
+
+    long confirming = tracker.begin(true, 0, "A", 1, "B").token();
+    tracker.begin(true, 1, "B", null, 1, "B", null, false);
+    assertFalse(tracker.hasTakenOver(true, confirming), "never asks for the board");
+    assertFalse(tracker.hasTakenOver(true, restart), "the change that asks is not known any more");
   }
 }

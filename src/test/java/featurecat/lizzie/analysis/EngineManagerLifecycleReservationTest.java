@@ -9479,8 +9479,7 @@ class EngineManagerLifecycleReservationTest {
     "A, restart, restart, confirms", "B, restart, restart, confirms",
     "A, restart, restart, fails", "B, restart, restart, fails",
     "A, restart, switch, confirms", "B, restart, switch, confirms",
-    "A, switch, restart, confirms", "B, switch, restart, confirms",
-    "A, restart, failed switch, confirms", "B, restart, failed switch, confirms"
+    "A, switch, restart, confirms", "B, switch, restart, confirms"
   })
   void aSupersededChangeDoesNotTouchTheEnginesOfTheLaterOne(
       String changed,
@@ -9503,29 +9502,15 @@ class EngineManagerLifecycleReservationTest {
 
       game.pair.manager.toldOfFailure.clear();
       long token = manager.engineSwitchUiSnapshot(primary).token();
-      if (second.endsWith("switch")) game.created.get("C").mayStart.countDown();
-      if (second.startsWith("failed")) {
-        String java = game.pair.command.substring(0, game.pair.command.indexOf(" -cp "));
-        game.created.get("C").setEngineCommand(java + " -version");
-      }
+      if (second.equals("switch")) game.created.get("C").mayStart.countDown();
       game.change(() -> change(manager, second, primary, 2));
       awaitCondition(
           () -> manager.engineSwitchUiSnapshot(primary).token() > token,
           () -> "no second change, " + game,
           15);
-      EngineManager.EngineSwitchUiPhase ends =
-          second.startsWith("failed")
-              ? EngineManager.EngineSwitchUiPhase.FAILED
-              : EngineManager.EngineSwitchUiPhase.ACTIVE;
-      awaitPhase(game, primary, ends);
-      if (second.startsWith("failed")) awaitTheReturnToTheEngineBefore(manager);
+      awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.ACTIVE);
       awaitCondition(
-          () -> {
-            // The place is empty for a moment while the engine before returns.
-            Leelaz front = Lizzie.leelaz;
-            Leelaz behind = Lizzie.leelaz2;
-            return front != null && front.isLoaded() && behind != null && behind.isLoaded();
-          },
+          () -> Lizzie.leelaz.isLoaded() && Lizzie.leelaz2.isLoaded(),
           () -> "not in use after the second change, " + game,
           15);
 
@@ -9533,18 +9518,76 @@ class EngineManagerLifecycleReservationTest {
       Thread.sleep(300L);
       assertTrue(Lizzie.leelaz.isLoaded(), () -> "the primary is out of use, " + game);
       assertTrue(Lizzie.leelaz2.isLoaded(), () -> "the secondary is out of use, " + game);
-      assertEquals(ends, phase(game, primary));
-      // Of C the user may be told late, or never if the engine before is back by then.
-      assertTrue(
-          (second.startsWith("failed") ? List.of("C") : List.of())
-              .containsAll(game.pair.manager.toldOfFailure),
-          () -> "told of " + game.pair.manager.toldOfFailure + ", " + game);
+      assertEquals(EngineManager.EngineSwitchUiPhase.ACTIVE, phase(game, primary));
+      assertEquals(List.of(), game.pair.manager.toldOfFailure, game::toString);
       awaitCondition(
           () -> game.created.values().stream().allMatch(Leelaz::isLifecycleFree),
           () -> "somebody still has an engine, " + game,
           15);
       SwingUtilities.invokeAndWait(() -> Lizzie.board.place(9, 9, Stone.BLACK));
       awaitTheBoardEverywhere(game);
+    }
+  }
+
+  /**
+   * The later change was refused, or its engine did not start, so nobody else asks the restarted
+   * engine for its board. The restart hears that late, cannot tell what has changed since, and
+   * fails: an engine that lacks a move must not stay in use without a word.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "A, refused, nothing", "B, refused, nothing", "A, does not start, nothing",
+    "B, does not start, nothing", "B, refused, the primary dies and a move is played"
+  })
+  void aChangeThatFailedDoesNotSupersedeARestart(
+      String changed, String choice, String then, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      EngineManager manager = game.pair.manager;
+      boolean primary = changed.equals("A");
+      OrderedStartLeelaz engine = game.created.get(changed);
+      OrderedStartLeelaz other = game.created.get(primary ? "B" : "A");
+      OrderedStartLeelaz chosen = game.created.get("C");
+      beginWithTwoStones(game);
+      AtomicReference<Runnable> late = new AtomicReference<>();
+      other.onLateOutcome = (succeeds, fails) -> late.set(succeeds);
+      game.change(() -> change(manager, "restart", primary, 2));
+      awaitCondition(() -> late.get() != null, () -> "no confirmation, " + game, 15);
+
+      game.pair.manager.toldOfFailure.clear();
+      if (choice.equals("refused")) {
+        try (var use = chosen.beginExclusiveGtpLifecycleReservation()) {
+          game.change(() -> manager.switchEngine(2, primary));
+          awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.FAILED);
+        }
+      } else {
+        chosen.mayStart.countDown();
+        String java = game.pair.command.substring(0, game.pair.command.indexOf(" -cp "));
+        chosen.setEngineCommand(java + " -version");
+        game.change(() -> manager.switchEngine(2, primary));
+        awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.FAILED);
+        awaitTheReturnToTheEngineBefore(manager);
+      }
+      assertTrue(engine.isLoaded(), () -> "not in use before, " + game);
+      if (then.startsWith("the primary dies")) {
+        processOf(other).destroyForcibly();
+        awaitCondition(() -> !other.isStarted(), () -> "still running, " + game, 15);
+        // The board takes the move, but does not always get it to an engine.
+        SwingUtilities.invokeLater(() -> Lizzie.board.place(9, 9, Stone.BLACK));
+        awaitCondition(
+            () -> PairGame.shown().contains("K10=B"), () -> "no move, " + game, 15);
+      }
+
+      late.get().run();
+      awaitCondition(
+          () -> game.pair.manager.toldOfFailure.contains(changed),
+          () -> "told of " + game.pair.manager.toldOfFailure + ", " + game,
+          15);
+      assertFalse(engine.isLoaded(), () -> "in use, " + game);
+      awaitCondition(
+          () -> game.created.values().stream().allMatch(Leelaz::isLifecycleFree),
+          () -> "somebody still has an engine, " + game,
+          15);
     }
   }
 
