@@ -2571,7 +2571,10 @@ public class Leelaz {
           && !binding.terminated
           && !binding.readerShutdownRequested) {
         if (binding.startupDiagnostic != null) {
-          binding.startupDiagnostic.fail("startup-handshake", failure);
+          // The diagnosis can be shared, and the text of the failure may hold what the user typed.
+          binding.startupDiagnostic.fail(
+              "startup-handshake",
+              "The commands of the start could not all be sent: " + failure.getClass().getName());
         }
         binding.endedAsFailedStart = true;
         end = claimFailedRuntimeQuitIfCurrentIncarnation(binding);

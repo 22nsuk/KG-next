@@ -1285,6 +1285,34 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** The user can share the diagnosis, and the commands may hold what is private. */
+  @Test
+  void theDiagnosisOfAFailedStartDoesNotTellTheCommandsOfTheUser(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      game.awaitEverywhere("{}");
+      OrderedStartLeelaz engine = game.created.get("A");
+      String command = "known_init secretOfTheUser";
+      engine.initialCommand = command;
+      engine.beforeCommand(
+          command,
+          () -> {
+            throw new IllegalStateException(
+                "startup command was rejected: " + command, new IOException(command));
+          });
+      // An engine that has replied counts as ready, and its failure is not recorded.
+      Files.writeString(GameGtpFixture.hold(game.directory, "A"), "name");
+      game.change(game.pair.manager::reStartEngine);
+      awaitPhase(game, true, EngineManager.EngineSwitchUiPhase.FAILED);
+      var attempt =
+          (EngineStartupDiagnostics.Attempt) getLeelazField(engine, "startupDiagnosticAttempt");
+      awaitCondition(() -> attempt.snapshot() != null, () -> "no diagnosis, " + game, 5);
+      String diagnosis = attempt.snapshot().toJson() + attempt.snapshot().shareText();
+      assertTrue(diagnosis.contains(IllegalStateException.class.getName()), diagnosis);
+      assertFalse(diagnosis.contains("secretOfTheUser"), diagnosis);
+    }
+  }
+
   private boolean showsAFailedStart() {
     return Lizzie.engineStartupStatus.snapshot().state
         == featurecat.lizzie.EngineStartupStatus.State.START_FAILED;
