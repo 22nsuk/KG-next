@@ -28789,6 +28789,7 @@ public class Leelaz {
    * confirmation until a fresh readback, independently of the historical result shown in the UI.
    */
   EngineRulesResult confirmedSessionRulesResult() {
+    if (readerStreamBinding == null) return null;
     synchronized (rulesObservationLock) {
       ReaderStreamBinding binding = readerStreamBinding;
       EngineRulesResult result = engineRulesResult;
@@ -29454,9 +29455,16 @@ public class Leelaz {
         publishEngineRulesResultLocked(operation, completed);
         operation.markTerminalLocked(completed);
       }
+      // Now, because the engine can be gone a moment later. The next answer waits for this lock.
+      if (completed.isConfirmed() && Lizzie.board != null) {
+        Lizzie.board.hearRules(this, completed.observed());
+      }
     }
     if (!isolated && Lizzie.frame != null) {
       Lizzie.frame.refresh();
+    }
+    if (this == Lizzie.leelaz && Lizzie.board != null) {
+      Lizzie.board.recountShownScore();
     }
     retireAndCompleteEngineRulesOperation(operation, completed);
   }

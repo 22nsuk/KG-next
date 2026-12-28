@@ -339,6 +339,11 @@ public class Lizzie {
     leelaz = replacement;
     primaryEngineGeneration++;
     primaryEngineSelection = new PrimaryEngineSelection(leelaz, primaryEngineGeneration);
+    // It may have confirmed its rules before, and then nobody asks it again.
+    if (board != null) {
+      board.hearRules();
+      board.recountShownScore();
+    }
   }
 
   public static boolean runIfPrimaryEngine(

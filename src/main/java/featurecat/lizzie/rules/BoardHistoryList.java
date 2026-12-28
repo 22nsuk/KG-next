@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.WeakHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -41,18 +42,22 @@ public class BoardHistoryList {
     private final KataGoRules parsedRules;
     private final SessionRulesSource source;
     private final long revision;
+    /** What an engine told while this game was on the board. Every target of the game shares it. */
+    private final AtomicReference<KataGoRules> heard;
 
     private SessionRulesTarget(
         SessionRulesKind kind,
         String rawDeclaration,
         KataGoRules parsedRules,
         SessionRulesSource source,
-        long revision) {
+        long revision,
+        AtomicReference<KataGoRules> heard) {
       this.kind = Objects.requireNonNull(kind, "kind");
       this.rawDeclaration = rawDeclaration;
       this.parsedRules = parsedRules;
       this.source = Objects.requireNonNull(source, "source");
       this.revision = revision;
+      this.heard = heard;
     }
 
     public SessionRulesKind kind() {
@@ -100,7 +105,7 @@ public class BoardHistoryList {
   private volatile HeadListener headListener;
   /** What this board began as. A board that an engine resized while it was empty shares it. */
   private Object beginning = new Object();
-  private SessionRulesTarget sessionRulesTarget;
+  private volatile SessionRulesTarget sessionRulesTarget;
   private SessionRulesTarget analysisOverrideTarget;
   private Object analysisOverridePrimary;
   private Object analysisOverrideMirror;
@@ -118,7 +123,13 @@ public class BoardHistoryList {
     gameInfo = new GameInfo();
     sessionRulesTarget =
         new SessionRulesTarget(
-            SessionRulesKind.UNSPECIFIED, null, null, SessionRulesSource.NONE, 0L);
+            SessionRulesKind.UNSPECIFIED, null, null, SessionRulesSource.NONE, 0L,
+            new AtomicReference<>());
+  }
+
+  /** The last rules that an engine confirmed while this game was on the board. Never saved. */
+  AtomicReference<KataGoRules> heardRules() {
+    return sessionRulesTarget.heard;
   }
 
   /** Atomically returns the immutable rules target currently adopted by this history. */
@@ -220,7 +231,8 @@ public class BoardHistoryList {
               null,
               null,
               SessionRulesSource.EXTERNAL_IMPORT,
-              revision);
+              revision,
+              sessionRulesTarget.heard);
     } else {
       Optional<KataGoRules> parsed = parseDeclaredRules(rawDeclaration);
       if (parsed.isPresent()) {
@@ -230,7 +242,8 @@ public class BoardHistoryList {
                 rawDeclaration,
                 parsed.get(),
                 SessionRulesSource.EXTERNAL_IMPORT,
-                revision);
+                revision,
+                sessionRulesTarget.heard);
       } else {
         sessionRulesTarget =
             new SessionRulesTarget(
@@ -238,7 +251,8 @@ public class BoardHistoryList {
                 rawDeclaration,
                 null,
                 SessionRulesSource.EXTERNAL_IMPORT,
-                revision);
+                revision,
+                sessionRulesTarget.heard);
       }
     }
     return sessionRulesTarget;
@@ -318,7 +332,8 @@ public class BoardHistoryList {
             null,
             rules,
             SessionRulesSource.MANUAL_SELECTION,
-            sessionRulesTarget.revision() + 1L);
+            sessionRulesTarget.revision() + 1L,
+            sessionRulesTarget.heard);
     return sessionRulesTarget;
   }
 
@@ -402,11 +417,24 @@ public class BoardHistoryList {
     return copy;
   }
 
-  private Optional<KataGoRules> rulesForReplay() {
+  /** The rules of this game itself. Empty when it names none, or none that are known. */
+  Optional<KataGoRules> ownRules() {
     SessionRulesTarget target = captureSessionRules();
     // Detached and unsynchronized imports can retain RU without publishing a session target.
-    Optional<KataGoRules> declared = target.source() == SessionRulesSource.NONE
+    return target.source() == SessionRulesSource.NONE
         ? parseDeclaredRules(getStart().getData().getProperty("RU")) : target.parsedRules();
+  }
+
+  /** Whether this game names any rules, even ones that {@link #ownRules} cannot read. */
+  boolean namesRules() {
+    SessionRulesTarget target = captureSessionRules();
+    String named = target.source() == SessionRulesSource.NONE
+        ? getStart().getData().getProperty("RU") : target.rawDeclaration();
+    return target.parsedRules().isPresent() || (named != null && !named.isBlank());
+  }
+
+  private Optional<KataGoRules> rulesForReplay() {
+    Optional<KataGoRules> declared = ownRules();
     // An unspecified target leaves the primary engine's current rules in force during restore.
     if (declared.isPresent()) return declared;
     var engine = Lizzie.leelaz;

@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.analysis.KataGoRules;
 import featurecat.lizzie.enginegame.EngineGameMove;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.Movelist;
@@ -26,7 +27,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 /** The stones before the first move are in the first position of a record, and nowhere else. */
 class StartStonesTest {
-  private static final String RULES = "= {\"whiteHandicapBonus\":\"N\"}";
+  private static final KataGoRules RULES =
+      KataGoRules.parse("= {\"whiteHandicapBonus\":\"N\"}").orElseThrow();
 
   /** KataGo gives White points for the same stones: none after a white one, and none for one. */
   @ParameterizedTest
@@ -103,7 +105,7 @@ class StartStonesTest {
       load(record);
       Stone[] expected = Lizzie.board.getData().stones.clone();
       boolean blackToPlay = Lizzie.board.getData().blackToPlay;
-      int bonus = ScoreTally.handicapBonus(RULES, handicapStones());
+      var bonus = ScoreTally.handicapBonus(RULES, handicapStones());
 
       ArrayList<Movelist> moves = new ArrayList<>();
       for (EngineGameMove move :

@@ -169,7 +169,7 @@ class ShutdownSaveRaceDesktopTest {
             return null;
           });
           held.release();
-          assertTrue(laterStarted.await(5, TimeUnit.SECONDS));
+          assertTrue(laterStarted.await(SgfSaveTestSupport.DISK_SECONDS, TimeUnit.SECONDS));
         }
         onEdt(() -> {
           assertTrue(Lizzie.frame.isShowing());
@@ -209,7 +209,7 @@ class ShutdownSaveRaceDesktopTest {
 
       // An unchanged second close must complete normally and persist exactly the retained edits.
       onEdt(() -> { shutdown(exited::complete); return null; });
-      assertEquals(0, exited.get(10, TimeUnit.SECONDS));
+      assertEquals(0, exited.get(SgfSaveTestSupport.DISK_SECONDS, TimeUnit.SECONDS));
       assertEquals(expected, Files.readString(exitSgf));
       Files.writeString(result, "PASS");
       System.exit(0);
@@ -363,7 +363,7 @@ class ShutdownSaveRaceDesktopTest {
       assertEquals(frozen, Files.readString(exitSgf));
       held.release();
     }
-    assertEquals(0, exited.get(10, TimeUnit.SECONDS),
+    assertEquals(0, exited.get(SgfSaveTestSupport.DISK_SECONDS, TimeUnit.SECONDS),
         "normal analysis and closing an unchanged editor must not require a second close");
     assertEquals(frozen, Files.readString(exitSgf), "the accepted exit save must remain frozen");
   }
@@ -440,10 +440,10 @@ class ShutdownSaveRaceDesktopTest {
       assertEquals(frozen, Files.readString(exitSgf));
       // A fresh close with no further edit saves exactly the retained current state.
       onEdt(() -> { shutdown(exited::complete); return null; });
-      assertEquals(0, exited.get(10, TimeUnit.SECONDS));
+      assertEquals(0, exited.get(SgfSaveTestSupport.DISK_SECONDS, TimeUnit.SECONDS));
       assertEquals(current, Files.readString(exitSgf));
     } else {
-      assertEquals(0, exited.get(10, TimeUnit.SECONDS),
+      assertEquals(0, exited.get(SgfSaveTestSupport.DISK_SECONDS, TimeUnit.SECONDS),
           "normal engine publication must not require a second close");
       assertEquals(frozen, Files.readString(exitSgf),
           "shutdown must not recapture its completed save after each analysis response");
@@ -553,7 +553,7 @@ class ShutdownSaveRaceDesktopTest {
     });
     assertEquals(frozen, Files.readString(exitSgf));
     onEdt(() -> { shutdown(exited::complete); return null; });
-    assertEquals(0, exited.get(10, TimeUnit.SECONDS));
+    assertEquals(0, exited.get(SgfSaveTestSupport.DISK_SECONDS, TimeUnit.SECONDS));
     assertEquals(current, Files.readString(exitSgf));
     assertTrue(Files.readString(exitSgf).contains(edited));
   }
@@ -639,7 +639,7 @@ class ShutdownSaveRaceDesktopTest {
   }
 
   private static void awaitEdt(BooleanSupplier condition) throws Exception {
-    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(SgfSaveTestSupport.DISK_SECONDS);
     while (!onEdt(condition::getAsBoolean)) {
       if (System.nanoTime() >= deadline) throw new AssertionError("shutdown condition timed out");
       Thread.sleep(20);
