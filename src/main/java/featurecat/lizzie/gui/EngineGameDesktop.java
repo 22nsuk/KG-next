@@ -34,6 +34,11 @@ public final class EngineGameDesktop {
         || !(Lizzie.frame.isPlayingAgainstLeelaz || Lizzie.frame.isAnaPlayingAgainstLeelaz);
   }
 
+  /** Whether the user cannot switch the analysis on or off, as the engine game has the engines. */
+  static boolean ownsAnalysisControls() {
+    return ownsGameButtons() && Lizzie.engineGame.needsItsEngines();
+  }
+
   /** Analysis-batch parameters remain owned across games and until restoration completes. */
   public static boolean parametersOwned() {
     if (EngineManager.hasUnrestoredEngineGameParameters()) return true;

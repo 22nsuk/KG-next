@@ -383,12 +383,16 @@ public final class EngineGameModule implements EngineGameControl, EngineGameStat
 
   /**
    * Whether the engines are in a game, or the next one is still to come. Not in a pause, and not
-   * after the last game either, though that one may still be waiting for its file.
+   * after the last game either, though that one may still be waiting for its file. No other game
+   * comes once the user has opened another record.
    */
   public boolean needsItsEngines() {
     synchronized (lock) {
-      return (snapshot.startingOrPlaying() && !snapshot.paused())
-          || (snapshot.betweenGames() && pendingSuccessor);
+      if (snapshot.startingOrPlaying()) return !snapshot.paused();
+      return snapshot.betweenGames()
+          && pendingSuccessor
+          && transaction.completedPosition() != null
+          && transaction.completedPosition().isShown();
     }
   }
 
