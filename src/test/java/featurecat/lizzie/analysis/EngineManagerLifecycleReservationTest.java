@@ -19371,6 +19371,7 @@ class EngineManagerLifecycleReservationTest {
       Lizzie.board = board;
       Board.boardWidth = 19;
       Board.boardHeight = 19;
+      Zobrist.init();
       board.getHistory().getGameInfo().setKomiNoMenu(6.5);
       current.started = true;
       current.isLoaded = true;
@@ -19406,6 +19407,7 @@ class EngineManagerLifecycleReservationTest {
       EngineManager.currentEngineNo = previousEngineNo;
       Board.boardWidth = previousBoardWidth;
       Board.boardHeight = previousBoardHeight;
+      Zobrist.init();
     }
   }
 
@@ -26370,6 +26372,7 @@ class EngineManagerLifecycleReservationTest {
       Menu.engineMenu = new SilentJFontMenu();
       Board.boardWidth = 19;
       Board.boardHeight = 19;
+      Zobrist.init();
       EngineManager.isEmpty = false;
       EngineManager.isUpdating = false;
       EngineManager.currentEngineNo = 0;
@@ -26390,6 +26393,7 @@ class EngineManagerLifecycleReservationTest {
       EngineManager.currentEngineNo2 = previousEngineNo2;
       Board.boardWidth = previousBoardWidth;
       Board.boardHeight = previousBoardHeight;
+      Zobrist.init();
     }
   }
 
@@ -26539,6 +26543,7 @@ class EngineManagerLifecycleReservationTest {
       Lizzie.engineStartupStatus.checking("engine.starting", "update replacement");
       Board.boardWidth = 19;
       Board.boardHeight = 19;
+      Zobrist.init();
       EngineManager.isEmpty = false;
       EngineManager.currentEngineNo = 0;
       EngineManager.currentEngineNo2 = doubleEngine ? 1 : -1;
@@ -26665,6 +26670,7 @@ class EngineManagerLifecycleReservationTest {
       EngineManager.currentEngineNo2 = previousEngineNo2;
       Board.boardWidth = previousBoardWidth;
       Board.boardHeight = previousBoardHeight;
+      Zobrist.init();
       restored = true;
       if (!cleanupLifecycleSettled || !cleanupProcessesStopped || !cleanupExecutorsStopped) {
         throw new AssertionError(
@@ -26985,6 +26991,7 @@ class EngineManagerLifecycleReservationTest {
       if (hasNothingToKeep() && (width != Board.boardWidth || height != Board.boardHeight)) {
         Board.boardWidth = width;
         Board.boardHeight = height;
+        Zobrist.init();
         GameInfo before = getHistory().getGameInfo();
         clear(false);
         if (before.hasOwnKomi()) {
