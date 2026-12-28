@@ -2577,7 +2577,8 @@ public class Leelaz {
         end = claimFailedRuntimeQuitIfCurrentIncarnation(binding);
       }
     }
-    if (end != null) end.finish();
+    // It has nothing to save, and may not answer a request to end.
+    if (end != null) finishClaimedFailedStart(binding, end.executors, end.stoppedObservation);
   }
 
   private void runStartupBootstrapCommands(

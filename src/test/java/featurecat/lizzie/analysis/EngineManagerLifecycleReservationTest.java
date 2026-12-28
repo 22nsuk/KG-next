@@ -1063,9 +1063,10 @@ class EngineManagerLifecycleReservationTest {
    * not get into use, and nobody may wait for it any longer.
    */
   @ParameterizedTest
-  @ValueSource(strings = {"lost", "switched", "restarted"})
+  @CsvSource({"lost, false", "switched, false", "restarted, false", "restarted, true"})
   void nobodyWaitsForAStartThatFailsBeforeItsLastCommand(
-      String how, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+      String how, boolean ignoresItsEnd, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
     try (PairGame game = new PairGame(root, "KataGo", null)) {
       String stones = analyzesOneMove(game);
       Leelaz before = Lizzie.leelaz;
@@ -1085,6 +1086,11 @@ class EngineManagerLifecycleReservationTest {
           "boardsize 19",
           () -> {
             wait.execute();
+            if (ignoresItsEnd) {
+              Files.writeString(
+                  GameGtpFixture.stays(game.directory, name),
+                  String.valueOf(processOf(started).pid()));
+            }
             failed.countDown();
             throw new IllegalStateException("The start fails before its last command");
           });
