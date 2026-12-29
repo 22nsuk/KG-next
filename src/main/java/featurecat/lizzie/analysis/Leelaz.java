@@ -13,6 +13,7 @@ import featurecat.lizzie.enginegame.EngineGameSideLimits;
 import featurecat.lizzie.enginegame.EngineGameView;
 import featurecat.lizzie.enginegame.GameOutcome;
 import featurecat.lizzie.enginegame.ParticipantBinding;
+import featurecat.lizzie.gui.BottomToolbar;
 import featurecat.lizzie.gui.EngineData;
 import featurecat.lizzie.gui.EngineFailedMessage;
 import featurecat.lizzie.gui.JFontCheckBox;
@@ -3170,7 +3171,7 @@ public class Leelaz {
     if (Lizzie.config.UsePureNetInGame && !isheatmap) toggleHeatmap(false);
     Pondering();
     // The analysis from before the game would go on.
-    if (searches && !searchesNowInAnalysisGame()) nameCmd();
+    if (searches && isLeftToTheUser()) nameCmd();
     if (searchesNowInAnalysisGame()) ponder();
   }
 
@@ -3193,14 +3194,25 @@ public class Leelaz {
     return Lizzie.board != null && isLeftToTheUser(Lizzie.board.getHistory().isBlacksTurn());
   }
 
-  /** Not on a board that is recognised on the screen: that does not say who the user is. */
+  /**
+   * Not if the engine is to play that colour as well, and not on a board that is recognised on the
+   * screen: that has a setting of its own for the thinking.
+   */
   private static boolean isLeftToTheUser(boolean blacksTurn) {
     return Lizzie.config != null
         && !Lizzie.config.playponder
         && Lizzie.frame != null
         && Lizzie.frame.isGameByAnalysis()
         && !Lizzie.frame.syncBoard
-        && Lizzie.frame.playerIsBlack == blacksTurn;
+        && Lizzie.frame.playerIsBlack == blacksTurn
+        && !isPlayedByTheEngine(blacksTurn);
+  }
+
+  private static boolean isPlayedByTheEngine(boolean blacksTurn) {
+    BottomToolbar toolbar = LizzieFrame.toolbar;
+    return toolbar != null
+        && toolbar.isAutoPlay
+        && (blacksTurn ? toolbar.chkAutoPlayBlack : toolbar.chkAutoPlayWhite).isSelected();
   }
 
   private static boolean searchesNowInAnalysisGame() {
@@ -9825,10 +9837,7 @@ public class Leelaz {
         && (Lizzie.frame.readBoard.isReadBoardGmaEngineBusy()
             || Lizzie.frame.readBoard.isNormalAutoPlayTransitionPending())) return;
     if (LizzieFrame.toolbar.isAutoPlay) {
-      if ((Lizzie.board.getHistory().isBlacksTurn()
-              && LizzieFrame.toolbar.chkAutoPlayBlack.isSelected())
-          || (!Lizzie.board.getHistory().isBlacksTurn()
-              && LizzieFrame.toolbar.chkAutoPlayWhite.isSelected())) {
+      if (isPlayedByTheEngine(Lizzie.board.getHistory().isBlacksTurn())) {
         int time = 0;
         int playouts = 0;
         int firstPlayouts = 0;
@@ -27121,10 +27130,10 @@ public class Leelaz {
     synchronized (this) {
       boolean continuePonderAfterUndo = isPondering();
       sendCommand("undo");
-      if (continuePonderAfterUndo
-          && !isLeftToTheUser(
-              addPlayer ? blackToPlay : Lizzie.board.getHistory().isBlacksTurn()))
-        if (Lizzie.config.isAutoAna
+      if (continuePonderAfterUndo)
+        if (isLeftToTheUser(addPlayer ? blackToPlay : Lizzie.board.getHistory().isBlacksTurn()))
+          LizzieFrame.menu.toggleEngineMenuStatus(false, false);
+        else if (Lizzie.config.isAutoAna
             || ((Lizzie.config.analyzeBlack && Lizzie.board.getHistory().isBlacksTurn())
                 || (Lizzie.config.analyzeWhite && !Lizzie.board.getHistory().isBlacksTurn())))
           ponder(addPlayer, blackToPlay);

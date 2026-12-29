@@ -19287,9 +19287,7 @@ public class LizzieFrame extends JFrame {
     Lizzie.leelaz.clearCacheIfSupported();
     Leelaz secondary = Lizzie.leelaz.activeComparisonEngine();
     if (secondary != null) secondary.clearCacheIfSupported();
-    if (Lizzie.leelaz.isPondering() && !Lizzie.leelaz.restsOnTheUsersTurn()) {
-      Lizzie.leelaz.ponder();
-    }
+    if (Lizzie.leelaz.isPondering()) Lizzie.leelaz.ponder();
     refresh();
   }
 
