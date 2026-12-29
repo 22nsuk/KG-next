@@ -9601,10 +9601,15 @@ class EngineManagerLifecycleReservationTest {
           game::toString,
           15);
       if (user.startsWith("opens")) {
+        // The analysis of the whole record starts the one of the position again when it ends, also
+        // after the button has stopped that. Without it only the presses switch the analysis.
+        Lizzie.config.autoQuickAnalyzeOnLoad = false;
         SwingUtilities.invokeAndWait(
             () ->
                 featurecat.lizzie.rules.SGFParser.loadFromString(
                     "(;SZ[19]KM[7.5];B[cc];W[dd];B[pp])"));
+        // The engine gets the record, and rests then.
+        awaitTheAnalysis(game, false);
       } else if (user.startsWith("begins a game by")) {
         SwingUtilities.invokeAndWait(() -> game.beginsByAnalysis(true));
       } else if (user.startsWith("begins")) {
@@ -9612,18 +9617,19 @@ class EngineManagerLifecycleReservationTest {
         awaitCondition(() -> Lizzie.frame.isPlayingAgainstLeelaz, game::toString, 15);
       }
       assertTrue(Lizzie.engineGame.current().betweenGames());
-      // A record that was opened may be analyzed at once.
-      boolean before = Lizzie.leelaz.isAnalysisOn();
-      if (user.endsWith("button")) {
-        SwingUtilities.invokeAndWait(Lizzie.frame::pressAnalysisButton);
-      } else {
-        pressesSpace();
-      }
+      boolean button = user.endsWith("button");
+      pressesTheAnalysis(button);
       if (user.startsWith("opens")) {
-        assertEquals(!before, Lizzie.leelaz.isAnalysisOn());
+        assertTrue(Lizzie.leelaz.isAnalysisOn());
+        awaitTheAnalysis(game, true);
+        pressesTheAnalysis(button);
+        assertFalse(Lizzie.leelaz.isAnalysisOn());
+        assertTrue(Lizzie.engineGame.current().betweenGames());
         written.countDown();
         game.awaitNoEngineGame();
-        awaitTheAnalysis(game, !before);
+        awaitTheAnalysis(game, false);
+        pressesTheAnalysis(button);
+        awaitTheAnalysis(game, true);
       } else if (user.startsWith("begins")) {
         awaitCondition(
             () ->
@@ -9669,6 +9675,11 @@ class EngineManagerLifecycleReservationTest {
         game::toString,
         15);
     return hold;
+  }
+
+  private static void pressesTheAnalysis(boolean button) throws Exception {
+    if (button) SwingUtilities.invokeAndWait(Lizzie.frame::pressAnalysisButton);
+    else pressesSpace();
   }
 
   private static void pressesSpace() throws Exception {
