@@ -1625,6 +1625,8 @@ class LeelazEngineRulesProtocolTest {
 
     private StartingMatch(boolean startupSetsRules, long startupTimeoutMillis, String asker) throws Exception {
       Lizzie.gtpConsole = SilentGtpConsole.create();
+      // The analysis goes on after a match, which asks the window about the game of the user.
+      Lizzie.frame = allocate(ParameterFrame.class);
       Lizzie.config.autoLoadKataRules = startupSetsRules;
       Lizzie.config.kataRules = CHINESE;
       white = fixture.secondEngine();
@@ -1638,8 +1640,8 @@ class LeelazEngineRulesProtocolTest {
       earlier = fixture.engine.engineRulesOperation();
       if (asker.equals("an ended match")) {
         EngineManager.failEngineGameTransaction(asking, new IllegalStateException("ended by the test"));
-        await(EngineManager::isEngineGameWoundUp);
         answer(fixture.engine, fixture.output);
+        await(EngineManager::isEngineGameWoundUp);
         assertFalse(earlier.isDone(), "The answer to an ended match is dropped");
       }
       transaction = asker.equals("this match") ? asking : begin(manager);
@@ -1690,7 +1692,7 @@ class LeelazEngineRulesProtocolTest {
     }
 
     private void answer(Leelaz engine, ByteArrayOutputStream output) throws IOException {
-      for (String line : output.toString().split("\\R")) {
+      for (String line : written(output)) {
         String[] command = line.trim().split(" ");
         if (command.length < 2 || !command[1].startsWith("kata-") || !answered.add(engine.hashCode() + " " + command[0]))
           continue;
@@ -1699,13 +1701,19 @@ class LeelazEngineRulesProtocolTest {
       }
     }
 
+    /** The engine writes from another thread: the last line may be there in part only. */
+    private static String[] written(ByteArrayOutputStream output) {
+      String text = output.toString();
+      return text.substring(0, text.lastIndexOf('\n') + 1).split("\\R");
+    }
+
     void awaitWorker() throws InterruptedException {
       await(() -> !worker.isAlive());
     }
 
     /** What the engine of the startup question was sent about rules. */
     List<String> sent() {
-      return Stream.of(fixture.output.toString().split("\\R"))
+      return Stream.of(written(fixture.output))
           .map(line -> line.trim().split(" "))
           .filter(command -> command.length > 1 && command[1].endsWith("-rules"))
           .map(command -> command[1])
@@ -1721,8 +1729,13 @@ class LeelazEngineRulesProtocolTest {
     }
 
     @Override
-    public void close() {
+    public void close() throws Exception {
       if (isCurrent()) EngineManager.failEngineGameTransaction(transaction, new IllegalStateException("test over"));
+      // Nothing of the match is left for the next test: its commands are answered, its work is done.
+      answer(fixture.engine, fixture.output);
+      answer(white, fixture.secondOutput);
+      await(EngineManager::isEngineGameWoundUp);
+      ExactSnapshotRestoreProtocolFixture.awaitRestoreWorker();
       Lizzie.gtpConsole = previousConsole;
       fixture.close();
     }
