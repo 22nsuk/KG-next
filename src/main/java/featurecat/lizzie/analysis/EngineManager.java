@@ -5047,35 +5047,7 @@ public class EngineManager {
       release.run();
       return;
     }
-    Runnable releases = release;
-    Runnable restart =
-        () -> restartReserved(
-            index, main, foreground, target, resumePonder, prepared, releases);
-    // Only an engine on another computer can take long to end and to connect to again.
-    if (!SwingUtilities.isEventDispatchThread()
-        || !(target.useRemoteCompute || target.useJavaSSH)) {
-      restart.run();
-      return;
-    }
-    Thread worker = new Thread(restart, "lizzie-engine-restart");
-    worker.setDaemon(true);
-    try {
-      worker.start();
-    } catch (RuntimeException | Error failure) {
-      release.run();
-      throw failure;
-    }
-  }
-
-  private void restartReserved(
-      int index, boolean main, Leelaz foreground, Leelaz target, boolean resumePonder,
-      PreparedEngineSwitch prepared, Runnable release) {
     shutdownEngineForRestart(target);
-    if (!main && currentEngineNo2 != index) {
-      // The user has turned it off meanwhile.
-      release.run();
-      return;
-    }
     switchEngineInternal(
         index, main, prepared,
         releaseEngineLifecycleAfterBoardSync(
@@ -13414,8 +13386,6 @@ public class EngineManager {
           targetStartAttempt = null;
         } else {
           newEng.startEngine(index);
-          // The user has turned it off while it was started.
-          if (!isMain && currentEngineNo2 != index) newEng.normalQuit();
         }
       } else {
         // newEng.getEngineName(index);

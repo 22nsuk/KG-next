@@ -12060,67 +12060,6 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
-  /** The user goes on while it connects, which can take long with an engine on another computer. */
-  @ParameterizedTest
-  @ValueSource(strings = {"A", "B"})
-  void aRestartOfARemoteEngineDoesNotHoldUpTheUserInterface(
-      String name, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
-    boolean primary = name.equals("A");
-    try (PairGame game = new PairGame(root, "KataGo", primary ? null : "B")) {
-      beginWithTwoStones(game);
-      OrderedStartLeelaz engine = game.created.get(name);
-      engine.holdNextStart();
-      try {
-        pressRestartOfRemote(game, name);
-        awaitLatch(engine.startRequested);
-        press(() -> {});
-      } finally {
-        engine.mayStart.countDown();
-      }
-      awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.ACTIVE);
-      game.awaitEverywhere(PairGame.shown());
-      assertEquals(0, game.pair.manager.refusals.get());
-    }
-  }
-
-  /** Nothing the user does, such as to close the app, comes between its end and its new start. */
-  @ParameterizedTest
-  @ValueSource(strings = {"A", "B"})
-  void aLocalEngineIsStartedAgainBeforeTheUserGoesOn(
-      String name, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
-    boolean primary = name.equals("A");
-    try (PairGame game = new PairGame(root, "KataGo", primary ? null : "B")) {
-      beginWithTwoStones(game);
-      OrderedStartLeelaz engine = game.created.get(name);
-      Process ended = processOf(engine);
-      EngineManager manager = game.pair.manager;
-      SwingUtilities.invokeAndWait(primary ? manager::reStartEngine : manager::reStartEngine2);
-      assertFalse(ended.isAlive());
-      assertNotSame(ended, processOf(engine));
-      assertTrue(engine.isStarted());
-      awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.ACTIVE);
-      game.awaitEverywhere(PairGame.shown());
-    }
-  }
-
-  private static void pressRestartOfRemote(PairGame game, String name) {
-    EngineManager manager = game.pair.manager;
-    // Until it starts again, which looks at the command.
-    game.created.get(name).useRemoteCompute = true;
-    SwingUtilities.invokeLater(
-        name.equals("A") ? manager::reStartEngine : manager::reStartEngine2);
-  }
-
-  private static void press(Runnable button) throws InterruptedException {
-    CountDownLatch pressed = new CountDownLatch(1);
-    SwingUtilities.invokeLater(
-        () -> {
-          button.run();
-          pressed.countDown();
-        });
-    assertTrue(pressed.await(5, TimeUnit.SECONDS), "the user interface waits for the engine");
-  }
-
   /** The engine before is of no use any more. Nobody waits for it, and the user can go on. */
   @ParameterizedTest
   @ValueSource(strings = {"A", "C"})
@@ -12154,48 +12093,21 @@ class EngineManagerLifecycleReservationTest {
   }
 
   /** It stays off, and starts once the user chooses it again. */
-  @ParameterizedTest
-  @ValueSource(strings = {"ends", "starts", "tells its name"})
+  @Test
   void aSecondaryThatIsTurnedOffInItsRestartCanBeChosenAgain(
-      String during, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
     try (PairGame game = new PairGame(root, "KataGo", "B")) {
       EngineManager manager = game.pair.manager;
       OrderedStartLeelaz engine = game.created.get("B");
       beginWithTwoStones(game);
-      engine.startRequested = new CountDownLatch(1);
-      if (during.equals("tells its name")) {
-        Path hold = Files.writeString(GameGtpFixture.hold(game.directory, "B"), "name");
-        SwingUtilities.invokeAndWait(manager::reStartEngine2);
-        press(manager::killThisEngines2);
-        Files.delete(hold);
-      } else {
-        CountDownLatch reached =
-            during.equals("ends") ? new CountDownLatch(1) : engine.startRequested;
-        CountDownLatch goOn = new CountDownLatch(1);
-        if (during.equals("ends")) {
-          engine.onShutdown =
-              () -> {
-                reached.countDown();
-                assertDoesNotThrow(() -> goOn.await(10, TimeUnit.SECONDS));
-              };
-        } else {
-          engine.mayStart = goOn;
-        }
-        try {
-          pressRestartOfRemote(game, "B");
-          awaitLatch(reached);
-          press(manager::killThisEngines2);
-        } finally {
-          goOn.countDown();
-        }
-      }
+      Path hold = Files.writeString(GameGtpFixture.hold(game.directory, "B"), "name");
+      SwingUtilities.invokeAndWait(manager::reStartEngine2);
+      SwingUtilities.invokeAndWait(manager::killThisEngines2);
+      Files.delete(hold);
       awaitCondition(
           () -> engine.isLifecycleFree() && !engine.isStarted(),
           () -> "not turned off, " + game,
           15);
-      if (during.equals("ends")) {
-        assertEquals(1, engine.startRequested.getCount(), "started although it is off");
-      }
       assertEquals(-1, EngineManager.currentEngineNo2);
       SwingUtilities.invokeAndWait(() -> manager.switchEngine(1, false));
       awaitChosen(game, "B", false);
@@ -26472,17 +26384,6 @@ class EngineManagerLifecycleReservationTest {
         asked.countDown();
       }
       left.countDown();
-    }
-
-    /** Once, when the app is about to end this process and to go on with another one. */
-    private volatile Runnable onShutdown;
-
-    @Override
-    public void shutdown() {
-      Runnable once = onShutdown;
-      onShutdown = null;
-      if (once != null) once.run();
-      super.shutdown();
     }
 
     private void holdNextStart() {
