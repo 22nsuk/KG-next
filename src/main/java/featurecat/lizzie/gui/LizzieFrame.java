@@ -2360,7 +2360,10 @@ public class LizzieFrame extends JFrame {
       configDialog2.setVisible(true);
       return true;
     } finally {
-      if (oriPonder && Lizzie.leelaz == engine && !engine.isPondering()) engine.togglePonder();
+      if (oriPonder
+          && Lizzie.leelaz == engine
+          && !engine.isPondering()
+          && !engine.restsOnTheUsersTurn()) engine.togglePonder();
     }
   }
 
@@ -2379,7 +2382,7 @@ public class LizzieFrame extends JFrame {
     JDialog moreEngines;
     moreEngines = MoreEngines.createDialog();
     moreEngines.setVisible(true);
-    if (oriPonder) Lizzie.leelaz.ponder();
+    if (oriPonder && !Lizzie.leelaz.restsOnTheUsersTurn()) Lizzie.leelaz.ponder();
   }
 
   public static void openProgramDialog() {
@@ -19129,7 +19132,9 @@ public class LizzieFrame extends JFrame {
 
   public void endFinalScore() {
     Leelaz engine = Lizzie.leelaz;
-    if (ponderStatusBeforeScore && engine != null) engine.ponder();
+    if (ponderStatusBeforeScore && engine != null && !engine.restsOnTheUsersTurn()) {
+      engine.ponder();
+    }
     isInScoreMode = false;
     clearScore();
     refresh();

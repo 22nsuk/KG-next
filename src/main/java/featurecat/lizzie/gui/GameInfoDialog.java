@@ -300,7 +300,10 @@ public class GameInfoDialog extends JDialog {
     //              + Lizzie.board.getHistory().getGameInfo().getPlayerWhite()
     //              + "]"
     //              + resourceBundle.getString("Movelistframe.titleLast"));
-    if (!engineGameKomi && Lizzie.leelaz != null && Lizzie.leelaz.isPondering()) {
+    if (!engineGameKomi
+        && Lizzie.leelaz != null
+        && Lizzie.leelaz.isPondering()
+        && !Lizzie.leelaz.restsOnTheUsersTurn()) {
       Lizzie.leelaz.ponder();
     }
     // close window

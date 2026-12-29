@@ -15669,7 +15669,7 @@ public class EngineManager {
           && targetEngine.isLoaded()
           && !targetEngine.isCheckingName) {
         targetEngine.withCurrentRestartBootstrapReceipt(() -> {
-          targetEngine.ponder();
+          if (!targetEngine.restsOnTheUsersTurn()) targetEngine.ponder();
           targetEngine.setResponseUpToDate();
         }).run();
       }

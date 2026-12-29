@@ -208,7 +208,10 @@ public final class SgfSaveCoordinator {
               != JOptionPane.OK_OPTION) return;
       captureAndSave(mode, target);
     } finally {
-      if (pondering && Lizzie.leelaz == engine && !engine.isPondering()) engine.togglePonder();
+      if (pondering
+          && Lizzie.leelaz == engine
+          && !engine.isPondering()
+          && !engine.restsOnTheUsersTurn()) engine.togglePonder();
     }
   }
 

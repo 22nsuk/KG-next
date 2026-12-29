@@ -9601,10 +9601,15 @@ class EngineManagerLifecycleReservationTest {
           game::toString,
           15);
       if (user.startsWith("opens")) {
+        // The analysis of the whole record starts the one of the position again when it ends, also
+        // after the button has stopped that. Without it only the presses switch the analysis.
+        Lizzie.config.autoQuickAnalyzeOnLoad = false;
         SwingUtilities.invokeAndWait(
             () ->
                 featurecat.lizzie.rules.SGFParser.loadFromString(
                     "(;SZ[19]KM[7.5];B[cc];W[dd];B[pp])"));
+        // The engine gets the record, and rests then.
+        awaitTheAnalysis(game, false);
       } else if (user.startsWith("begins a game by")) {
         SwingUtilities.invokeAndWait(() -> game.beginsByAnalysis(true));
       } else if (user.startsWith("begins")) {
@@ -9612,18 +9617,19 @@ class EngineManagerLifecycleReservationTest {
         awaitCondition(() -> Lizzie.frame.isPlayingAgainstLeelaz, game::toString, 15);
       }
       assertTrue(Lizzie.engineGame.current().betweenGames());
-      // A record that was opened may be analyzed at once.
-      boolean before = Lizzie.leelaz.isAnalysisOn();
-      if (user.endsWith("button")) {
-        SwingUtilities.invokeAndWait(Lizzie.frame::pressAnalysisButton);
-      } else {
-        pressesSpace();
-      }
+      boolean button = user.endsWith("button");
+      pressesTheAnalysis(button);
       if (user.startsWith("opens")) {
-        assertEquals(!before, Lizzie.leelaz.isAnalysisOn());
+        assertTrue(Lizzie.leelaz.isAnalysisOn());
+        awaitTheAnalysis(game, true);
+        pressesTheAnalysis(button);
+        assertFalse(Lizzie.leelaz.isAnalysisOn());
+        assertTrue(Lizzie.engineGame.current().betweenGames());
         written.countDown();
         game.awaitNoEngineGame();
-        awaitTheAnalysis(game, !before);
+        awaitTheAnalysis(game, false);
+        pressesTheAnalysis(button);
+        awaitTheAnalysis(game, true);
       } else if (user.startsWith("begins")) {
         awaitCondition(
             () ->
@@ -9669,6 +9675,11 @@ class EngineManagerLifecycleReservationTest {
         game::toString,
         15);
     return hold;
+  }
+
+  private static void pressesTheAnalysis(boolean button) throws Exception {
+    if (button) SwingUtilities.invokeAndWait(Lizzie.frame::pressAnalysisButton);
+    else pressesSpace();
   }
 
   private static void pressesSpace() throws Exception {
@@ -9987,6 +9998,146 @@ class EngineManagerLifecycleReservationTest {
     } finally {
       LizzieFrame.toolbar = previousToolbar;
     }
+  }
+
+  /**
+   * The user has switched off the thinking on the own turn. Whatever has the engine go on by itself
+   * keeps to that in a game by analysis, and the engine still searches on its own turn.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "begun, false", "switched, false", "back, false", "scored, false",
+    "begun, true", "switched, true", "back, true", "scored, true"
+  })
+  void theUsersTurnIsLeftAloneInAGameByAnalysis(
+      String how, boolean think, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    BottomToolbar previousToolbar = LizzieFrame.toolbar;
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      for (String engine : List.of("A", "C")) {
+        Files.createFile(GameGtpFixture.analysis(game.directory, engine));
+      }
+      Leelaz front = Lizzie.leelaz;
+      SwingUtilities.invokeAndWait(
+          () -> {
+            game.beginsByAnalysis(true);
+            Lizzie.config.playponder = think;
+            Lizzie.frame.allowPlaceStone = true;
+          });
+      awaitCondition(() -> game.lastTold(front).contains("analyze"), game::toString, 15);
+      // After "go on from here" the analysis of the shown board is still at work.
+      if (!how.equals("begun")) {
+        SwingUtilities.invokeAndWait(front::togglePonder);
+        awaitCondition(() -> !game.lastTold(front).contains("analyze"), game::toString, 15);
+      }
+      StatusMenu menu = allocate(StatusMenu.class);
+      menu.byoyomiTime = LizzieFrame.menu.byoyomiTime;
+      LizzieFrame.menu = menu;
+      SwingUtilities.invokeAndWait(front::startSearchOfAnalysisGame);
+      thinksOnTheUsersTurn(game, think);
+      if (!how.equals("begun")) {
+        plays(game, 2, 2, "R4");
+        thinksOnTheUsersTurn(game, think);
+        switch (how) {
+          case "switched" -> {
+            startAgain(game, how);
+            awaitCondition(
+                () ->
+                    Lizzie.leelaz != front
+                        && Lizzie.leelaz.isLoaded()
+                        && Lizzie.leelaz.isLifecycleFree()
+                        && !Lizzie.board.isEngineAlignmentPending(),
+                game::toString,
+                15);
+            game.awaitEverywhere(PairGame.shown());
+          }
+          case "back" -> SwingUtilities.invokeAndWait(() -> Lizzie.board.goToMoveNumber(0));
+          default -> SwingUtilities.invokeAndWait(() -> scoresAndGoesOn());
+        }
+        thinksOnTheUsersTurn(game, think);
+      }
+      assertTrue(Lizzie.leelaz.isPondering(), "the game goes on");
+      plays(game, 4, 4, "Q3");
+      thinksOnTheUsersTurn(game, think);
+    } finally {
+      LizzieFrame.toolbar = previousToolbar;
+    }
+  }
+
+  private static final class StatusMenu extends SilentUpdateMenu {
+    private volatile boolean analyzes;
+
+    @Override
+    public void toggleEngineMenuStatus(boolean isPondering, boolean isThinking) {
+      analyzes = isPondering;
+    }
+  }
+
+  private static void scoresAndGoesOn() {
+    Lizzie.frame.ponderStatusBeforeScore = true;
+    Lizzie.leelaz.togglePonder();
+    Lizzie.frame.endFinalScore();
+  }
+
+  /**
+   * The thinking on the user's turn is off, but this turn is not the user's: the engine plays both
+   * colours, or the board is recognised on the screen, which has a setting of its own for it.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "both colours, begun", "both colours, scored", "one way, begun", "one way, scored",
+    "both ways, begun", "both ways, scored"
+  })
+  void theEngineGoesOnWhenTheTurnIsNotTheUsers(
+      String whose, String how, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    BottomToolbar previousToolbar = LizzieFrame.toolbar;
+    boolean playsBoth = whose.equals("both colours");
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      Files.createFile(GameGtpFixture.analysis(game.directory, "A"));
+      Leelaz front = Lizzie.leelaz;
+      SwingUtilities.invokeAndWait(
+          () -> {
+            game.beginsByAnalysis(true);
+            Lizzie.config.playponder = false;
+            Lizzie.config.readBoardPonder = true;
+            Lizzie.frame.allowPlaceStone = true;
+            if (playsBoth) LizzieFrame.toolbar.chkAutoPlayBlack.setSelected(true);
+            Lizzie.frame.syncBoard = !playsBoth;
+            Lizzie.frame.bothSync = whose.equals("both ways");
+          });
+      awaitCondition(() -> game.lastTold(front).contains("analyze"), game::toString, 15);
+      SwingUtilities.invokeAndWait(
+          () -> {
+            if (how.equals("begun")) front.startSearchOfAnalysisGame();
+            else scoresAndGoesOn();
+          });
+      thinks(game, true);
+      if (playsBoth) {
+        game.replies("A", "Q3");
+        awaitCondition(() -> PairGame.shown().contains("Q3=B"), game::toString, 15);
+      }
+    } finally {
+      LizzieFrame.toolbar = previousToolbar;
+    }
+  }
+
+  private static void plays(PairGame game, int x, int y, String answer) throws Exception {
+    game.userPlays(x, y);
+    game.awaitAnalysisAfter(
+        Lizzie.leelaz.oriEnginename, "B " + Board.convertCoordinatesToName(x, y));
+    game.replies(Lizzie.leelaz.oriEnginename, answer);
+    awaitCondition(() -> PairGame.shown().contains(answer + "=W"), game::toString, 15);
+  }
+
+  private static void thinksOnTheUsersTurn(PairGame game, boolean think) throws Exception {
+    thinks(game, think);
+    assertEquals(think, ((StatusMenu) LizzieFrame.menu).analyzes, "what the button says");
+  }
+
+  private static void thinks(PairGame game, boolean think) throws Exception {
+    awaitCondition(
+        () -> game.lastTold(Lizzie.leelaz).contains("analyze") == think, game::toString, 15);
+    Thread.sleep(300L);
+    assertEquals(think, game.lastTold(Lizzie.leelaz).contains("analyze"), game::toString);
   }
 
   /**
@@ -27830,7 +27981,7 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
-  private static final class SilentUpdateMenu extends Menu {
+  private static class SilentUpdateMenu extends Menu {
     @Override
     public void toggleDoubleMenuGameStatus() {}
 
