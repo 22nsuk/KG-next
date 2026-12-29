@@ -9794,15 +9794,15 @@ class EngineManagerLifecycleReservationTest {
       SwingUtilities.invokeAndWait(
           () -> {
             game.beginsByAnalysis(true);
-            // After "go on from here" the analysis of the shown board is still at work.
-            if (!how.equals("begun")) front.togglePonder();
             Lizzie.config.playponder = think;
             Lizzie.frame.allowPlaceStone = true;
           });
-      awaitCondition(
-          () -> game.lastTold(front).contains("analyze") == how.equals("begun"),
-          game::toString,
-          15);
+      awaitCondition(() -> game.lastTold(front).contains("analyze"), game::toString, 15);
+      // After "go on from here" the analysis of the shown board is still at work.
+      if (!how.equals("begun")) {
+        SwingUtilities.invokeAndWait(front::togglePonder);
+        awaitCondition(() -> !game.lastTold(front).contains("analyze"), game::toString, 15);
+      }
       SwingUtilities.invokeAndWait(front::startSearchOfAnalysisGame);
       thinksOnTheUsersTurn(game, think);
       if (!how.equals("begun")) {
