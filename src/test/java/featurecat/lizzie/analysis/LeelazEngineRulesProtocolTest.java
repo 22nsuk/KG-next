@@ -22,12 +22,17 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
 import javax.swing.AbstractButton;
 import javax.swing.SwingUtilities;
@@ -1532,6 +1537,148 @@ class LeelazEngineRulesProtocolTest {
         Lizzie.gtpConsole = previousConsole;
         EngineManager.resetEngineGameTransactionStateForTest();
       }
+    }
+  }
+
+  /** The engine that a match started is still answering its first question when the match asks. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void matchAsksAfterTheRulesQuestionOfTheStartupIsAnswered(boolean startupSetsRules) throws Exception {
+    try (StartingMatch match = new StartingMatch(startupSetsRules, 30_000L)) {
+      match.prepareUntilItWaitsOrEnds();
+
+      assertTrue(match.isCurrent(), "The match gave up while its engine was answering: " + match.sent());
+      String first = startupSetsRules ? "kata-set-rules" : "kata-get-rules";
+      assertEquals(List.of(first), match.sent(), "The first question stays the only one until its answer");
+
+      match.answerEverything();
+      assertTrue(match.isCurrent());
+      assertNull(match.failure.get());
+      assertEquals(
+          startupSetsRules
+              ? List.of("kata-set-rules", "kata-get-rules", "kata-get-rules", "kata-set-rules", "kata-get-rules")
+              : List.of("kata-get-rules", "kata-get-rules", "kata-set-rules", "kata-get-rules"),
+          match.sent());
+    }
+  }
+
+  /** Waiting must not hide an engine that is really in trouble, nor outlive the match. */
+  @ParameterizedTest
+  @ValueSource(strings = {"refused", "never answered", "match ended"})
+  void matchDoesNotStartWhenTheRulesQuestionOfTheStartupFails(String end) throws Exception {
+    boolean silent = end.equals("never answered");
+    try (StartingMatch match = new StartingMatch(false, silent ? 1_000L : 30_000L)) {
+      match.prepareUntilItWaitsOrEnds();
+      if (end.equals("refused")) {
+        int id = commandIdFor(match.fixture.output.toString(), "kata-get-rules");
+        match.fixture.engine.dispatchReaderLineForTest("?" + id + " cannot tell");
+      } else if (end.equals("match ended")) {
+        EngineManager.failEngineGameTransaction(match.transaction, new IllegalStateException("ended by the test"));
+      }
+
+      match.awaitWorker();
+      assertFalse(match.isCurrent(), end);
+      if (!end.equals("refused")) assertEquals(List.of("kata-get-rules"), match.sent());
+    }
+  }
+
+  private static final class StartingMatch implements AutoCloseable {
+    final Fixture fixture = Fixture.ordinary();
+    final GtpConsolePane previousConsole = Lizzie.gtpConsole;
+    final EngineManager.EngineGameOwnerTransaction transaction;
+    final AtomicReference<Throwable> failure = new AtomicReference<>();
+    final Leelaz white;
+    final Thread worker;
+    private final Set<String> answered = new HashSet<>();
+
+    StartingMatch(boolean startupSetsRules, long startupTimeoutMillis) throws Exception {
+      Lizzie.gtpConsole = SilentGtpConsole.create();
+      Lizzie.config.autoLoadKataRules = startupSetsRules;
+      Lizzie.config.kataRules = CHINESE;
+      white = fixture.secondEngine();
+      EngineManager manager = new EngineManager(List.of(fixture.engine, white));
+      Lizzie.engineManager = manager;
+      transaction =
+          EngineManager.beginEngineGameTransaction(manager, EngineGamePlans.harness(0, 1, true), null, true);
+      assertNotNull(transaction);
+      assertTrue(EngineManager.runEngineGameIoStepForTest(
+          transaction, () -> fixture.engine.confirmKataRulesAfterStartup(true, 50L, startupTimeoutMillis)));
+      await(() -> !sent().isEmpty());
+      Method prepare = EngineManager.class.getDeclaredMethod(
+          "prepareMatchRulesForEngineGame", EngineManager.EngineGameOwnerTransaction.class);
+      prepare.setAccessible(true);
+      worker = new Thread(() -> {
+        try {
+          EngineManager.runEngineGameIoStepForTest(transaction, () -> {
+            try {
+              prepare.invoke(manager, transaction);
+            } catch (ReflectiveOperationException thrown) {
+              throw new IllegalStateException(thrown);
+            }
+          });
+        } catch (Throwable thrown) {
+          failure.set(thrown);
+        }
+      }, "engine-game-analysis-start");
+    }
+
+    boolean isCurrent() {
+      return EngineManager.isCurrentEngineGameTransaction(transaction);
+    }
+
+    /** The worker has met the unanswered question: it waits for an answer, or the match is over. */
+    void prepareUntilItWaitsOrEnds() throws InterruptedException {
+      worker.start();
+      await(() -> !isCurrent() || Stream.of(worker.getStackTrace())
+          .anyMatch(frame -> frame.getMethodName().equals("waitForEngineGameCondition")));
+    }
+
+    void answerEverything() throws Exception {
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+      while (worker.isAlive() && System.nanoTime() < deadline) {
+        answer(fixture.engine, fixture.output);
+        answer(white, fixture.secondOutput);
+        Thread.sleep(5L);
+      }
+      awaitWorker();
+    }
+
+    private void answer(Leelaz engine, ByteArrayOutputStream output) throws IOException {
+      for (String line : output.toString().split("\\R")) {
+        String[] command = line.trim().split(" ");
+        if (command.length < 2 || !command[1].startsWith("kata-") || !answered.add(engine.hashCode() + " " + command[0]))
+          continue;
+        engine.dispatchReaderLineForTest(
+            "=" + command[0] + (command[1].equals("kata-get-rules") ? " " + CHINESE : ""));
+      }
+    }
+
+    void awaitWorker() throws InterruptedException {
+      await(() -> !worker.isAlive());
+    }
+
+    /** What the engine of the startup question was sent about rules. */
+    List<String> sent() {
+      return Stream.of(fixture.output.toString().split("\\R"))
+          .map(line -> line.trim().split(" "))
+          .filter(command -> command.length > 1 && command[1].endsWith("-rules"))
+          .map(command -> command[1])
+          .toList();
+    }
+
+    private static void await(BooleanSupplier condition) throws InterruptedException {
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+      while (!condition.getAsBoolean()) {
+        assertTrue(System.nanoTime() < deadline, "The match neither went on nor ended");
+        Thread.sleep(5L);
+      }
+    }
+
+    @Override
+    public void close() {
+      if (isCurrent()) EngineManager.failEngineGameTransaction(transaction, new IllegalStateException("test over"));
+      Lizzie.gtpConsole = previousConsole;
+      fixture.close();
     }
   }
 

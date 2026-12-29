@@ -3322,6 +3322,13 @@ public class EngineManager {
       side.reason = EngineRulesResult.Reason.LIST_COMMANDS_FAILED;
       return side;
     }
+    // An engine that this match started is asked for its rules before it counts as ready, and may
+    // not have answered yet. A new question would retire that one, which fails the whole start.
+    Leelaz.EngineRulesOperation earlier = engine.engineRulesOperation();
+    if (earlier != null && !waitForMatchRulesSettlement(transaction, earlier)) {
+      copyEngineRulesResult(side, earlier.snapshot());
+      return side;
+    }
     Leelaz.EngineRulesOperation operation = engine.queryEngineRulesForMatchOwnerOperation();
     if (!waitForMatchRulesSettlement(transaction, operation)) {
       copyEngineRulesResult(side, operation.snapshot());
