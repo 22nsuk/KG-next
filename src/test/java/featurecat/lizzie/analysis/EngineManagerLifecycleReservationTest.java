@@ -15228,6 +15228,46 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** There is no other engine to go back to. The user can do all that helps against one that ended. */
+  @ParameterizedTest
+  @ValueSource(strings = {"chosen again", "restarted", "another is chosen"})
+  void anEngineThatFailsWhenChosenAgainStaysSelected(
+      String next, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      game.userPlays(2, 2);
+      game.awaitAsked("A", 1);
+      game.replies("A", "Q16");
+      game.awaitEverywhere("{C17=B, Q16=W}");
+      Leelaz engine = Lizzie.leelaz;
+      EngineManager manager = game.pair.manager;
+      processOf(engine).destroyForcibly();
+      awaitCondition(() -> !engine.isStarted());
+      game.userPlays(4, 4);
+      // It refuses clear_board, so the board is not confirmed.
+      Path commands = GameGtpFixture.commands(game.directory, "A");
+      Files.writeString(commands, "name\nversion\nlist_commands\nboardsize\nkomi\nplay\nquit\n");
+      game.change(() -> manager.switchEngine(0, true));
+      awaitPhase(game, true, EngineManager.EngineSwitchUiPhase.FAILED);
+      awaitCondition(() -> engine.isLifecycleFree() && !game.pair.isStarting(), game::toString);
+      assertSame(engine, Lizzie.leelaz);
+      assertEquals(0, EngineManager.currentEngineNo);
+      assertEquals(
+          EngineStartupStatus.State.START_FAILED, Lizzie.engineStartupStatus.snapshot().state);
+      Files.delete(commands);
+
+      String name = next.equals("another is chosen") ? "C" : "A";
+      int before = game.timesAsked(name);
+      if (next.equals("restarted")) game.change(manager::reStartEngine);
+      else game.change(() -> manager.switchEngine(name.equals("C") ? 2 : 0, true));
+      game.pair.awaitChosen(name, true);
+      awaitEngineStartupReady();
+      game.awaitAsked(name, before + 1);
+      game.replies(name, "S5");
+      game.awaitEverywhere("{C17=B, E15=B, Q16=W, S5=W}");
+      assertNotAskedAgain(game, name, before + 1);
+    }
+  }
+
   /** The engine goes away while it gets the board again. */
   @ParameterizedTest
   @ValueSource(strings = {"it is restarted", "another is chosen"})

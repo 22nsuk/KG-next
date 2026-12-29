@@ -7112,7 +7112,10 @@ public class EngineManager {
                   quarantineUnavailableEngineLocked(
                       target, expectedIncarnation, failed.token);
             }
-            rollbackEngineSelectionAfterFailedSwitch(failed);
+            // A primary without another engine to go back to stays selected, as one that has ended.
+            if (!failed.main || failed.rollbackEngineIdentity != target) {
+              rollbackEngineSelectionAfterFailedSwitch(failed);
+            }
             captureFailurePresentationPrimaryAuthorityLocked(
                 transaction, failed.token);
             settlement.set(new FailedTargetSettlement(runtimeStop));
@@ -7671,7 +7674,9 @@ public class EngineManager {
   private FailedRollbackRecovery beginFailedRollbackRecovery(
       EngineSwitchUiSnapshot failed, EngineSwitchTransaction transaction) {
     Leelaz rollbackEngine = failed == null ? null : failed.rollbackEngineIdentity;
-    if (rollbackEngine == null || failed.previousActiveIndex() < 0) {
+    if (rollbackEngine == null
+        || rollbackEngine == failed.targetEngineIdentity
+        || failed.previousActiveIndex() < 0) {
       return null;
     }
     Board rollbackBoard = transaction != null ? transaction.rollbackBoard : Lizzie.board;
@@ -12629,6 +12634,7 @@ public class EngineManager {
         !explicitRestart
             && current != null
             && current == target
+            && target.isLoaded()
             && lifecycleRestore != null
             && lifecycleRestore.engineSwitchTransaction != null
             && lifecycleRestore.engineSwitchTransaction.previousIndex >= 0;
@@ -12659,7 +12665,8 @@ public class EngineManager {
         // frozen Board route, but must not manufacture a ReadBoard recovery ACK for the same
         // quarantined incarnation. Leave terminal UI publication to the ordinary after-sync wrapper
         // once this lifecycle owner has been released. An engine that was off has a new process by
-        // now, which is as new to the game and the window as any other engine.
+        // now, which is as new to the game and the window as any other engine. So is one that runs
+        // but has failed to take the board.
         if (choosesSameEngine && target.captureEngineIncarnationFence() == chosenProcess) {
           lifecycleRestore.engineSwitchUiCompletionAtLifecycleFence = false;
           releaseLifecycle.run();
