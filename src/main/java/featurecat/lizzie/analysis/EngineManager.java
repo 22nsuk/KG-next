@@ -12063,7 +12063,28 @@ public class EngineManager {
   }
 
   public void switchEngine(int index, boolean isMain) {
-    switchEngineIfAvailable(index, isMain, true);
+    if (isSelectedButOff(index, isMain)) restartFromCatalog(engineList, index, isMain);
+    else switchEngineIfAvailable(index, isMain, true);
+  }
+
+  /**
+   * Its process has ended, never ran or failed to take the board, and nobody starts it now. A
+   * remote engine is left out, as a restart connects on the thread of the caller.
+   */
+  private boolean isSelectedButOff(int index, boolean isMain) {
+    Leelaz engine = isMain ? Lizzie.leelaz : Lizzie.leelaz2;
+    if (engine == null
+        || (isMain && isEmpty)
+        || isSetupModeActive()
+        || EngineThreadPolicy.isRemoteManaged(engine)
+        || (engine.isStarted() && engine.isLoaded())
+        || engine.hasExclusiveGtpWorkInProgress()) return false;
+    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+      return engineSwitchTransaction.get() == null
+          && !engineStartKeepsCatalog()
+          && index == (isMain ? currentEngineNo : currentEngineNo2)
+          && index == slotIn(engineList, engine);
+    }
   }
 
   /**
