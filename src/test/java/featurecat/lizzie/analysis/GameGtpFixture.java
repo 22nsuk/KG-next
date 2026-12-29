@@ -247,7 +247,10 @@ public final class GameGtpFixture {
         case "clear_board", "boardsize" -> clear();
         case "play" -> play(words[2].toUpperCase(), words[1].toUpperCase());
         case "undo" -> stones.remove(moves.isEmpty() ? "" : moves.pop());
-        case "kata-set-param" -> set(words[1], words[2]);
+        case "kata-set-param" -> {
+          // Without a value the engine goes back to its own one.
+          if (words.length > 2) set(words[1], words[2]);
+        }
         case "kata-set-params" -> {
           Matcher found = Pattern.compile("\"(\\w+)\":\"?([-.\\d]+)").matcher(command);
           while (found.find()) set(found.group(1), found.group(2));
@@ -269,6 +272,9 @@ public final class GameGtpFixture {
                 switch (words[1]) {
                   case "analysisWideRootNoise" -> " " + breadth;
                   case "playoutDoublingAdvantage" -> " " + advantage;
+                  case "maxTime" -> " 1e20";
+                  case "maxPlayouts" -> " 1125899906842624";
+                  case "maxVisits" -> " 500";
                   default -> "";
                 };
             case "kata-get-param-state" -> {
