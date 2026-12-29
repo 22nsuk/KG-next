@@ -12086,6 +12086,13 @@ class EngineManagerLifecycleReservationTest {
       assertEquals(1, engine.startRequested.getCount(), "started again");
       Files.delete(GameGtpFixture.commands(game.directory, "A"));
       next.setEngineCommand(command);
+      if (chosen.equals("A")) {
+        // The app lets go of it only after its process has ended.
+        awaitCondition(
+            () -> assertDoesNotThrow(() -> !isFailedEngineQuarantined(engine)),
+            () -> "not let go, " + game,
+            15);
+      }
       SwingUtilities.invokeAndWait(() -> manager.switchEngine(chosen.equals("A") ? 0 : 2, true));
       awaitChosen(game, chosen, true);
       assertEquals(0, game.pair.manager.refusals.get());
