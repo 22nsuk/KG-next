@@ -14504,8 +14504,10 @@ public class Leelaz {
       return null;
     }
     // An engine without a process takes nothing. Its own start gives it its setup and the position.
-    // The copy would fail, and cancel the command of the primary with it.
+    // The copy would fail, and cancel the command of the primary with it. A primary that has ended
+    // copies nothing either: its own command fails, and quietly, as it does with one engine.
     return this == primaryEngine
+            && !hasEnded()
             && secondaryEngine.outputStream != null
             && !secondaryEngine.hasEnded()
         ? secondaryEngine

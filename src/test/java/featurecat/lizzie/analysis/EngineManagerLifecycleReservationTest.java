@@ -14662,6 +14662,33 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** The user goes on after A has ended, as with one engine, and A brings B to the board. */
+  @Test
+  void theUserGoesOnBesideTheSecondaryAfterThePrimaryHasEnded(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      OrderedStartLeelaz primary = game.created.get("A");
+      SwingUtilities.invokeAndWait(
+          () -> {
+            Lizzie.frame.isPlayingAgainstLeelaz = false;
+            Lizzie.leelaz.ponder();
+          });
+      awaitAnalysesOfBoth(game, 1);
+      processOf(primary).destroyForcibly();
+      awaitCondition(() -> !primary.isStarted() && primary.isLifecycleFree());
+      game.userPlays(2, 2);
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.place(3, 3, Stone.WHITE));
+      SwingUtilities.invokeAndWait(() -> assertTrue(Lizzie.board.chooseKomi(3.5)));
+      assertEquals("{C17=B, D16=W}", PairGame.shown());
+
+      game.change(game.pair.manager::reStartEngine);
+      game.awaitEverywhere("{C17=B, D16=W}");
+      game.userPlays(9, 9);
+      game.awaitEverywhere("{C17=B, D16=W, K10=B}");
+      assertEquals(1, game.told("B", "play B K10").size());
+    }
+  }
+
   /** The board is the same as before, so A gets no restore whose end could ask again. */
   @Test
   void aGameThatBeginsWhileTheSecondaryFailsToStartGetsItsFirstMove(
