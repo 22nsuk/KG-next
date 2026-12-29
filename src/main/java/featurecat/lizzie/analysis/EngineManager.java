@@ -4056,7 +4056,7 @@ public class EngineManager {
             InitialEngineStartupSynchronization.capture(
                 previousForegroundEngine,
                 preparedTarget,
-                preparedMirror,
+                null,
                 restoreBoard,
                 true,
                 stoppedEngines.resumePonder());
@@ -4077,9 +4077,6 @@ public class EngineManager {
         }
         startupFailure.printStackTrace();
         preparedTarget.isLoaded = false;
-        if (preparedMirror != null) {
-          preparedMirror.isLoaded = false;
-        }
         showEngineSynchronizationFailure(preparedTarget, startupFailure);
         return true;
       }
@@ -4123,14 +4120,12 @@ public class EngineManager {
           e.preload = true;
           e.firstLoad = true;
           final int frozenReplacementIndex = i;
-          final EngineData frozenSelectedSecondaryData = selectedSecondaryData;
           replacementStart =
               new Thread() {
                 public void run() {
                   boolean synchronizationScheduled = false;
                   Throwable startupFailure = null;
                   Leelaz.UpdateEngineStartAttempt targetAttempt = null;
-                  Leelaz.UpdateEngineStartAttempt mirrorAttempt = null;
                   Object acquisitionIncarnation = e.captureEngineIncarnationFence();
                   long acquisitionPrimaryGeneration = Lizzie.capturePrimaryEngineGeneration(e);
                   try {
@@ -4143,23 +4138,7 @@ public class EngineManager {
                       return;
                     }
                     try {
-                      mirrorAttempt =
-                          frozenPreparedMirror == null
-                              ? null
-                              : frozenPreparedMirror.beginUpdateEngineStartAttempt();
-                    } catch (RuntimeException | Error acquisitionFailure) {
-                      startupFailure = acquisitionFailure;
-                      acquisitionFailure.printStackTrace();
-                      return;
-                    }
-                    try {
                       targetAttempt.startEngine(engineDt.index);
-                      if (frozenPreparedMirror != null) {
-                        mirrorAttempt.startEngine(
-                            frozenSelectedSecondaryData == null
-                                ? -1
-                                : frozenSelectedSecondaryData.index);
-                      }
                       publishReplacementEngineMenuStateIfCurrent(
                           frozenReplacementIndex,
                           e,
@@ -4172,7 +4151,6 @@ public class EngineManager {
                       return;
                     }
                     final Leelaz.UpdateEngineStartAttempt frozenTargetAttempt = targetAttempt;
-                    final Leelaz.UpdateEngineStartAttempt frozenMirrorAttempt = mirrorAttempt;
                     Runnable syncBoard =
                         () -> {
                           frozenLifecycleSynchronization.runUntilStable();
@@ -4181,10 +4159,14 @@ public class EngineManager {
                                 completeUpdateEngineReplacementStart(
                                     frozenReplacementIndex,
                                     e,
-                                    frozenPreparedMirror,
+                                    null,
                                     frozenTargetAttempt,
-                                    frozenMirrorAttempt,
+                                    null,
                                     frozenLifecycleSynchronization);
+                                if (frozenPreparedMirror != null) {
+                                  frozenLifecycleSynchronization.runAfterCompletionRelease(
+                                      () -> startReplacedSecondary(e, frozenPreparedMirror));
+                                }
                               },
                               detail -> {
                                 IllegalStateException synchronizationFailure =
@@ -4192,9 +4174,9 @@ public class EngineManager {
                                 failUpdateEngineStartAfterLifecycleRelease(
                                     frozenReplacementIndex,
                                     e,
-                                    frozenPreparedMirror,
+                                    null,
                                     frozenTargetAttempt,
-                                    frozenMirrorAttempt,
+                                    null,
                                     synchronizationFailure,
                                     frozenLifecycleSynchronization);
                               });
@@ -4207,9 +4189,9 @@ public class EngineManager {
                     synchronizeUpdateEnginesWhenReady(
                         frozenReplacementIndex,
                         e,
-                        frozenPreparedMirror,
+                        null,
                         frozenTargetAttempt,
-                        frozenMirrorAttempt,
+                        null,
                         syncBoard,
                         () ->
                             closeUpdateEngineLifecycleSynchronization(
@@ -4221,9 +4203,9 @@ public class EngineManager {
                         failUpdateEngineStartAfterLifecycleRelease(
                             frozenReplacementIndex,
                             e,
-                            frozenPreparedMirror,
+                            null,
                             targetAttempt,
-                            mirrorAttempt,
+                            null,
                             startupFailure,
                             frozenLifecycleSynchronization);
                       } else {
@@ -4314,6 +4296,24 @@ public class EngineManager {
         closeUpdateLifecycleSynchronization(frozenLifecycleSynchronization, updateFailure);
       }
     }
+  }
+
+  /**
+   * Starts the secondary of a rebuilt catalog once the primary is ready, as a choice in its menu. If
+   * it fails, that is the end of this choice only. The user may have chosen otherwise by now.
+   */
+  private void startReplacedSecondary(Leelaz primary, Leelaz secondary) {
+    primary.runWhenLifecycleIsFree(
+        () ->
+            SwingUtilities.invokeLater(
+                () -> {
+                  int slot = currentEngineNo2;
+                  if (Lizzie.leelaz2 == secondary
+                      && !secondary.isStarted()
+                      && isExactCatalogSlot(this, slot, secondary)) {
+                    switchEngine(slot, false);
+                  }
+                }));
   }
 
   /** The user may have turned the secondary off. It is still in the field then, but stays off. */
