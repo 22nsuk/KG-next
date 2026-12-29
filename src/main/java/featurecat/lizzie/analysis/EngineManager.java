@@ -5051,11 +5051,12 @@ public class EngineManager {
     Runnable restart =
         () -> restartReserved(
             index, main, foreground, target, resumePonder, prepared, releases);
-    if (!SwingUtilities.isEventDispatchThread()) {
+    // Only an engine on another computer can take long to end and to connect to again.
+    if (!SwingUtilities.isEventDispatchThread()
+        || !(target.useRemoteCompute || target.useJavaSSH)) {
       restart.run();
       return;
     }
-    // To end a remote engine and to connect to it again can take long.
     Thread worker = new Thread(restart, "lizzie-engine-restart");
     worker.setDaemon(true);
     try {
@@ -7882,12 +7883,6 @@ public class EngineManager {
         finishFailedRollbackRecovery(recovery, synchronization, "Engine catalog changed");
         return;
       }
-      // A process that has failed would be waited for in vain.
-      if (recovery.engine.isStarted()
-          && !recovery.engine.isLoaded()
-          && recovery.engine.wasReadyOnce()) {
-        shutdownEngineForRestart(recovery.engine);
-      }
       if (!recovery.engine.isStarted()) {
         recovery.engine.isLoaded = false;
         recovery.engine.startEngineForAnalysisOutputRecovery(recovery, recovery.engineIndex);
@@ -7898,7 +7893,9 @@ public class EngineManager {
         throw new IllegalStateException(
             "Previous engine changed reader binding during rollback restore");
       }
-      if (!waitForEngineSynchronizationReadiness(recovery.engine)) {
+      // A process that has failed would be waited for in vain.
+      if (recovery.engine.isNoLongerReady()
+          || !waitForEngineSynchronizationReadiness(recovery.engine)) {
         throw new IllegalStateException("Previous engine was unavailable during rollback restore");
       }
       synchronization.runUntilStable();

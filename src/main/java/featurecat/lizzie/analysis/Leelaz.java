@@ -3362,10 +3362,10 @@ public class Leelaz {
     }
   }
 
-  /** Whether the present process was ready at some time. If it is not any more, it has failed. */
-  boolean wasReadyOnce() {
+  /** Whether the present process was ready once and has failed since. */
+  boolean isNoLongerReady() {
     ReaderStreamBinding binding = readerStreamBinding;
-    return binding != null && binding.wasLoaded;
+    return binding != null && binding.wasLoaded && !isLoaded;
   }
 
   /** What an ended process did not know of the board says nothing about the next one. */
