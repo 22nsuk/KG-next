@@ -12625,18 +12625,14 @@ public class EngineManager {
       boolean restartPonderIntent,
       Runnable releaseLifecycle,
       PreparedLifecycleRestore lifecycleRestore) {
-    // Re-selecting the exact foreground runtime is not an explicit restart or recovery.  It may
-    // converge a frozen Board route, but must not manufacture a ReadBoard recovery ACK for the
-    // same quarantined incarnation.  Leave terminal UI publication to the ordinary after-sync
-    // wrapper once this lifecycle owner has been released.
-    if (!explicitRestart
-        && current != null
-        && current == target
-        && lifecycleRestore != null
-        && lifecycleRestore.engineSwitchTransaction != null
-        && lifecycleRestore.engineSwitchTransaction.previousIndex >= 0) {
-      return releaseLifecycle;
-    }
+    boolean choosesSameEngine =
+        !explicitRestart
+            && current != null
+            && current == target
+            && lifecycleRestore != null
+            && lifecycleRestore.engineSwitchTransaction != null
+            && lifecycleRestore.engineSwitchTransaction.previousIndex >= 0;
+    Object chosenProcess = choosesSameEngine ? target.captureEngineIncarnationFence() : null;
     if (lifecycleRestore != null) {
       lifecycleRestore.engineSwitchUiCompletionAtLifecycleFence = true;
     }
@@ -12659,6 +12655,16 @@ public class EngineManager {
                 rethrowLifecycleCleanupFailure(failure);
               });
       return () -> {
+        // Re-selecting the exact foreground runtime is not a restart or recovery. It may converge a
+        // frozen Board route, but must not manufacture a ReadBoard recovery ACK for the same
+        // quarantined incarnation. Leave terminal UI publication to the ordinary after-sync wrapper
+        // once this lifecycle owner has been released. An engine that was off has a new process by
+        // now, which is as new to the game and the window as any other engine.
+        if (choosesSameEngine && target.captureEngineIncarnationFence() == chosenProcess) {
+          lifecycleRestore.engineSwitchUiCompletionAtLifecycleFence = false;
+          releaseLifecycle.run();
+          return;
+        }
         EngineSwitchTransaction switchTransaction = lifecycleRestore.engineSwitchTransaction;
         if (switchTransaction != null && switchTransaction.synchronizationFailureSuperseded) {
           releaseFailedLifecycle.run();

@@ -15192,6 +15192,42 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** The engine has ended on the user's turn, and is off when the user moves. */
+  @ParameterizedTest
+  @ValueSource(strings = {"chosen again", "restarted", "another is chosen", "chosen after the game"})
+  void anEngineThatHasEndedGoesOnWithTheGame(
+      String event, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      game.userPlays(2, 2);
+      game.awaitAsked("A", 1);
+      game.replies("A", "Q16");
+      game.awaitEverywhere("{C17=B, Q16=W}");
+      Leelaz engine = Lizzie.leelaz;
+      processOf(engine).destroyForcibly();
+      awaitCondition(() -> !engine.isStarted());
+      Lizzie.engineStartupStatus.failed("EngineStartup.failed", "failed", "ended");
+      game.userPlays(4, 4);
+      boolean plays = !event.equals("chosen after the game");
+      SwingUtilities.invokeAndWait(() -> Lizzie.frame.isPlayingAgainstLeelaz = plays);
+      String next = event.equals("another is chosen") ? "C" : "A";
+      int before = game.timesAsked(next);
+      if (event.equals("restarted")) game.change(() -> game.pair.manager.reStartEngine());
+      else game.change(() -> game.pair.manager.switchEngine(next.equals("C") ? 2 : 0, true));
+      game.pair.awaitChosen(next, true);
+      awaitCondition(
+          () ->
+              Lizzie.engineStartupStatus.snapshot().state
+                  == featurecat.lizzie.EngineStartupStatus.State.READY,
+          () -> "the window still says " + Lizzie.engineStartupStatus.snapshot().state);
+      if (plays) {
+        game.awaitAsked(next, before + 1);
+        game.replies(next, "S5");
+        game.awaitEverywhere("{C17=B, E15=B, Q16=W, S5=W}");
+      } else game.awaitEverywhere("{C17=B, E15=B, Q16=W}");
+      assertNotAskedAgain(game, next, before + (plays ? 1 : 0));
+    }
+  }
+
   /** The engine goes away while it gets the board again. */
   @ParameterizedTest
   @ValueSource(strings = {"it is restarted", "another is chosen"})
