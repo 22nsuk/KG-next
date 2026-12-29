@@ -105,10 +105,10 @@ public final class SecondaryWithoutPrimary {
         || !Lizzie.config.isDoubleEngineMode()
         || !secondary.hasGtpCapability()
         || !secondary.isStarted()
-        || !secondary.isLoaded()
-        || EngineManager.hasActiveEngineGameTransaction()) return null;
+        || !secondary.isLoaded()) return null;
     boolean led =
         primary != null && !EngineManager.isEmpty && primary.isStarted() && primary.isLoaded();
-    return led ? null : secondary;
+    // An engine game takes both engines. Asked last, as this takes a lock and the screen changes often.
+    return led || EngineManager.hasActiveEngineGameTransaction() ? null : secondary;
   }
 }
