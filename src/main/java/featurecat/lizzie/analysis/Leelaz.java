@@ -29741,6 +29741,11 @@ public class Leelaz {
       return generation;
     }
 
+    /** Whether this is a question of the start of this match, sent with its permit. */
+    boolean belongsTo(EngineManager.EngineGameOwnerTransaction transaction) {
+      return engineGameTransaction == transaction;
+    }
+
     public boolean accepted() {
       return accepted;
     }
