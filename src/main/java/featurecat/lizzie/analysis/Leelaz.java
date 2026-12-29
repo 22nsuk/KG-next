@@ -26498,7 +26498,11 @@ public class Leelaz {
     private final ReaderStreamBinding binding;
     private final RestoreEndpointDependency dependency;
     private final AnalysisStateLineage lineage;
-    /** An engine gets its own parameters back whatever becomes of its board, which it gets after. */
+    /**
+     * Only the commands of an engine game are for the board that the engine has. A parameter that is
+     * read or put back without an owner is the same on every board: the user may go to another move,
+     * which sends another board, before the engine has replied.
+     */
     private final boolean needsBoard;
     private final String command;
     private final Function<String, String> checkResponse;
@@ -26529,7 +26533,7 @@ public class Leelaz {
       this.binding = binding;
       this.dependency = dependency;
       this.lineage = dependency.lineage;
-      this.needsBoard = !engine.isGettingItsParametersBack();
+      this.needsBoard = owner != null && !engine.isGettingItsParametersBack();
       this.command = command;
       this.checkResponse = checkResponse;
       this.onSuccess = onSuccess;
