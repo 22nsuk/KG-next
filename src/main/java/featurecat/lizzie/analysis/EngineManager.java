@@ -3324,8 +3324,12 @@ public class EngineManager {
     }
     // An engine that this match started is asked for its rules before it counts as ready, and may
     // not have answered yet. A new question would retire that one, which fails the whole start.
+    // A question of anybody else is replaced: that fails nothing here, and one of a match that has
+    // ended is never answered.
     Leelaz.EngineRulesOperation earlier = engine.engineRulesOperation();
-    if (earlier != null && !waitForMatchRulesSettlement(transaction, earlier)) {
+    if (earlier != null
+        && earlier.belongsTo(transaction)
+        && !waitForMatchRulesSettlement(transaction, earlier)) {
       copyEngineRulesResult(side, earlier.snapshot());
       return side;
     }

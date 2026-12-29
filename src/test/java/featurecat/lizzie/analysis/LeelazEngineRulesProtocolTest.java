@@ -1582,6 +1582,27 @@ class LeelazEngineRulesProtocolTest {
     }
   }
 
+  /**
+   * The answer to a question of a match that has ended is dropped, so the question stays open until
+   * its timeout. The next match asks at once, and also past an open question of no match at all.
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void matchDoesNotWaitForAnOpenRulesQuestionOfAnotherOwner(boolean ofAnEndedMatch) throws Exception {
+    try (StartingMatch match = new StartingMatch(ofAnEndedMatch)) {
+      match.prepareUntilItWaitsOrEnds();
+
+      assertTrue(match.isCurrent());
+      assertTrue(match.earlier.isDone(), "The match waits for a question that nobody answers");
+      match.await(() -> match.sent().size() == 2);
+      assertEquals(List.of("kata-get-rules", "kata-get-rules"), match.sent());
+
+      match.answerEverything();
+      assertTrue(match.isCurrent());
+      assertNull(match.failure.get());
+    }
+  }
+
   private static final class StartingMatch implements AutoCloseable {
     final Fixture fixture = Fixture.ordinary();
     final GtpConsolePane previousConsole = Lizzie.gtpConsole;
@@ -1589,21 +1610,39 @@ class LeelazEngineRulesProtocolTest {
     final AtomicReference<Throwable> failure = new AtomicReference<>();
     final Leelaz white;
     final Thread worker;
+    final Leelaz.EngineRulesOperation earlier;
     private final Set<String> answered = new HashSet<>();
 
+    /** The engine is still answering the first question of this match. */
     StartingMatch(boolean startupSetsRules, long startupTimeoutMillis) throws Exception {
+      this(startupSetsRules, startupTimeoutMillis, "this match");
+    }
+
+    /** The engine was asked by a match that has ended, or by no match. */
+    StartingMatch(boolean byAnEndedMatch) throws Exception {
+      this(false, 30_000L, byAnEndedMatch ? "an ended match" : "no match");
+    }
+
+    private StartingMatch(boolean startupSetsRules, long startupTimeoutMillis, String asker) throws Exception {
       Lizzie.gtpConsole = SilentGtpConsole.create();
       Lizzie.config.autoLoadKataRules = startupSetsRules;
       Lizzie.config.kataRules = CHINESE;
       white = fixture.secondEngine();
       EngineManager manager = new EngineManager(List.of(fixture.engine, white));
       Lizzie.engineManager = manager;
-      transaction =
-          EngineManager.beginEngineGameTransaction(manager, EngineGamePlans.harness(0, 1, true), null, true);
-      assertNotNull(transaction);
-      assertTrue(EngineManager.runEngineGameIoStepForTest(
-          transaction, () -> fixture.engine.confirmKataRulesAfterStartup(true, 50L, startupTimeoutMillis)));
+      EngineManager.EngineGameOwnerTransaction asking = asker.equals("no match") ? null : begin(manager);
+      Runnable ask = () -> fixture.engine.confirmKataRulesAfterStartup(true, 50L, startupTimeoutMillis);
+      if (asking == null) ask.run();
+      else assertTrue(EngineManager.runEngineGameIoStepForTest(asking, ask));
       await(() -> !sent().isEmpty());
+      earlier = fixture.engine.engineRulesOperation();
+      if (asker.equals("an ended match")) {
+        EngineManager.failEngineGameTransaction(asking, new IllegalStateException("ended by the test"));
+        await(() -> !EngineManager.occupiesEngineGameAdmission());
+        answer(fixture.engine, fixture.output);
+        assertFalse(earlier.isDone(), "The answer to an ended match is dropped");
+      }
+      transaction = asker.equals("this match") ? asking : begin(manager);
       Method prepare = EngineManager.class.getDeclaredMethod(
           "prepareMatchRulesForEngineGame", EngineManager.EngineGameOwnerTransaction.class);
       prepare.setAccessible(true);
@@ -1620,6 +1659,13 @@ class LeelazEngineRulesProtocolTest {
           failure.set(thrown);
         }
       }, "engine-game-analysis-start");
+    }
+
+    private static EngineManager.EngineGameOwnerTransaction begin(EngineManager manager) {
+      EngineManager.EngineGameOwnerTransaction begun =
+          EngineManager.beginEngineGameTransaction(manager, EngineGamePlans.harness(0, 1, true), null, true);
+      assertNotNull(begun);
+      return begun;
     }
 
     boolean isCurrent() {
