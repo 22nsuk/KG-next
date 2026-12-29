@@ -11867,6 +11867,7 @@ public class Leelaz {
       markReaderBindingTerminatedIfCurrent(binding);
       // Queued before the cleanup ends, as the check that restarts the engine runs behind it then.
       presentTerminalDiagnostic(finishTerminatedReaderIncarnation(binding), terminalUiFence);
+      if (this == Lizzie.leelaz) SecondaryWithoutPrimary.followAgain();
     } finally {
       synchronized (engineArbitrationLock()) {
         readerTerminalCleanupInProgress = false;
@@ -14458,8 +14459,10 @@ public class Leelaz {
    * The engine that gets a copy of a command sent now, or null. One that the completing owner does
    * not hold would refuse the copy, and the refusal cancels the command of this engine with it. So
    * would one that starts without this engine, as after both have died. It gets the board later.
+   * One that has ended has nothing to copy, see {@link SecondaryWithoutPrimary}.
    */
   private Leelaz defaultCopyRecipient() {
+    if (hasEnded()) return null;
     // An engine starts with commands of its own. Their board size would clear the other board.
     if (Boolean.TRUE.equals(ordinaryEngineGameBootstrapCommands.get())) return null;
     Leelaz mirror = resolveDefaultCommandMirrorEngine();
@@ -14518,7 +14521,7 @@ public class Leelaz {
    * {@code isDownWithError} follow only while a dead process is cleaned up. Takes no lock, as callers
    * may hold those of both engines.
    */
-  private boolean hasEnded() {
+  boolean hasEnded() {
     ReaderStreamBinding binding = readerStreamBinding;
     return binding == null
         ? isDownWithError

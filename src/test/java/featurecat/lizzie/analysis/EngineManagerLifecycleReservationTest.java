@@ -14662,6 +14662,82 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** The moves reach B through A, which is not there, and the start of A clears the board of B. */
+  @ParameterizedTest
+  @ValueSource(strings = {"has ended", "could not start again"})
+  void theSecondaryFollowsTheBoardWithoutThePrimary(
+      String primaryIs, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      OrderedStartLeelaz primary = game.created.get("A");
+      thePairAnalyzes(game);
+      if (primaryIs.equals("has ended")) {
+        processOf(primary).destroyForcibly();
+      } else {
+        primary.setEngineCommand(root.resolve("missing").toString());
+        game.change(game.pair.manager::reStartEngine);
+      }
+      awaitCondition(() -> !primary.isStarted() && primary.isLifecycleFree());
+      int analyzed = game.told("B", "kata-analyze").size();
+      game.userPlays(2, 2);
+      assertEquals("{C17=B}", PairGame.shown());
+      awaitTheSecondaryAlone(game);
+      if (primaryIs.equals("has ended")) awaitAnalyses(game, "B", analyzed + 1);
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.place(3, 3, Stone.WHITE));
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.previousMove(false));
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.previousMove(false));
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.place(9, 9, Stone.BLACK));
+      assertEquals("{K10=B}", PairGame.shown());
+      awaitTheSecondaryAlone(game);
+    }
+  }
+
+  /** What the window does while A runs, or as soon as it runs again, sends B nothing. */
+  @Test
+  void theSecondaryFollowsOnlyThePrimaryWhileThatRuns(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      thePairAnalyzes(game);
+      int cleared = game.told("B", "clear_board").size();
+      game.userPlays(2, 2);
+      SwingUtilities.invokeAndWait(SecondaryWithoutPrimary::follow);
+      game.awaitEverywhere("{C17=B}");
+      assertEquals(1, game.told("B", "play B C17").size());
+      assertEquals(cleared, game.told("B", "clear_board").size());
+
+      OrderedStartLeelaz primary = game.created.get("A");
+      processOf(primary).destroyForcibly();
+      awaitCondition(() -> !primary.isStarted() && primary.isLifecycleFree());
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.place(3, 3, Stone.WHITE));
+      awaitTheSecondaryAlone(game);
+      game.change(game.pair.manager::reStartEngine);
+      game.awaitEverywhere("{C17=B, D16=W}");
+      cleared = game.told("B", "clear_board").size();
+      game.userPlays(9, 9);
+      SwingUtilities.invokeAndWait(SecondaryWithoutPrimary::follow);
+      game.awaitEverywhere("{C17=B, D16=W, K10=B}");
+      assertEquals(1, game.told("B", "play B K10").size());
+      assertEquals(cleared, game.told("B", "clear_board").size());
+    }
+  }
+
+  private static void thePairAnalyzes(PairGame game) throws Exception {
+    SwingUtilities.invokeAndWait(
+        () -> {
+          Lizzie.frame.isPlayingAgainstLeelaz = false;
+          Lizzie.leelaz.ponder();
+        });
+    awaitAnalysesOfBoth(game, 1);
+  }
+
+  /** The window calls this whenever it is drawn anew; that of this test draws nothing. */
+  private static void awaitTheSecondaryAlone(PairGame game) throws Exception {
+    SwingUtilities.invokeAndWait(SecondaryWithoutPrimary::follow);
+    awaitCondition(
+        () -> game.known("B").equals(PairGame.shown()),
+        () -> "B has " + game.known("B") + ", shown " + PairGame.shown() + ", " + game,
+        15);
+  }
+
   /** The board is the same as before, so A gets no restore whose end could ask again. */
   @Test
   void aGameThatBeginsWhileTheSecondaryFailsToStartGetsItsFirstMove(
