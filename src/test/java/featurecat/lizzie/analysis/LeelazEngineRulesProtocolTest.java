@@ -1638,7 +1638,7 @@ class LeelazEngineRulesProtocolTest {
       earlier = fixture.engine.engineRulesOperation();
       if (asker.equals("an ended match")) {
         EngineManager.failEngineGameTransaction(asking, new IllegalStateException("ended by the test"));
-        await(() -> !EngineManager.occupiesEngineGameAdmission());
+        await(EngineManager::isEngineGameWoundUp);
         answer(fixture.engine, fixture.output);
         assertFalse(earlier.isDone(), "The answer to an ended match is dropped");
       }
