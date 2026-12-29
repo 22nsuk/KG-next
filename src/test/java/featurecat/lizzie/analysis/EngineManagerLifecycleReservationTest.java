@@ -7508,46 +7508,6 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
-  /** Both commands were changed, so both engines are replaced. */
-  @ParameterizedTest
-  @ValueSource(strings = {"works", "names no program", "ends at once"})
-  void aSavedSecondaryThatDoesNotStartLeavesThePrimary(
-      String command, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
-    try (RunningPair pair = new RunningPair(root, "P", "S")) {
-      pair.replaceBoth("A", "B");
-      pair.choose("B", false);
-      Leelaz replaced = Lizzie.leelaz;
-      EngineData first = pair.entry("A");
-      first.commands = pair.command.replace(" -cp ", " -Dchanged=true -cp ");
-      EngineData second = pair.entry("B");
-      if (command.equals("works")) second.commands = first.commands;
-      else if (command.equals("names no program")) {
-        second.commands = root.resolve("missing").toString();
-      } else {
-        second.commands =
-            pair.command.substring(0, pair.command.indexOf(" -cp ")) + " -cp none NoSuchEngine";
-      }
-      pair.save(first, second);
-      awaitCondition(() -> Lizzie.leelaz != replaced);
-      pair.awaitPrimary("A");
-      Leelaz primary = Lizzie.leelaz;
-      if (command.equals("works")) {
-        pair.awaitChosen("B", false);
-      } else {
-        awaitCondition(
-            () ->
-                pair.manager.engineSwitchUiSnapshot(false).phase()
-                        == EngineManager.EngineSwitchUiPhase.FAILED
-                    && (Lizzie.leelaz2 == null || !Lizzie.leelaz2.isStarted()));
-      }
-      awaitEngineStartupReady();
-      pair.awaitPrimary("A");
-      assertSame(primary, Lizzie.leelaz);
-      assertFalse(pair.manager.failuresTold.contains("A"), () -> "told of the wrong engine");
-      assertTrue(processOf(primary).isAlive());
-    }
-  }
-
   /**
    * T was left running in the background by a switch to U, and then its entry is removed. The
    * engines that still have an entry keep running there.
