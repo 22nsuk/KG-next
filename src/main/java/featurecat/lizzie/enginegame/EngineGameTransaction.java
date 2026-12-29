@@ -1,5 +1,6 @@
 package featurecat.lizzie.enginegame;
 
+import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardHistoryList;
 import java.util.Objects;
@@ -11,6 +12,13 @@ public final class EngineGameTransaction {
     public CompletedPosition {
       board = Objects.requireNonNull(board, "board");
       history = Objects.requireNonNull(history, "history");
+    }
+
+    /** Without it another record is shown, and the next game of a match does not begin. */
+    public boolean isShown() {
+      return Lizzie.board == board
+          && board.getHistory() == history
+          && board.getContextRevision() == revision;
     }
   }
 

@@ -1578,7 +1578,7 @@ public class MoveListFrame extends JFrame {
             }
             if (e.getKeyCode() == KeyEvent.VK_SPACE) {
 
-              Lizzie.frame.togglePonderMannul();
+              Lizzie.frame.pressAnalysisKey();
             }
             if (e.getKeyCode() == KeyEvent.VK_Q) {
               togglealwaysontop();
@@ -1596,7 +1596,7 @@ public class MoveListFrame extends JFrame {
               Lizzie.frame.toggleBestMoves();
             }
             if (e.getKeyCode() == KeyEvent.VK_SPACE) {
-              Lizzie.frame.togglePonderMannul();
+              Lizzie.frame.pressAnalysisKey();
             }
             if (e.getKeyCode() == KeyEvent.VK_Q) {
               togglealwaysontop();
@@ -1632,7 +1632,7 @@ public class MoveListFrame extends JFrame {
               Lizzie.frame.toggleBestMoves();
             }
             if (e.getKeyCode() == KeyEvent.VK_SPACE) {
-              Lizzie.frame.togglePonderMannul();
+              Lizzie.frame.pressAnalysisKey();
             }
             if (e.getKeyCode() == KeyEvent.VK_Q) {
               togglealwaysontop();
@@ -1668,7 +1668,7 @@ public class MoveListFrame extends JFrame {
               Lizzie.frame.toggleBestMoves();
             }
             if (e.getKeyCode() == KeyEvent.VK_SPACE) {
-              Lizzie.frame.togglePonderMannul();
+              Lizzie.frame.pressAnalysisKey();
             }
             if (e.getKeyCode() == KeyEvent.VK_Q) {
               togglealwaysontop();
@@ -1695,7 +1695,7 @@ public class MoveListFrame extends JFrame {
                 Leelaz.isGamePaused = false;
                 Lizzie.leelaz.isThinking = false;
               }
-              Lizzie.frame.togglePonderAlone();
+              Lizzie.frame.pressAnalysisButton();
             }
             if (e.getKeyCode() == KeyEvent.VK_Q) {
               togglealwaysontop();

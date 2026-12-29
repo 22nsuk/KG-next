@@ -1612,7 +1612,7 @@ public class BottomToolbar extends JPanel {
     stopGo.addActionListener(
         new ActionListener() {
           public void actionPerformed(ActionEvent e) {
-            Lizzie.frame.togglePonderAlone();
+            Lizzie.frame.pressAnalysisButton();
             updateDetailAnalysisButton(Lizzie.leelaz.isAnalysisOn());
           }
         });
@@ -3637,7 +3637,7 @@ public class BottomToolbar extends JPanel {
   }
 
   void toggleAnalysisFromToolbar() {
-    Lizzie.frame.togglePonderMannul();
+    Lizzie.frame.pressAnalysisKey();
     Leelaz activeEngine = Lizzie.leelaz;
     if (activeEngine == null || !activeEngine.isPondering()) {
       Lizzie.frame.refresh();

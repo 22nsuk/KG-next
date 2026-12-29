@@ -440,7 +440,7 @@ public class AnalysisFrame extends JFrame {
               Lizzie.frame.toggleBadMoves();
             }
             if (e.getKeyCode() == KeyEvent.VK_SPACE) {
-              Lizzie.frame.togglePonderMannul();
+              Lizzie.frame.pressAnalysisKey();
             }
 
             if (e.getKeyCode() == KeyEvent.VK_Q) {
@@ -458,7 +458,7 @@ public class AnalysisFrame extends JFrame {
               Lizzie.frame.toggleBadMoves();
             }
             if (e.getKeyCode() == KeyEvent.VK_SPACE) {
-              Lizzie.frame.togglePonderMannul();
+              Lizzie.frame.pressAnalysisKey();
             }
 
             if (e.getKeyCode() == KeyEvent.VK_Q) {
