@@ -6792,8 +6792,10 @@ public class EngineManager {
     return changeEngineAuthority(() -> {
       // A restart has no transaction. While it holds its engine, a selection would be refused only
       // after it has replaced the restart in the tracker, and the restart could not end any more.
-      InitialEngineSyncAdmission restart = restarts.get(main);
-      if (awaitsSavedCatalog() || (restart != null && restart.isActive())) return null;
+      if (awaitsSavedCatalog()
+          || restarts.values().stream().anyMatch(InitialEngineSyncAdmission::isActive)) {
+        return null;
+      }
       return tryBeginEngineSwitchTransaction(
           main,
           targetIndex,
@@ -7863,7 +7865,9 @@ public class EngineManager {
         throw new IllegalStateException(
             "Previous engine changed reader binding during rollback restore");
       }
-      if (!waitForEngineSynchronizationReadiness(recovery.engine)) {
+      // A process that has failed would be waited for in vain.
+      if (recovery.engine.isNoLongerReady()
+          || !waitForEngineSynchronizationReadiness(recovery.engine)) {
         throw new IllegalStateException("Previous engine was unavailable during rollback restore");
       }
       synchronization.runUntilStable();
@@ -13589,6 +13593,7 @@ public class EngineManager {
       Board restoreBoard,
       Leelaz targetEngine,
       Leelaz previousEngine) {
+    if (targetEngine != null) targetEngine.forgetStateOfEndedProcess();
     if (explicitRestart && isMain && targetEngine != null) {
       targetEngine.bindCurrentPrimaryEngineGeneration();
     }
