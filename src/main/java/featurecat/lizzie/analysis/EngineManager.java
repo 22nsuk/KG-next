@@ -5047,7 +5047,34 @@ public class EngineManager {
       release.run();
       return;
     }
+    Runnable releases = release;
+    Runnable restart =
+        () -> restartReserved(
+            index, main, foreground, target, resumePonder, prepared, releases);
+    if (!SwingUtilities.isEventDispatchThread()) {
+      restart.run();
+      return;
+    }
+    // To end a remote engine and to connect to it again can take long.
+    Thread worker = new Thread(restart, "lizzie-engine-restart");
+    worker.setDaemon(true);
+    try {
+      worker.start();
+    } catch (RuntimeException | Error failure) {
+      release.run();
+      throw failure;
+    }
+  }
+
+  private void restartReserved(
+      int index, boolean main, Leelaz foreground, Leelaz target, boolean resumePonder,
+      PreparedEngineSwitch prepared, Runnable release) {
     shutdownEngineForRestart(target);
+    if (!main && currentEngineNo2 != index) {
+      // The user has turned it off meanwhile.
+      release.run();
+      return;
+    }
     switchEngineInternal(
         index, main, prepared,
         releaseEngineLifecycleAfterBoardSync(
@@ -6792,8 +6819,10 @@ public class EngineManager {
     return changeEngineAuthority(() -> {
       // A restart has no transaction. While it holds its engine, a selection would be refused only
       // after it has replaced the restart in the tracker, and the restart could not end any more.
-      InitialEngineSyncAdmission restart = restarts.get(main);
-      if (awaitsSavedCatalog() || (restart != null && restart.isActive())) return null;
+      if (awaitsSavedCatalog()
+          || restarts.values().stream().anyMatch(InitialEngineSyncAdmission::isActive)) {
+        return null;
+      }
       return tryBeginEngineSwitchTransaction(
           main,
           targetIndex,
@@ -7852,6 +7881,12 @@ public class EngineManager {
       if (!isCurrentFailedRollbackRecovery(recovery)) {
         finishFailedRollbackRecovery(recovery, synchronization, "Engine catalog changed");
         return;
+      }
+      // A process that has failed would be waited for in vain.
+      if (recovery.engine.isStarted()
+          && !recovery.engine.isLoaded()
+          && recovery.engine.wasReadyOnce()) {
+        shutdownEngineForRestart(recovery.engine);
       }
       if (!recovery.engine.isStarted()) {
         recovery.engine.isLoaded = false;
@@ -13382,6 +13417,8 @@ public class EngineManager {
           targetStartAttempt = null;
         } else {
           newEng.startEngine(index);
+          // The user has turned it off while it was started.
+          if (!isMain && currentEngineNo2 != index) newEng.normalQuit();
         }
       } else {
         // newEng.getEngineName(index);
@@ -13589,6 +13626,7 @@ public class EngineManager {
       Board restoreBoard,
       Leelaz targetEngine,
       Leelaz previousEngine) {
+    if (targetEngine != null) targetEngine.forgetStateOfEndedProcess();
     if (explicitRestart && isMain && targetEngine != null) {
       targetEngine.bindCurrentPrimaryEngineGeneration();
     }

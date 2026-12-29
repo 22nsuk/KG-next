@@ -12060,6 +12060,145 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** The user goes on while it connects, which can take long with an engine on another computer. */
+  @ParameterizedTest
+  @ValueSource(strings = {"A", "B"})
+  void aRestartDoesNotHoldUpTheUserInterface(
+      String name, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    boolean primary = name.equals("A");
+    try (PairGame game = new PairGame(root, "KataGo", primary ? null : "B")) {
+      beginWithTwoStones(game);
+      OrderedStartLeelaz engine = game.created.get(name);
+      engine.holdNextStart();
+      try {
+        SwingUtilities.invokeLater(
+            primary ? game.pair.manager::reStartEngine : game.pair.manager::reStartEngine2);
+        awaitLatch(engine.startRequested);
+        CountDownLatch goesOn = new CountDownLatch(1);
+        SwingUtilities.invokeLater(goesOn::countDown);
+        assertTrue(goesOn.await(5, TimeUnit.SECONDS), "it waits for the engine");
+      } finally {
+        engine.mayStart.countDown();
+      }
+      awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.ACTIVE);
+      game.awaitEverywhere(PairGame.shown());
+      assertEquals(0, game.pair.manager.refusals.get());
+    }
+  }
+
+  /** The engine before is of no use as it is. It is started again, and the user can go on. */
+  @ParameterizedTest
+  @ValueSource(strings = {"takes the board", "still refuses the board"})
+  void theUserGoesOnAfterARestartAndTheNextEngineHaveFailed(
+      String then, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      EngineManager manager = game.pair.manager;
+      OrderedStartLeelaz engine = game.created.get("A");
+      OrderedStartLeelaz next = game.created.get("C");
+      beginWithTwoStones(game);
+      refuseTheBoard(game, "A");
+      SwingUtilities.invokeAndWait(manager::reStartEngine);
+      awaitPhase(game, true, EngineManager.EngineSwitchUiPhase.FAILED);
+      awaitCondition(
+          () -> engine.isOutOfUse() && engine.isStarted(), () -> "not out of use, " + game, 15);
+      Process failed = processOf(engine);
+      if (then.equals("takes the board")) {
+        Files.delete(GameGtpFixture.commands(game.directory, "A"));
+      }
+      String command = next.oriEngineCommand;
+      next.setEngineCommand(root.resolve("missing").toString());
+      SwingUtilities.invokeAndWait(() -> manager.switchEngine(2, true));
+      awaitCondition(
+          () -> processOfOrNull(engine) != failed, () -> "not started again, " + game, 15);
+      if (then.equals("takes the board")) {
+        awaitCondition(
+            () -> Lizzie.leelaz == engine && engine.isLoaded(), () -> "not back, " + game, 15);
+        game.awaitEverywhere(PairGame.shown());
+      }
+      awaitTheReturnToTheEngineBefore(manager);
+      next.setEngineCommand(command);
+      SwingUtilities.invokeAndWait(() -> manager.switchEngine(2, true));
+      awaitChosen(game, "C", true);
+    }
+  }
+
+  /** It stays off, and starts once the user chooses it again. */
+  @ParameterizedTest
+  @ValueSource(strings = {"ends", "starts", "tells its name"})
+  void aSecondaryThatIsTurnedOffInItsRestartCanBeChosenAgain(
+      String during, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      EngineManager manager = game.pair.manager;
+      OrderedStartLeelaz engine = game.created.get("B");
+      beginWithTwoStones(game);
+      engine.startRequested = new CountDownLatch(1);
+      Runnable turnsItOff = manager::killThisEngines2;
+      switch (during) {
+        case "ends" -> {
+          engine.onShutdown =
+              () -> assertDoesNotThrow(() -> SwingUtilities.invokeAndWait(turnsItOff));
+          game.change(manager::reStartEngine2);
+        }
+        case "starts" -> {
+          engine.mayStart = new CountDownLatch(1);
+          game.change(manager::reStartEngine2);
+          awaitLatch(engine.startRequested);
+          SwingUtilities.invokeAndWait(turnsItOff);
+          engine.mayStart.countDown();
+        }
+        default -> {
+          Process ended = processOf(engine);
+          Path hold = Files.writeString(GameGtpFixture.hold(game.directory, "B"), "name");
+          game.change(manager::reStartEngine2);
+          awaitCondition(
+              () -> processOfOrNull(engine) != ended && engine.isStarted(),
+              () -> "no new process, " + game,
+              15);
+          SwingUtilities.invokeAndWait(turnsItOff);
+          Files.delete(hold);
+        }
+      }
+      awaitCondition(
+          () -> engine.isLifecycleFree() && !engine.isStarted(),
+          () -> "not turned off, " + game,
+          15);
+      if (during.equals("ends")) {
+        assertEquals(1, engine.startRequested.getCount(), "started although it is off");
+      }
+      assertEquals(-1, EngineManager.currentEngineNo2);
+      SwingUtilities.invokeAndWait(() -> manager.switchEngine(1, false));
+      awaitChosen(game, "B", false);
+      assertEquals(0, game.pair.manager.refusals.get());
+    }
+  }
+
+  /** It is refused, and the menu of the other engine still shows that one as it is. */
+  @ParameterizedTest
+  @ValueSource(strings = {"A", "B"})
+  void aChoiceForTheOtherPlaceIsRefusedDuringARestartWithoutATrace(
+      String restarted, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    boolean primary = restarted.equals("A");
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      TrustedUpdateEngineManager manager = game.pair.manager;
+      Runnable goOn =
+          beginAChangeHeldWhile(
+              game, primary ? "restart the primary" : "restart the secondary", restarted, "starts");
+      EngineManager.EngineSwitchUiPhase before = phase(game, !primary);
+      long shown = manager.engineSwitchUiSnapshot(!primary).token();
+      SwingUtilities.invokeAndWait(() -> manager.switchEngine(2, !primary));
+      awaitCondition(() -> manager.refusals.get() == 1, () -> "not refused, " + game, 15);
+      goOn.run();
+      awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.ACTIVE);
+      assertEquals(before, phase(game, !primary));
+      assertEquals(shown, manager.engineSwitchUiSnapshot(!primary).token());
+      game.awaitEverywhere(PairGame.shown());
+      assertSame(game.created.get("A"), Lizzie.leelaz);
+      assertSame(game.created.get("B"), Lizzie.leelaz2);
+      SwingUtilities.invokeAndWait(() -> manager.switchEngine(2, !primary));
+      awaitChosen(game, "C", !primary);
+    }
+  }
+
   private static Runnable request(
       EngineManager manager, String request, boolean primary, int another) {
     return switch (request) {
@@ -26302,6 +26441,17 @@ class EngineManagerLifecycleReservationTest {
         asked.countDown();
       }
       left.countDown();
+    }
+
+    /** Once, when the app is about to end this process and to go on with another one. */
+    private volatile Runnable onShutdown;
+
+    @Override
+    public void shutdown() {
+      Runnable once = onShutdown;
+      onShutdown = null;
+      if (once != null) once.run();
+      super.shutdown();
     }
 
     private void holdNextStart() {

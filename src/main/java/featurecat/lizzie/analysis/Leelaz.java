@@ -3362,6 +3362,20 @@ public class Leelaz {
     }
   }
 
+  /** Whether the present process was ready at some time. If it is not any more, it has failed. */
+  boolean wasReadyOnce() {
+    ReaderStreamBinding binding = readerStreamBinding;
+    return binding != null && binding.wasLoaded;
+  }
+
+  /** What an ended process did not know of the board says nothing about the next one. */
+  void forgetStateOfEndedProcess() {
+    synchronized (engineArbitrationLock()) {
+      // Whoever has the engine may be starting it with that state in mind.
+      if (!isStarted() && isLifecycleFree()) engineStateUnrestored = false;
+    }
+  }
+
   /**
    * Whether the board may follow: the engine has named itself, and its start has queued the last of
    * its own commands. One that came later would clear the board, or never be sent. A running engine
