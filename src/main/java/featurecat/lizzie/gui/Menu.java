@@ -3085,7 +3085,7 @@ public class Menu extends JMenuBar {
         new ActionListener() {
           @Override
           public void actionPerformed(ActionEvent e) {
-            Lizzie.frame.togglePonderMannul();
+            Lizzie.frame.pressAnalysisKey();
           }
         });
     gameMenu.add(breakGame);
@@ -3348,7 +3348,7 @@ public class Menu extends JMenuBar {
         new ActionListener() {
           @Override
           public void actionPerformed(ActionEvent e) {
-            Lizzie.frame.togglePonderMannul();
+            Lizzie.frame.pressAnalysisKey();
           }
         });
     analyzeMenu.add(togglePonder);

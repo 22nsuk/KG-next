@@ -337,9 +337,7 @@ public class EngineManager {
     }
 
     boolean ownsCurrentHistory() {
-      return Lizzie.board == board
-          && board.getHistory() == history
-          && board.getContextRevision() == boardRevision;
+      return new EngineGameTransaction.CompletedPosition(board, history, boardRevision).isShown();
     }
 
     boolean ownsCurrentProduct() {
@@ -2397,10 +2395,7 @@ public class EngineManager {
       EngineGameTransaction.CompletedPosition completed =
           stoppedTransaction == null || stoppedTransaction.product == null
               ? null : stoppedTransaction.product.completedPosition();
-      if (completed == null
-          || (Lizzie.board == completed.board()
-              && completed.board().getHistory() == completed.history()
-              && completed.board().getContextRevision() == completed.revision())) {
+      if (completed == null || completed.isShown()) {
         appendEngineGameStopComment(stopClaim.wasActive);
       }
       if (!stopClaim.wasActive) {

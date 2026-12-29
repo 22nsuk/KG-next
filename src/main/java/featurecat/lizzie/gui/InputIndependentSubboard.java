@@ -44,7 +44,7 @@ public class InputIndependentSubboard implements KeyListener, MouseListener, Mou
     // TODO Auto-generated method stub
     switch (e.getKeyCode()) {
       case VK_SPACE:
-        Lizzie.frame.togglePonderMannul();
+        Lizzie.frame.pressAnalysisKey();
         break;
       case VK_Q:
         if (e.isAltDown()) {

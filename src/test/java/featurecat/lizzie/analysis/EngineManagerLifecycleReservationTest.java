@@ -9465,6 +9465,221 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** The space bar of a board in its own window ends neither the match nor the thinking. */
+  @ParameterizedTest
+  @ValueSource(strings = {"the next game starts", "the engine in front thinks"})
+  void aMatchGoesOnWhenTheUserAsksForTheAnalysis(
+      String when, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      game.pair.manager.saveWriter = (path, text, sgf) -> {};
+      game.startsAnEngineGame(false, start -> start.batch(true).batchLimit(2));
+      if (when.equals("the next game starts")) {
+        Path hold = theNextGameStartsSlowly(game);
+        pressesSpace();
+        pressesSpace();
+        pressesSpace();
+        assertTrue(Lizzie.engineGame.current().starting(), game::toString);
+        Files.delete(hold);
+      } else {
+        game.enginesPlay(List.of("C17", "Q16", "D16", "pass", "pass"), 0, () -> null);
+      }
+      awaitCondition(
+          () ->
+              Lizzie.engineGame.current().playing()
+                  && Lizzie.board.getHistory().getMoveNumber() == 0
+                  && game.lastTold(Lizzie.leelaz).contains("analyze"),
+          game::toString,
+          15);
+      if (when.equals("the engine in front thinks")) {
+        assertSame(game.created.get("A"), Lizzie.leelaz);
+        pressesSpace();
+        Thread.sleep(300L);
+        assertTrue(game.lastTold(Lizzie.leelaz).contains("analyze"), game::toString);
+      }
+      game.enginesPlay(List.of("E3", "Q3", "pass", "pass"), 0, () -> null);
+      game.awaitNoEngineGame();
+      assertEquals(2, Lizzie.engineGame.lastSummary().gameOrdinal());
+    }
+  }
+
+  /** Whatever ends the match: the first press after it starts the analysis, as after any game. */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "the last game waits for its file", "the file cannot be written",
+        "the user ends it between two games", "the user ends it while the next game starts",
+        "the next game does not start", "the first game does not start"
+      })
+  void theUserHasTheAnalysisAgainAfterAMatch(
+      String how, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    List<String> moves = List.of("C17", "Q16", "D16", "pass", "pass");
+    CountDownLatch written = new CountDownLatch(1);
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      game.pair.manager.saveWriter =
+          (path, text, sgf) -> {
+            if (how.contains("cannot")) throw new IOException("no room");
+            if (how.contains("starts")) return;
+            try {
+              assertTrue(written.await(30, TimeUnit.SECONDS));
+            } catch (InterruptedException stopped) {
+              throw new IOException(stopped);
+            }
+          };
+      if (how.startsWith("the first game")) {
+        List<String> commands = new ArrayList<>(GameGtpFixture.BASIC_COMMANDS);
+        commands.remove("genmove");
+        commands.add("kata-analyze");
+        Files.write(GameGtpFixture.commands(game.directory, "C"), commands);
+        game.startsAnEngineGame(false);
+        awaitCondition(() -> !game.failedStarts.isEmpty(), game::toString, 15);
+      } else {
+        int games = how.startsWith("the last game") ? 1 : 2;
+        game.startsAnEngineGame(
+            false, start -> start.autosave(true).batch(true).batchLimit(games));
+        if (how.contains("starts")) {
+          Path hold = theNextGameStartsSlowly(game);
+          game.presses("stopGame");
+          Files.delete(hold);
+        } else {
+          game.enginesPlay(moves, 0, () -> null);
+          awaitCondition(
+              () ->
+                  how.contains("cannot")
+                      ? Lizzie.engineGame.current().saveFailed()
+                      : Lizzie.engineGame.current().betweenGames(),
+              game::toString,
+              15);
+        }
+      }
+      if (how.contains("between")) game.presses("stopGame");
+      if (how.startsWith("the next game")) {
+        awaitCondition(() -> Lizzie.leelaz.isLifecycleFree(), game::toString, 15);
+        var held = Lizzie.leelaz.beginExclusiveGtpLifecycleReservation();
+        assertNotNull(held);
+        written.countDown();
+        game.awaitNoEngineGame();
+        held.close();
+      }
+      awaitCondition(() -> !Lizzie.leelaz.isAnalysisOn(), game::toString, 15);
+      pressesSpace();
+      written.countDown();
+      awaitTheAnalysis(game, true);
+      pressesSpace();
+      awaitTheAnalysis(game, false);
+    } finally {
+      written.countDown();
+    }
+  }
+
+  /**
+   * While a game of the match waits for its file, the user turns to something else: the next game
+   * does not come, or is not what the user sees. A press means what the user does then.
+   */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "opens a record, space", "opens a record, button", "begins a game, space",
+        "begins a game by analysis, space", "does nothing, space"
+      })
+  void thePressesAreForWhatTheUserDoesBetweenTwoGames(
+      String user, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    CountDownLatch written = new CountDownLatch(1);
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      Lizzie.config.loadSgfLast = true;
+      game.pair.manager.saveWriter =
+          (path, text, sgf) -> {
+            try {
+              assertTrue(written.await(30, TimeUnit.SECONDS));
+            } catch (InterruptedException stopped) {
+              throw new IOException(stopped);
+            }
+          };
+      game.startsAnEngineGame(false, start -> start.autosave(true).batch(true).batchLimit(2));
+      game.enginesPlay(List.of("C17", "Q16", "D16", "pass", "pass"), 0, () -> null);
+      awaitCondition(
+          () -> Lizzie.engineGame.current().betweenGames() && !Lizzie.leelaz.isAnalysisOn(),
+          game::toString,
+          15);
+      if (user.startsWith("opens")) {
+        SwingUtilities.invokeAndWait(
+            () ->
+                featurecat.lizzie.rules.SGFParser.loadFromString(
+                    "(;SZ[19]KM[7.5];B[cc];W[dd];B[pp])"));
+      } else if (user.startsWith("begins a game by")) {
+        SwingUtilities.invokeAndWait(() -> game.beginsByAnalysis(true));
+      } else if (user.startsWith("begins")) {
+        game.startsAgain(0);
+        awaitCondition(() -> Lizzie.frame.isPlayingAgainstLeelaz, game::toString, 15);
+      }
+      assertTrue(Lizzie.engineGame.current().betweenGames());
+      // A record that was opened may be analyzed at once.
+      boolean before = Lizzie.leelaz.isAnalysisOn();
+      if (user.endsWith("button")) {
+        SwingUtilities.invokeAndWait(Lizzie.frame::pressAnalysisButton);
+      } else {
+        pressesSpace();
+      }
+      if (user.startsWith("opens")) {
+        assertEquals(!before, Lizzie.leelaz.isAnalysisOn());
+        written.countDown();
+        game.awaitNoEngineGame();
+        awaitTheAnalysis(game, !before);
+      } else if (user.startsWith("begins")) {
+        awaitCondition(
+            () ->
+                !Lizzie.frame.isPlayingAgainstLeelaz && !Lizzie.frame.isAnaPlayingAgainstLeelaz,
+            game::toString,
+            15);
+      } else {
+        assertFalse(Lizzie.leelaz.isAnalysisOn());
+        written.countDown();
+        game.enginesPlay(List.of("pass", "pass"), 0, () -> null);
+        game.awaitNoEngineGame();
+        assertEquals(2, Lizzie.engineGame.lastSummary().gameOrdinal());
+      }
+    } finally {
+      written.countDown();
+    }
+  }
+
+  /**
+   * The next game of the match waits for C to clear its board, until the file is deleted. A has
+   * answered everything by then: an engine in front that still owes a reply when the user ends the
+   * match stays unready, with or without a press, and does not analyze until it is started again.
+   */
+  private static Path theNextGameStartsSlowly(PairGame game) throws Exception {
+    Path hold = GameGtpFixture.hold(game.directory, "C");
+    int[] cleared = new int[1];
+    game.enginesPlay(
+        List.of("C17", "Q16", "D16", "pass", "pass"),
+        0,
+        () -> {
+          cleared[0] = game.told("A", "clear_board").size();
+          return Files.writeString(hold, "clear_board");
+        });
+    Leelaz first = game.created.get("A");
+    awaitCondition(
+        () ->
+            Lizzie.engineGame.current().starting()
+                && game.told("A", "clear_board").size() == cleared[0] + 2
+                && game.lastTold(first).equals("name")
+                && !isBeingRestored(first)
+                && first.isResponseUpToDate()
+                && game.lastTold(game.created.get("C")).equals("clear_board"),
+        game::toString,
+        15);
+    return hold;
+  }
+
+  private static void pressesSpace() throws Exception {
+    java.awt.event.KeyEvent space =
+        new java.awt.event.KeyEvent(
+            new javax.swing.JPanel(), java.awt.event.KeyEvent.KEY_PRESSED, 0L, 0,
+            java.awt.event.KeyEvent.VK_SPACE, ' ');
+    SwingUtilities.invokeAndWait(
+        () -> new featurecat.lizzie.gui.InputIndependentSubboard().keyPressed(space));
+  }
+
   /** The button of the toolbar is drawn again on each way out, also if the game never begins. */
   @ParameterizedTest
   @ValueSource(
