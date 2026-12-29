@@ -137,8 +137,7 @@ public final class SessionRulesSynchronizer {
       return false;
     }
     KataGoRules requested = target.parsedRules().orElseThrow();
-    // Without a primary that runs, the other one analyzes alone.
-    return ((engine == mirror && primary.hasEnded()) || hasConfirmedRules(primary, requested))
+    return hasConfirmedRules(primary, requested)
         && (mirror == null || hasConfirmedRules(mirror, requested));
   }
 

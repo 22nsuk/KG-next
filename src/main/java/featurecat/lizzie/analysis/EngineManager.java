@@ -16691,7 +16691,6 @@ public class EngineManager {
           }
           if (restorePrimary) runFailedSwitchCleanup(this::restorePairAfterFailedSecondary);
           else runFailedSwitchCleanup(this::restorePreviousSecondary);
-          if (restorePrimary) SecondaryWithoutPrimary.followAgain();
           closeFailure = failure;
           if (failure instanceof RuntimeException) {
             throw (RuntimeException) failure;

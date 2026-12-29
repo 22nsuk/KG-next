@@ -29,7 +29,6 @@ import featurecat.lizzie.analysis.ReadBoard;
 import featurecat.lizzie.analysis.ReadBoardTrackingEligibilityAdapter;
 import featurecat.lizzie.analysis.ReadBoardUpdateInstaller;
 import featurecat.lizzie.analysis.ReadBoardUpdateRequest;
-import featurecat.lizzie.analysis.SecondaryWithoutPrimary;
 import featurecat.lizzie.analysis.SessionRulesSynchronizer;
 import featurecat.lizzie.analysis.TrackingAnalysisController;
 import featurecat.lizzie.analysis.WholeGameAnalysisOptions;
@@ -8961,7 +8960,6 @@ public class LizzieFrame extends JFrame {
       }
       return;
     }
-    SecondaryWithoutPrimary.follow();
     // 分开各部分刷新,1代表来自info move的刷新
     refreshTrackingCandidateVisibility();
     redrawWinratePaneOnly = false;
