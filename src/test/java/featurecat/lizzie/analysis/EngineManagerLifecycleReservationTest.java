@@ -11723,35 +11723,39 @@ class EngineManagerLifecycleReservationTest {
   }
 
   /**
-   * An engine that starts is asked for its rules once it has listed its commands, which may be after
-   * the analysis of the board has begun. That ends the analysis, as in KataGo, and it is to go on.
+   * A command ends the analysis of KataGo, so the start asks for the rules before the board follows,
+   * also if the engine lists its commands late. One that does not answer still gets the board.
    */
   @ParameterizedTest
   @CsvSource({
-    "no game, answers, true", "no game, refuses, true", "no game, sets, true",
-    "no game, only sets, true", "by analysis, answers, true", "by analysis, refuses, true",
-    "the user's turn, answers, false", "paused, answers, false", "stopped, answers, false",
-    "genmove, answers, false", "no game, asked before, false", "comparison, answers, true",
-    "comparison, asked before, false", "comparison, window cancelled, true",
-    "comparison, engine game begun, false"
+    "analysis, answers", "analysis, refuses kata-get-rules", "analysis, sets",
+    "analysis, only sets", "game by analysis, answers", "game by analysis, refuses kata-get-rules",
+    "game by analysis, sets", "game by analysis, only sets", "game, answers",
+    "game, refuses kata-get-rules", "game, sets", "game, only sets", "comparison, answers",
+    "comparison, refuses kata-get-rules", "comparison, sets", "comparison, only sets",
+    "analysis, does not know kata-get-rules", "analysis, refuses kata-set-rules",
+    "analysis, ignores kata-set-rules", "analysis, ignores kata-get-rules",
+    "analysis, refuses list_commands", "analysis, ignores list_commands",
+    "analysis, ends at kata-get-rules"
   })
-  void theAnalysisGoesOnAfterTheRulesQuestionOfAStart(
-      String what, String how, boolean again, @org.junit.jupiter.api.io.TempDir Path root)
-      throws Exception {
+  void theStartAsksForTheRulesBeforeTheBoard(
+      String what, String how, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
     BottomToolbar previousToolbar = LizzieFrame.toolbar;
-    boolean compares = what.equals("comparison");
-    boolean byAnalysis = what.equals("by analysis") || what.equals("the user's turn");
-    CountDownLatch mayAsk = new CountDownLatch(how.equals("asked before") ? 0 : 1);
-    for (String name : List.of("A", "B", "C")) takesRules(root, name);
-    Path engines = root.resolve("engines");
-    if (how.equals("only sets")) {
-      Path listed = GameGtpFixture.commands(engines, "A");
+    String name = what.equals("comparison") ? "B" : "A";
+    boolean sets = how.endsWith("sets") || how.endsWith("kata-set-rules");
+    boolean asks =
+        !List.of("only sets", "does not know kata-get-rules", "refuses kata-set-rules",
+            "ignores kata-set-rules").contains(how);
+    boolean lists = !how.endsWith("list_commands");
+    for (String each : List.of("A", "B", "C")) takesRules(root, each);
+    if (how.equals("only sets") || how.startsWith("does not know")) {
+      Path listed = GameGtpFixture.commands(root.resolve("engines"), name);
       List<String> known = new ArrayList<>(Files.readAllLines(listed));
       known.remove("kata-get-rules");
       Files.write(listed, known);
     }
-    try (PairGame game = new PairGame(root, "KataGo", compares ? "B" : null)) {
-      String name = compares ? "B" : "A";
+    CountDownLatch mayAsk = new CountDownLatch(1);
+    try (PairGame game = new PairGame(root, "KataGo", name.equals("B") ? "B" : null)) {
       OrderedStartLeelaz engine = game.created.get(name);
       for (String each : List.of("A", "B")) {
         Files.createFile(GameGtpFixture.analysis(game.directory, each));
@@ -11759,126 +11763,89 @@ class EngineManagerLifecycleReservationTest {
       SwingUtilities.invokeAndWait(
           () -> {
             Lizzie.config.playponder = true;
-            Lizzie.config.autoLoadKataRules = how.endsWith("sets");
+            Lizzie.config.autoLoadKataRules = sets;
             Lizzie.config.kataRules = KataGoRules.parse("japanese").orElseThrow().toGtpArgument();
-            Lizzie.frame.isPlayingAgainstLeelaz = false;
+            Lizzie.frame.isPlayingAgainstLeelaz = what.equals("game");
             Lizzie.board.place(3, 3, Stone.BLACK);
-            if (byAnalysis) game.beginsByAnalysis(what.equals("by analysis"));
-            else Lizzie.leelaz.ponder();
-            // The engine has White, or it is to rest while the user looks for a move as White.
-            if (what.equals("the user's turn")) Lizzie.config.playponder = false;
+            if (what.equals("game by analysis")) game.beginsByAnalysis(true);
+            else if (!what.equals("game")) Lizzie.leelaz.ponder();
           });
-      awaitCondition(() -> game.lastTold(engine).contains("analyze"), game::toString, 15);
-      int starts = game.told(name, "list_commands").size();
-      engine.commandLists = new HeldCommandList(mayAsk);
-      if (how.equals("asked before")) {
-        engine.aroundCommandsAfterName =
-            commands -> {
-              try {
-                // It is asked at once then, ahead of the board.
-                awaitCondition(() -> (boolean) uncheckedField(engine, "endGetCommandList"));
-              } catch (InterruptedException interrupted) {
-                throw new AssertionError(interrupted);
-              }
-              commands.run();
-            };
-      } else {
-        // The one who asks is to wait for the list, also on a slow machine.
-        Path hold = GameGtpFixture.hold(game.directory, name);
-        Files.writeString(hold, "list_commands");
-        engine.aroundCommandsAfterName =
-            commands -> {
-              commands.run();
-              try {
-                Files.delete(hold);
-              } catch (IOException failure) {
-                throw new java.io.UncheckedIOException(failure);
-              }
-            };
-      }
+      String search = what.equals("game") ? "genmove" : "analyze";
+      awaitCondition(() -> game.lastTold(engine).contains(search), game::toString, 15);
       int before = game.told(name, "").size();
-      processOf(engine).destroyForcibly().waitFor();
-      restart(game, !compares);
-      awaitCondition(
-          () -> game.told(name, "list_commands").size() > starts && engine.isLoaded(),
-          game::toString,
-          15);
       java.util.function.Supplier<List<String>> told =
           () -> {
             List<String> all = game.told(name, "");
             return all.subList(before, all.size());
           };
-      if (!what.equals("the user's turn")) {
+      // The engine answers the last of these once the app waits for that with the board.
+      Path hold = GameGtpFixture.hold(game.directory, name);
+      if (how.equals("sets")) Files.writeString(hold, "kata-set-rules");
+      if (how.matches("(refuses|ignores|ends at) .*")) {
+        Files.writeString(GameGtpFixture.odd(game.directory, name), how);
+      }
+      HeldCommandList listed = new HeldCommandList(mayAsk);
+      engine.commandLists = listed;
+      engine.whileItsBoardWaits =
+          () -> {
+            if (listed.isRead) mayAsk.countDown();
+            if (!told.get().stream().anyMatch(line -> line.startsWith("kata-set-rules"))) return;
+            try {
+              Files.deleteIfExists(hold);
+            } catch (IOException failure) {
+              throw new java.io.UncheckedIOException(failure);
+            }
+          };
+      processOf(engine).destroyForcibly().waitFor();
+      restart(game, name.equals("A"));
+      if (how.startsWith("ends")) {
+        // It does so once, and that start is over then.
+        awaitCondition(() -> !Files.exists(GameGtpFixture.odd(game.directory, name)),
+            () -> "not asked, " + told.get(), 15);
         awaitCondition(
-            () -> told.get().stream().anyMatch(line -> line.startsWith("kata-analyze")),
-            game::toString,
+            () -> !engine.isStarted() && engine.isLifecycleFree(), game::toString, 15);
+        engine.whileItsBoardWaits = null;
+        restart(game, true);
+        awaitCondition(
+            () -> told.get().contains("clear_board") && engine.isLifecycleFree(),
+            () -> "not started again, " + game + told.get(),
+            15);
+        // Not after a start that has failed, unless the user asks for it.
+        SwingUtilities.invokeAndWait(Lizzie.leelaz::ponder);
+      }
+      awaitCondition(
+          () -> told.get().stream().anyMatch(line -> line.contains(search)),
+          () -> "no search, " + game + told.get(),
+          20);
+      mayAsk.countDown();
+      Files.deleteIfExists(hold);
+      List<String> questions =
+          !lists ? List.of() : sets && asks ? List.of("kata-set-rules", "kata-get-rules")
+              : sets ? List.of("kata-set-rules") : asks ? List.of("kata-get-rules") : List.of();
+      for (String question : questions) {
+        awaitCondition(
+            () -> told.get().stream().anyMatch(line -> line.startsWith(question)),
+            () -> "not asked, " + engine.engineRulesOperation().snapshot().reason() + told.get(),
             15);
       }
       awaitCondition(
           () -> engine.isLifecycleFree() && Lizzie.leelaz.isLifecycleFree(), game::toString, 15);
-      SwingUtilities.invokeAndWait(
-          () -> {
-            if (what.equals("paused")) Lizzie.leelaz.pauseForAnalysisControl(() -> {});
-            if (what.equals("stopped")) Lizzie.leelaz.togglePonder();
-            if (what.equals("genmove")) {
-              Lizzie.frame.isPlayingAgainstLeelaz = true;
-              Lizzie.leelaz.genmove("W");
-            }
-          });
-      if (what.equals("genmove")) game.awaitAsked("A", 1);
-      Thread.sleep(200L);
-      int asked = told.get().size();
-      if (how.equals("refuses")) {
-        // The engine has listed the command, and says now that it does not know it.
-        Path listed = GameGtpFixture.commands(engines, name);
-        List<String> known = new ArrayList<>(Files.readAllLines(listed));
-        known.remove("kata-get-rules");
-        Files.write(listed, known);
+      List<String> every = told.get();
+      List<String> all = every.subList(every.lastIndexOf("version"), every.size());
+      List<String> words = all.stream().map(line -> line.split(" ")[0]).toList();
+      int board =
+          java.util.stream.IntStream.range(0, words.size())
+              .filter(i -> List.of("clear_board", "loadsgf", "play").contains(words.get(i)))
+              .findFirst()
+              .orElseThrow(() -> new AssertionError("no board, " + all));
+      for (String question : questions) {
+        assertTrue(words.lastIndexOf(question) < board, () -> question + " is late, " + all);
       }
-      // The window for an engine game keeps the primary, which is not the one that starts.
-      boolean begins = how.equals("engine game begun");
-      AtomicReference<Leelaz.EngineModeReservation> window = new AtomicReference<>();
-      if (begins || how.equals("window cancelled")) {
-        SwingUtilities.invokeAndWait(
-            () -> window.set(Lizzie.leelaz.beginEngineModeReservation()));
-        assertNotNull(window.get());
-      }
-      mayAsk.countDown();
-      if (what.equals("genmove")) {
-        Thread.sleep(300L);
-        assertEquals(asked, told.get().size(), () -> "it still thinks, " + told.get());
+      assertTrue(words.lastIndexOf("play") < words.size() - 1, all::toString);
+      assertTrue(game.lastTold(engine).contains(search), () -> "it has ended, " + told.get());
+      if (what.startsWith("game")) {
         game.replies("A", "Q16");
-      }
-      String question = how.equals("only sets") ? "kata-set-rules" : "kata-get-rules";
-      awaitCondition(
-          () -> told.get().stream().anyMatch(line -> line.startsWith(question)),
-          () -> "not asked, " + engine.engineRulesOperation().snapshot().reason() + told.get(),
-          15);
-      if (window.get() != null) {
-        Thread.sleep(300L);
-        assertFalse(game.lastTold(engine).startsWith("kata-analyze"), "the window is open");
-        // The window lets go of the primary just before the game is accepted.
-        if (begins) {
-          game.startsAnEngineGame(true, start -> window.get().close());
-          game.awaitAsked("A", 1);
-        } else SwingUtilities.invokeAndWait(window.get()::close);
-      }
-      if (again) {
-        awaitCondition(
-            () -> game.lastTold(engine).startsWith("kata-analyze"),
-            () -> "the analysis does not go on, " + told.get(),
-            5);
-      }
-      Thread.sleep(400L);
-      List<String> all = told.get();
-      long analyses =
-          all.stream().skip(asked).filter(line -> line.startsWith("kata-analyze")).count();
-      assertEquals(again ? 1 : 0, analyses, all::toString);
-      if (how.equals("asked before")) {
-        assertEquals(
-            1,
-            all.stream().filter(line -> line.startsWith("kata-analyze")).count(),
-            all::toString);
+        game.awaitEverywhere("{D16=B, Q16=W}");
       }
     } finally {
       mayAsk.countDown();
@@ -11886,17 +11853,10 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
-  private static Object uncheckedField(Leelaz engine, String field) {
-    try {
-      return getLeelazField(engine, field);
-    } catch (ReflectiveOperationException failure) {
-      throw new AssertionError(failure);
-    }
-  }
-
   /** The commands of an engine, which the one who asks for its rules at the start sees later. */
   private static final class HeldCommandList extends ArrayList<String> {
     private final transient CountDownLatch mayAsk;
+    private volatile boolean isRead;
 
     private HeldCommandList(CountDownLatch mayAsk) {
       this.mayAsk = mayAsk;
@@ -11905,6 +11865,7 @@ class EngineManagerLifecycleReservationTest {
     @Override
     public boolean contains(Object command) {
       if (Thread.currentThread().getName().equals("lizzie-engine-rules-startup")) {
+        isRead = true;
         try {
           assertTrue(mayAsk.await(30, TimeUnit.SECONDS), "it never asks");
         } catch (InterruptedException interrupted) {
@@ -26610,6 +26571,33 @@ class EngineManagerLifecycleReservationTest {
       beforeItResumes = null;
       if (once != null) once.run();
       super.resumeClosedEngineAfterBoardSynchronization(resumePonder);
+    }
+
+    /** Whenever the app waits with the board for this process, all else of whose start is done. */
+    private volatile Runnable whileItsBoardWaits;
+
+    @Override
+    boolean isReadyForBoard(Object incarnation) {
+      Runnable waits = whileItsBoardWaits;
+      boolean started = waits != null && isLoaded() && hasStarted(incarnation);
+      boolean ready = super.isReadyForBoard(incarnation);
+      if (started && !ready) waits.run();
+      return ready;
+    }
+
+    private static boolean hasStarted(Object incarnation) {
+      try {
+        for (String field : List.of("startupCommandsPending", "nameReplyInProgress")) {
+          Field pending = incarnation.getClass().getDeclaredField(field);
+          pending.setAccessible(true);
+          if (pending.getBoolean(incarnation)) return false;
+        }
+        Field actions = incarnation.getClass().getDeclaredField("startupPostActionsInProgress");
+        actions.setAccessible(true);
+        return actions.getInt(incarnation) == 0;
+      } catch (ReflectiveOperationException failure) {
+        throw new AssertionError(failure);
+      }
     }
 
     /** Once, on the thread that sends the commands that follow the next name. */
