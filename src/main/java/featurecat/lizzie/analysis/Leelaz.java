@@ -3388,9 +3388,8 @@ public class Leelaz {
     return isLoaded()
         && !isCheckingName
         && !(incarnation instanceof ReaderStreamBinding binding
-            && (binding.startupCommandsPending
-                || binding.hasCommandsAfterNamePending()
-                || binding.hasRulesQuestionPending()));
+            && (binding.startupCommandsPending || binding.hasCommandsAfterNamePending()
+                || (binding.startupRules != null && binding.startupRules.keepsTheBoard())));
   }
 
   void restoreClosedEngineBoardState(boolean resumePonder) {
@@ -6530,22 +6529,7 @@ public class Leelaz {
 
     /** What its start asks about the rules. Set before the action that follows the name is over. */
     private volatile EngineRulesOperation startupRules;
-
-    /** It then never lists its commands, so that its start does not ask for the rules. */
     private volatile boolean refusedToListCommands;
-
-    /**
-     * Whether the start may still ask for the rules, or set them. This would end the analysis of a
-     * board that has gone ahead. An engine that does not answer gets the board after a while.
-     */
-    private boolean hasRulesQuestionPending() {
-      EngineRulesOperation rules = startupRules;
-      return rules != null
-          && !rules.lastCommandQueued
-          && !rules.isDone()
-          && !refusedToListCommands
-          && System.nanoTime() - rules.begunNanos < STARTUP_RULES_WAIT_NANOS;
-    }
 
     /** To be asked after {@code isCheckingName}. The order leaves no gap between the two. */
     private boolean hasCommandsAfterNamePending() {
@@ -29141,11 +29125,10 @@ public class Leelaz {
       finishKataRulesAfterStartup(operation, commandTimeoutMillis);
       return;
     }
-    // Until the restart lets go of the engine, only its own commands are sent.
     RestartBootstrapReceipt restart = restartBootstrapReceiptContext.get();
     Thread waiter =
         new Thread(
-            () -> runWithRestartBootstrapReceipt(restart, () -> {
+            () -> {
               boolean ready = waitForCommandList(capabilityWaitMillis);
               synchronized (engineRulesLock) {
                 if (!isCurrentEngineRulesOperationLocked(operation)) {
@@ -29161,8 +29144,10 @@ public class Leelaz {
                         : EngineRulesResult.Reason.LIST_COMMANDS_FAILED);
                 return;
               }
-              finishKataRulesAfterStartup(operation, commandTimeoutMillis);
-            }),
+              runWithRestartBootstrapReceipt(
+                  operation.isBehindTheBoard() ? null : restart,
+                  () -> finishKataRulesAfterStartup(operation, commandTimeoutMillis));
+            },
             "lizzie-engine-rules-startup");
     waiter.setDaemon(true);
     waiter.start();
@@ -29195,8 +29180,7 @@ public class Leelaz {
           operation.awaitingSet = true;
         }
       }
-      long wait = TimeUnit.NANOSECONDS.toMillis(STARTUP_RULES_WAIT_NANOS);
-      scheduleEngineRulesTimeout(operation, Math.min(commandTimeoutMillis, wait));
+      scheduleEngineRulesTimeout(operation, commandTimeoutMillis);
       sendEngineRulesCommand(operation, "kata-set-rules " + requested.toGtpArgument(), true);
       return;
     }
@@ -29513,7 +29497,9 @@ public class Leelaz {
         operation.awaitingSet = false;
       }
       if (queryRequired) {
-        sendEngineRulesCommand(operation, "kata-get-rules", false);
+        runWithRestartBootstrapReceipt(
+            operation.isBehindTheBoard() ? null : restartBootstrapReceiptContext.get(),
+            () -> sendEngineRulesCommand(operation, "kata-get-rules", false));
       } else {
         unconfirmEngineRules(operation, EngineRulesResult.Reason.QUERY_UNSUPPORTED);
       }
@@ -29760,7 +29746,6 @@ public class Leelaz {
     private volatile EngineRulesResult snapshot;
     private volatile boolean accepted;
     private final long begunNanos = System.nanoTime();
-    /** Whatever is sent from now on comes after all commands of this operation. */
     private volatile boolean lastCommandQueued;
     private boolean awaitingSet;
     private boolean terminal;
@@ -29826,6 +29811,21 @@ public class Leelaz {
     public void onComplete(Consumer<EngineRulesResult> listener) {
       Objects.requireNonNull(listener, "listener");
       completion.thenAccept(listener);
+    }
+
+    /** Whether this may still send a command, which would end the analysis of the board. */
+    private boolean keepsTheBoard() {
+      return !lastCommandQueued && !isDone() && !readerBinding.refusedToListCommands
+          && !isBehindTheBoard();
+    }
+
+    /**
+     * Whether a start has begun this and its board has not waited any longer. A command with the
+     * permit of a restart would come behind the board, and could outlive the permit.
+     */
+    private boolean isBehindTheBoard() {
+      return readerBinding != null && readerBinding.startupRules == this
+          && System.nanoTime() - begunNanos >= STARTUP_RULES_WAIT_NANOS;
     }
 
     private boolean isTerminalLocked() {
