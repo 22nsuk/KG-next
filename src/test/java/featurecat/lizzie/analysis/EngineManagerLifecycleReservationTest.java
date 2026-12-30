@@ -15308,6 +15308,177 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** The engine has ended on the user's turn, and is off when the user moves. */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "chosen again", "chosen again and answers late", "restarted", "another is chosen",
+        "chosen after the game"
+      })
+  void anEngineThatHasEndedGoesOnWithTheGame(
+      String event, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      game.userPlays(2, 2);
+      game.awaitAsked("A", 1);
+      game.replies("A", "Q16");
+      game.awaitEverywhere("{C17=B, Q16=W}");
+      Leelaz engine = Lizzie.leelaz;
+      processOf(engine).destroyForcibly();
+      awaitCondition(() -> !engine.isStarted());
+      Lizzie.engineStartupStatus.failed("EngineStartup.failed", "failed", "ended");
+      game.userPlays(4, 4);
+      boolean plays = !event.equals("chosen after the game");
+      SwingUtilities.invokeAndWait(() -> Lizzie.frame.isPlayingAgainstLeelaz = plays);
+      String next = event.equals("another is chosen") ? "C" : "A";
+      int before = game.timesAsked(next);
+      int started = game.told(next, "name").size();
+      Path hold = GameGtpFixture.hold(game.directory, "A");
+      if (event.endsWith("late")) Files.writeString(hold, "name");
+      if (event.equals("restarted")) game.change(() -> game.pair.manager.reStartEngine());
+      else game.change(() -> game.pair.manager.switchEngine(next.equals("C") ? 2 : 0, true));
+      if (event.endsWith("late")) {
+        awaitCondition(() -> game.told("A", "name").size() > started, game::toString);
+        // It reads nothing in the meantime.
+        Thread.sleep(1500L);
+        Files.delete(hold);
+      }
+      game.pair.awaitChosen(next, true);
+      awaitCondition(
+          () ->
+              Lizzie.engineStartupStatus.snapshot().state
+                  == featurecat.lizzie.EngineStartupStatus.State.READY,
+          () -> "the window still says " + Lizzie.engineStartupStatus.snapshot().state);
+      if (plays) {
+        game.awaitAsked(next, before + 1);
+        game.replies(next, "S5");
+        game.awaitEverywhere("{C17=B, E15=B, Q16=W, S5=W}");
+      } else game.awaitEverywhere("{C17=B, E15=B, Q16=W}");
+      assertNotAskedAgain(game, next, before + (plays ? 1 : 0));
+    }
+  }
+
+  /** There is no other engine to go back to. The user can do all that helps against one that ended. */
+  @ParameterizedTest
+  @ValueSource(strings = {"chosen again", "restarted", "another is chosen"})
+  void anEngineThatFailsWhenChosenAgainStaysSelected(
+      String next, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      game.userPlays(2, 2);
+      game.awaitAsked("A", 1);
+      game.replies("A", "Q16");
+      game.awaitEverywhere("{C17=B, Q16=W}");
+      Leelaz engine = Lizzie.leelaz;
+      EngineManager manager = game.pair.manager;
+      processOf(engine).destroyForcibly();
+      awaitCondition(() -> !engine.isStarted());
+      game.userPlays(4, 4);
+      // It refuses clear_board, so the board is not confirmed.
+      Path commands = GameGtpFixture.commands(game.directory, "A");
+      Files.writeString(commands, "name\nversion\nlist_commands\nboardsize\nkomi\nplay\nquit\n");
+      game.change(() -> manager.switchEngine(0, true));
+      awaitPhase(game, true, EngineManager.EngineSwitchUiPhase.FAILED);
+      awaitCondition(() -> engine.isLifecycleFree() && !game.pair.isStarting(), game::toString);
+      assertSame(engine, Lizzie.leelaz);
+      assertEquals(0, EngineManager.currentEngineNo);
+      assertEquals(
+          EngineStartupStatus.State.START_FAILED, Lizzie.engineStartupStatus.snapshot().state);
+      Files.delete(commands);
+
+      String name = next.equals("another is chosen") ? "C" : "A";
+      int before = game.timesAsked(name);
+      if (next.equals("restarted")) game.change(manager::reStartEngine);
+      else game.change(() -> manager.switchEngine(name.equals("C") ? 2 : 0, true));
+      game.pair.awaitChosen(name, true);
+      awaitEngineStartupReady();
+      game.awaitAsked(name, before + 1);
+      game.replies(name, "S5");
+      game.awaitEverywhere("{C17=B, E15=B, Q16=W, S5=W}");
+      assertNotAskedAgain(game, name, before + 1);
+    }
+  }
+
+  /** The secondary answers too late to confirm the board, which must not cost the primary. */
+  @ParameterizedTest
+  @ValueSource(strings = {"chosen again", "restarted"})
+  void aLateSecondaryDoesNotHoldBackAPrimaryThatHasEnded(
+      String event, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      TrustedUpdateEngineManager manager = game.pair.manager;
+      SwingUtilities.invokeAndWait(() -> Lizzie.frame.isPlayingAgainstLeelaz = false);
+      game.userPlays(2, 2);
+      game.awaitEverywhere("{C17=B}");
+      Leelaz engine = Lizzie.leelaz;
+      processOf(engine).destroyForcibly();
+      awaitCondition(() -> !engine.isStarted());
+      Path hold = GameGtpFixture.hold(game.directory, "B");
+      Files.writeString(hold, "name");
+      game.change(
+          () -> {
+            if (event.equals("restarted")) manager.reStartEngine();
+            else manager.switchEngine(0, true);
+          });
+      awaitCondition(() -> !manager.failuresTold.isEmpty(), game::toString, 20);
+      assertEquals(List.of("B"), manager.failuresTold);
+      game.pair.awaitChosen("A", true);
+      awaitEngineStartupReady();
+      Files.delete(hold);
+
+      int before = game.told("A", "name").size();
+      game.change(() -> manager.switchEngine(0, true));
+      awaitCondition(() -> game.told("A", "name").size() > before, game::toString);
+      game.pair.awaitChosen("A", true);
+      assertSame(engine, Lizzie.leelaz);
+      game.change(() -> manager.switchEngine(1, false));
+      game.pair.awaitChosen("B", false);
+      game.change(() -> manager.switchEngine(2, true));
+      game.pair.awaitChosen("C", true);
+      assertEquals(2, EngineManager.currentEngineNo);
+      game.userPlays(4, 4);
+      game.awaitEverywhere("{C17=B, E15=B}");
+    }
+  }
+
+  /** Its server does not answer. The window does not wait for the connection. */
+  @ParameterizedTest
+  @CsvSource({"websocket, true", "websocket, false", "ssh, true", "ssh, false"})
+  void aRemoteEngineThatIsChosenAgainDoesNotHoldTheWindow(
+      String kind, boolean main, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", main ? null : "B");
+        var silent = new java.net.ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress())) {
+      SwingUtilities.invokeAndWait(() -> Lizzie.frame.isPlayingAgainstLeelaz = false);
+      Leelaz engine = main ? Lizzie.leelaz : Lizzie.leelaz2;
+      processOf(engine).destroyForcibly();
+      awaitCondition(() -> !engine.isStarted());
+      if (kind.equals("ssh")) {
+        engine.useJavaSSH = true;
+        engine.ip = "127.0.0.1";
+        engine.port = String.valueOf(silent.getLocalPort());
+        engine.userName = "user";
+        engine.password =
+            featurecat.lizzie.analysis.remote.SshEnginePasswords.draft("password");
+      } else {
+        Lizzie.config.leelazConfig.put(
+            featurecat.lizzie.analysis.remote.RemoteComputeConfig.CONFIG_KEY,
+            new JSONObject()
+                .put("provider", "custom")
+                .put("custom-remote-code", "ws://127.0.0.1:" + silent.getLocalPort() + "/"));
+        engine.setEngineCommand(
+            featurecat.lizzie.analysis.remote.RemoteComputeConfig.COMMAND_CUSTOM_WS);
+      }
+      silent.setSoTimeout(15000);
+      CountDownLatch answers = new CountDownLatch(1);
+      SwingUtilities.invokeLater(() -> game.pair.manager.switchEngine(main ? 0 : 1, main));
+      try (var connection = silent.accept()) {
+        SwingUtilities.invokeLater(answers::countDown);
+        assertTrue(answers.await(5, TimeUnit.SECONDS), "the window waits for the server");
+        // Not even for another attempt.
+        silent.close();
+      }
+      awaitPhase(game, main, EngineManager.EngineSwitchUiPhase.FAILED);
+      awaitCondition(() -> engine.isLifecycleFree() && !game.pair.isStarting(), game::toString);
+    }
+  }
+
   /** The engine goes away while it gets the board again. */
   @ParameterizedTest
   @ValueSource(strings = {"it is restarted", "another is chosen"})
