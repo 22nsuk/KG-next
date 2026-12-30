@@ -7036,6 +7036,8 @@ class EngineManagerEngineGameStateMachineTest {
     if (inTime) {
       assertNull(black.startupPostWorkerFailure.get());
       assertEquals(1, black.startupPostCommandsSent.get());
+      // The start then still has to ask for the rules, which needs the list of commands.
+      black.advertiseCommandsForTest(List.of("kata-get-rules"));
       assertTrue(manager.stageEntered(EngineManager.DeferredEngineGameRecoveryStage.CONFIRMATION));
       manager.releaseStage(EngineManager.DeferredEngineGameRecoveryStage.CONFIRMATION);
       assertTrue(manager.recoveryFinished.await(2, TimeUnit.SECONDS));

@@ -157,6 +157,14 @@ public final class GameGtpFixture {
   }
 
   /**
+   * How the engine is odd about a command, for example {@code refuses kata-get-rules}. It can also
+   * be that it {@code ignores} the command, or {@code ends} at it once.
+   */
+  static Path odd(Path directory, String name) {
+    return directory.resolve(name + ".odd");
+  }
+
+  /**
    * The commands that the engine lists, one in a line. It refuses all others. Without this file it
    * lists a single one and refuses none.
    */
@@ -181,6 +189,16 @@ public final class GameGtpFixture {
       String known = read(commands(directory, name));
       if (known != null && known.lines().noneMatch(words[0]::equals)) {
         out.print("?" + id + " unknown command\n\n");
+        out.flush();
+        continue;
+      }
+      String odd = read(odd(directory, name));
+      if (odd != null && odd.endsWith(" " + words[0])) {
+        if (odd.startsWith("ends")) {
+          Files.delete(odd(directory, name));
+          System.exit(1);
+        }
+        if (odd.startsWith("refuses")) out.print("?" + id + " no\n\n");
         out.flush();
         continue;
       }

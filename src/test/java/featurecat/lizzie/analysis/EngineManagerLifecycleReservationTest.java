@@ -952,7 +952,9 @@ class EngineManagerLifecycleReservationTest {
                   "(;SZ[19]KM[7.5]RU[Chinese];B[dd];W[pp];B[dp];W[pd])"));
       game.awaitEverywhere(PairGame.shown());
       String name = change.startsWith("restart") ? (primary ? "A" : "B") : "C";
-      Leelaz started = game.created.get(name);
+      OrderedStartLeelaz started = game.created.get(name);
+      // Else the change of the board is noticed only after that wait.
+      started.whileItsBoardWaits = started::hasWaitedForTheRules;
       Path hold = GameGtpFixture.hold(game.directory, name);
       int asked = game.told(name, "list_commands").size();
       Files.writeString(hold, "list_commands");
@@ -6667,7 +6669,10 @@ class EngineManagerLifecycleReservationTest {
               case "ends when asked" -> java + " \"" + asked + "\"";
               default -> java + " \"" + rulesEngine(root, program) + "\"";
             });
-        if (program.equals("lists no commands")) started.startTimeoutMillis = 10_000L;
+        if (program.equals("lists no commands")) {
+          started.startTimeoutMillis = 10_000L;
+          started.whileItsBoardWaits = started::hasWaitedForTheRules;
+        }
       } finally {
         started.mayStart.countDown();
         request.join();
@@ -11722,6 +11727,236 @@ class EngineManagerLifecycleReservationTest {
         });
   }
 
+  /**
+   * A command ends the analysis of KataGo, so the start asks for the rules before the board
+   * follows, also if the engine lists its commands late. One that does not answer still gets the board.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "analysis, answers", "analysis, refuses kata-get-rules", "analysis, sets",
+    "analysis, only sets", "game by analysis, answers", "game by analysis, refuses kata-get-rules",
+    "game by analysis, sets", "game by analysis, only sets", "game, answers",
+    "game, refuses kata-get-rules", "game, sets", "game, only sets", "comparison, answers",
+    "comparison, refuses kata-get-rules", "comparison, sets", "comparison, only sets",
+    "analysis, does not know kata-get-rules", "analysis, refuses kata-set-rules",
+    "analysis, ignores kata-get-rules",
+    "analysis, refuses list_commands", "analysis, ignores list_commands",
+    "analysis, ends at kata-get-rules"
+  })
+  void theBoardFollowsTheRulesQuestionOfAStart(
+      String what, String how, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    BottomToolbar previousToolbar = LizzieFrame.toolbar;
+    String name = what.equals("comparison") ? "B" : "A";
+    boolean sets = how.endsWith("sets") || how.endsWith("kata-set-rules");
+    boolean asks =
+        !List.of("only sets", "does not know kata-get-rules", "refuses kata-set-rules")
+            .contains(how);
+    boolean lists = !how.endsWith("list_commands");
+    for (String each : List.of("A", "B", "C")) takesRules(root, each);
+    if (how.equals("only sets") || how.startsWith("does not know")) {
+      Path listed = GameGtpFixture.commands(root.resolve("engines"), name);
+      List<String> known = new ArrayList<>(Files.readAllLines(listed));
+      known.remove("kata-get-rules");
+      Files.write(listed, known);
+    }
+    CountDownLatch mayAsk = new CountDownLatch(1);
+    try (PairGame game = new PairGame(root, "KataGo", name.equals("B") ? "B" : null)) {
+      OrderedStartLeelaz engine = game.created.get(name);
+      for (String each : List.of("A", "B")) {
+        Files.createFile(GameGtpFixture.analysis(game.directory, each));
+      }
+      SwingUtilities.invokeAndWait(
+          () -> {
+            Lizzie.config.playponder = true;
+            Lizzie.config.autoLoadKataRules = sets;
+            Lizzie.config.kataRules = KataGoRules.parse("japanese").orElseThrow().toGtpArgument();
+            Lizzie.frame.isPlayingAgainstLeelaz = what.equals("game");
+            Lizzie.board.place(3, 3, Stone.BLACK);
+            if (what.equals("game by analysis")) game.beginsByAnalysis(true);
+            else if (!what.equals("game")) Lizzie.leelaz.ponder();
+          });
+      String search = what.equals("game") ? "genmove" : "analyze";
+      awaitCondition(() -> game.lastTold(engine).contains(search), game::toString, 15);
+      int before = game.told(name, "").size();
+      java.util.function.Supplier<List<String>> told =
+          () -> {
+            List<String> all = game.told(name, "");
+            return all.subList(before, all.size());
+          };
+      // The engine answers the last of these once the app waits for that with the board.
+      Path hold = GameGtpFixture.hold(game.directory, name);
+      if (how.equals("sets")) Files.writeString(hold, "kata-set-rules");
+      if (how.matches("(refuses|ignores|ends at) .*")) {
+        Files.writeString(GameGtpFixture.odd(game.directory, name), how);
+      }
+      HeldCommandList listed = new HeldCommandList(mayAsk);
+      engine.commandLists = listed;
+      engine.whileItsBoardWaits =
+          () -> {
+            if (listed.isRead) mayAsk.countDown();
+            if (!told.get().stream().anyMatch(line -> line.startsWith("kata-set-rules"))) return;
+            try {
+              Files.deleteIfExists(hold);
+            } catch (IOException failure) {
+              throw new java.io.UncheckedIOException(failure);
+            }
+          };
+      processOf(engine).destroyForcibly().waitFor();
+      restart(game, name.equals("A"));
+      if (how.startsWith("ends")) {
+        // It does so once, and that start is over then.
+        awaitCondition(() -> !Files.exists(GameGtpFixture.odd(game.directory, name)),
+            () -> "not asked, " + told.get(), 15);
+        awaitCondition(
+            () -> !engine.isStarted() && engine.isLifecycleFree(), game::toString, 15);
+        engine.whileItsBoardWaits = null;
+        restart(game, true);
+        awaitCondition(
+            () -> told.get().contains("clear_board") && engine.isLifecycleFree(),
+            () -> "not started again, " + game + told.get(),
+            15);
+        // Not after a start that has failed, unless the user asks for it.
+        SwingUtilities.invokeAndWait(Lizzie.leelaz::ponder);
+      }
+      awaitCondition(
+          () -> told.get().stream().anyMatch(line -> line.contains(search)),
+          () -> "no search, " + game + told.get(),
+          20);
+      mayAsk.countDown();
+      Files.deleteIfExists(hold);
+      List<String> questions =
+          !lists ? List.of() : sets && asks ? List.of("kata-set-rules", "kata-get-rules")
+              : sets ? List.of("kata-set-rules") : asks ? List.of("kata-get-rules") : List.of();
+      for (String question : questions) {
+        awaitCondition(
+            () -> told.get().stream().anyMatch(line -> line.startsWith(question)),
+            () -> "not asked, " + engine.engineRulesOperation().snapshot().reason() + told.get(),
+            15);
+      }
+      awaitCondition(
+          () -> engine.isLifecycleFree() && Lizzie.leelaz.isLifecycleFree(), game::toString, 15);
+      List<String> every = told.get();
+      List<String> all = every.subList(every.lastIndexOf("version"), every.size());
+      List<String> words = all.stream().map(line -> line.split(" ")[0]).toList();
+      int board =
+          java.util.stream.IntStream.range(0, words.size())
+              .filter(i -> List.of("clear_board", "loadsgf", "play").contains(words.get(i)))
+              .findFirst()
+              .orElseThrow(() -> new AssertionError("no board, " + all));
+      for (String question : questions) {
+        assertTrue(words.lastIndexOf(question) < board, () -> question + " is late, " + all);
+      }
+      assertTrue(words.lastIndexOf("play") < words.size() - 1, all::toString);
+      assertTrue(game.lastTold(engine).contains(search), () -> "it has ended, " + told.get());
+      if (what.startsWith("game")) {
+        game.replies("A", "Q16");
+        game.awaitEverywhere("{D16=B, Q16=W}");
+      }
+    } finally {
+      mayAsk.countDown();
+      LizzieFrame.toolbar = previousToolbar;
+    }
+  }
+
+  /**
+   * The board has not waited any longer for a list of commands, and that comes at last. The rules
+   * are set and asked for as before, though the restart has let go of the engine.
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aLateListStillBringsTheRulesOfAStart(
+      boolean sets, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    takesRules(root, "A");
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      OrderedStartLeelaz engine = game.created.get("A");
+      Files.createFile(GameGtpFixture.analysis(game.directory, "A"));
+      SwingUtilities.invokeAndWait(
+          () -> {
+            Lizzie.config.playponder = true;
+            Lizzie.config.autoLoadKataRules = sets;
+            Lizzie.config.kataRules = KataGoRules.parse("japanese").orElseThrow().toGtpArgument();
+            Lizzie.frame.isPlayingAgainstLeelaz = false;
+            Lizzie.leelaz.ponder();
+          });
+      awaitCondition(() -> game.lastTold(engine).contains("analyze"), game::toString, 15);
+      Files.writeString(GameGtpFixture.odd(game.directory, "A"), "ignores list_commands");
+      int before = game.told("A", "").size();
+      java.util.function.Supplier<List<String>> told =
+          () -> {
+            List<String> all = game.told("A", "");
+            return all.subList(before, all.size());
+          };
+      engine.whileItsBoardWaits = engine::hasWaitedForTheRules;
+      restart(game, true);
+      awaitCondition(
+          () -> told.get().stream().anyMatch(line -> line.contains("analyze"))
+              && engine.isLifecycleFree(),
+          () -> "no analysis, " + told.get(),
+          15);
+      assertTrue(told.get().stream().noneMatch(line -> line.contains("-rules")), told::toString);
+      engine.advertiseCommandsForTest(List.of("kata-analyze", "kata-get-rules", "kata-set-rules"));
+      awaitCondition(
+          () -> engine.engineRulesOperation().isDone(), () -> "no rules, " + told.get(), 15);
+      assertEquals(
+          EngineRulesResult.Status.CONFIRMED,
+          engine.engineRulesOperation().snapshot().status(),
+          () -> engine.engineRulesOperation().snapshot().reason() + ", " + told.get());
+      assertEquals(
+          sets ? List.of("kata-set-rules", "kata-get-rules") : List.of("kata-get-rules"),
+          told.get().stream()
+              .map(line -> line.split(" ")[0])
+              .filter(word -> word.endsWith("-rules"))
+              .toList());
+    }
+  }
+
+  /** The time for the answer to {@code kata-get-rules} is not that of the wait with the board. */
+  @Test
+  void aStartWaitsLongerForItsRulesThanTheBoardDoes(@org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    takesRules(root, "C");
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      OrderedStartLeelaz engine = game.created.get("C");
+      engine.mayStart.countDown();
+      Lizzie.config.autoLoadKataRules = true;
+      Lizzie.config.kataRules = KataGoRules.parse("japanese").orElseThrow().toGtpArgument();
+      Path hold =
+          Files.writeString(GameGtpFixture.hold(game.directory, "C"), "kata-get-rules");
+      game.change(() -> game.pair.manager.switchEngine(2, true));
+      awaitCondition(() -> !game.told("C", "kata-get-rules").isEmpty(), game::toString, 15);
+      Thread.sleep(5500L);
+      Files.delete(hold);
+      awaitCondition(() -> engine.engineRulesOperation().isDone(), game::toString, 15);
+      assertEquals(
+          EngineRulesResult.Status.CONFIRMED,
+          engine.engineRulesOperation().snapshot().status(),
+          () -> "" + engine.engineRulesOperation().snapshot().reason());
+    }
+  }
+
+  /** The commands of an engine, which the one who asks for its rules at the start sees later. */
+  private static final class HeldCommandList extends ArrayList<String> {
+    private final transient CountDownLatch mayAsk;
+    private volatile boolean isRead;
+
+    private HeldCommandList(CountDownLatch mayAsk) {
+      this.mayAsk = mayAsk;
+    }
+
+    @Override
+    public boolean contains(Object command) {
+      if (Thread.currentThread().getName().equals("lizzie-engine-rules-startup")) {
+        isRead = true;
+        try {
+          assertTrue(mayAsk.await(30, TimeUnit.SECONDS), "it never asks");
+        } catch (InterruptedException interrupted) {
+          throw new AssertionError(interrupted);
+        }
+      }
+      return super.contains(command);
+    }
+  }
+
   /** Neither begins before both have confirmed the board, and both are told the same. */
   @Test
   void twoRunningEnginesBeginToAnalyzeTogether(@org.junit.jupiter.api.io.TempDir Path root)
@@ -13079,6 +13314,8 @@ class EngineManagerLifecycleReservationTest {
       Files.writeString(hold, "list_commands");
       engine.startRequested = new CountDownLatch(1);
       engine.mayStart = new CountDownLatch(1);
+      // Else the end of the other one is noticed only after that wait.
+      engine.whileItsBoardWaits = engine::hasWaitedForTheRules;
       restart(game, primary);
       awaitLatch(engine.startRequested);
       CountDownLatch takenAgain = new CountDownLatch(1);
@@ -26417,6 +26654,50 @@ class EngineManagerLifecycleReservationTest {
       beforeItResumes = null;
       if (once != null) once.run();
       super.resumeClosedEngineAfterBoardSynchronization(resumePonder);
+    }
+
+    /** Whenever the app waits with the board for this process, all else of whose start is done. */
+    private volatile Runnable whileItsBoardWaits;
+
+    /** One look can fall between the reply to the name and what follows it. */
+    private volatile boolean waitedBefore;
+
+    @Override
+    boolean isReadyForBoard(Object incarnation) {
+      Runnable waits = whileItsBoardWaits;
+      boolean started = waits != null && isLoaded() && hasStarted(incarnation);
+      boolean ready = super.isReadyForBoard(incarnation);
+      boolean waited = started && !ready;
+      if (waited && waitedBefore) waits.run();
+      waitedBefore = waited;
+      return ready;
+    }
+
+    private static boolean hasStarted(Object incarnation) {
+      try {
+        for (String field : List.of("startupCommandsPending", "nameReplyInProgress")) {
+          Field pending = incarnation.getClass().getDeclaredField(field);
+          pending.setAccessible(true);
+          if (pending.getBoolean(incarnation)) return false;
+        }
+        Field actions = incarnation.getClass().getDeclaredField("startupPostActionsInProgress");
+        actions.setAccessible(true);
+        return actions.getInt(incarnation) == 0;
+      } catch (ReflectiveOperationException failure) {
+        throw new AssertionError(failure);
+      }
+    }
+
+    /** As if the board had waited for the question of this start as long as it does. */
+    private void hasWaitedForTheRules() {
+      try {
+        Object rules = engineRulesOperation();
+        Field begun = rules.getClass().getDeclaredField("begunNanos");
+        begun.setAccessible(true);
+        begun.setLong(rules, System.nanoTime() - TimeUnit.MINUTES.toNanos(1));
+      } catch (ReflectiveOperationException failure) {
+        throw new AssertionError(failure);
+      }
     }
 
     /** Once, on the thread that sends the commands that follow the next name. */
