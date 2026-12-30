@@ -2229,9 +2229,8 @@ public class Leelaz {
   private void recordAnalysisConditionWrite(
       PendingResponseHandler command, ReaderStreamBinding binding) {
     if (binding == null) return;
-    if (command.handler instanceof EngineRulesResponseHandler rules) {
+    if (command.handler instanceof EngineRulesResponseHandler rules)
       rules.operation.analysisBefore = binding.analysisOutputOwnership.get();
-    }
     if (command.handler instanceof EngineRulesResponseHandler rulesHandler
         && !rulesHandler.setCommand) {
       synchronized (rulesObservationLock) {
@@ -29113,10 +29112,7 @@ public class Leelaz {
       boolean isolated, long capabilityWaitMillis, long commandTimeoutMillis) {
     EngineRulesOperation operation =
         beginEngineRulesOperation(isolated, requestedStartupRules(), lastObservedRules(), false);
-    if (!isolated) {
-      Runnable goOn = () -> SwingUtilities.invokeLater(() -> goOnAfterStartupRules(operation));
-      operation.onComplete(result -> runWhenLifecycleIsFree(goOn));
-    }
+    if (!isolated) operation.onComplete(result -> goOnAfterStartupRules(this, operation));
     if (endGetCommandList) {
       finishKataRulesAfterStartup(operation, commandTimeoutMillis);
       return;
@@ -29146,19 +29142,24 @@ public class Leelaz {
     waiter.start();
   }
 
-  /** The question may have come after the analysis of the board had begun, which it ends. */
-  private void goOnAfterStartupRules(EngineRulesOperation question) {
-    Leelaz primary = Lizzie.leelaz;
-    ReaderStreamBinding binding = readerStreamBinding;
-    if ((this != primary && (primary == null || this != primary.activeComparisonEngine()))
-        || binding == null || binding != question.readerBinding
-        || binding.analysisOutputOwnership.get() != question.analysisBefore
-        || AwaitedEngineMove.isTheRecordMissing()
-        || !primary.isPondering
-        || Stream.of(this, primary).anyMatch(engine -> !engine.isLifecycleFree()
-            || engine.lacksTheBoard() || engine.hasUnwrittenOrdinaryAnalysis())) return;
-    if (!Lizzie.frame.isAnalysisGameGoingOn()) primary.resumePonderAfterForegroundLeaseIfAllowed();
-    else if (primary.isLoaded()) primary.startSearchOfAnalysisGame();
+  /** The question may have ended the analysis. Waits for {@code busy} before it goes on. */
+  private void goOnAfterStartupRules(Leelaz busy, EngineRulesOperation question) {
+    busy.runWhenLifecycleIsFree(() -> SwingUtilities.invokeLater(() -> {
+      Leelaz front = Lizzie.leelaz;
+      ReaderStreamBinding binding = readerStreamBinding;
+      if (front == null || binding == null || binding != question.readerBinding
+          || binding.analysisOutputOwnership.get() != question.analysisBefore) return;
+      if (!isLifecycleFree() || !front.isLifecycleFree()) {
+        goOnAfterStartupRules(isLifecycleFree() ? front : this, question);
+      } else if (front.isPondering && !AwaitedEngineMove.isTheRecordMissing()
+          && (this == front
+              || (this == front.activeComparisonEngine() && question.analysisBefore != null))
+          && Stream.of(this, front)
+              .noneMatch(e -> e.lacksTheBoard() || e.hasUnwrittenOrdinaryAnalysis())) {
+        if (!Lizzie.frame.isAnalysisGameGoingOn()) front.resumePonderAfterForegroundLeaseIfAllowed();
+        else if (front.isLoaded()) front.startSearchOfAnalysisGame();
+      }
+    }));
   }
 
   private void finishKataRulesAfterStartup(

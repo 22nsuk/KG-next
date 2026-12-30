@@ -11731,7 +11731,9 @@ class EngineManagerLifecycleReservationTest {
     "no game, answers, true", "no game, refuses, true", "no game, sets, true",
     "no game, only sets, true", "by analysis, answers, true", "by analysis, refuses, true",
     "the user's turn, answers, false", "paused, answers, false", "stopped, answers, false",
-    "genmove, answers, false", "no game, asked before, false", "comparison, answers, true"
+    "genmove, answers, false", "no game, asked before, false", "comparison, answers, true",
+    "comparison, asked before, false", "comparison, window cancelled, true",
+    "comparison, engine game begun, false"
   })
   void theAnalysisGoesOnAfterTheRulesQuestionOfAStart(
       String what, String how, boolean again, @org.junit.jupiter.api.io.TempDir Path root)
@@ -11740,7 +11742,7 @@ class EngineManagerLifecycleReservationTest {
     boolean compares = what.equals("comparison");
     boolean byAnalysis = what.equals("by analysis") || what.equals("the user's turn");
     CountDownLatch mayAsk = new CountDownLatch(how.equals("asked before") ? 0 : 1);
-    for (String name : List.of("A", "B")) takesRules(root, name);
+    for (String name : List.of("A", "B", "C")) takesRules(root, name);
     Path engines = root.resolve("engines");
     if (how.equals("only sets")) {
       Path listed = GameGtpFixture.commands(engines, "A");
@@ -11833,6 +11835,14 @@ class EngineManagerLifecycleReservationTest {
         known.remove("kata-get-rules");
         Files.write(listed, known);
       }
+      // The window for an engine game keeps the primary, which is not the one that starts.
+      boolean begins = how.equals("engine game begun");
+      AtomicReference<Leelaz.EngineModeReservation> window = new AtomicReference<>();
+      if (begins || how.equals("window cancelled")) {
+        SwingUtilities.invokeAndWait(
+            () -> window.set(Lizzie.leelaz.beginEngineModeReservation()));
+        assertNotNull(window.get());
+      }
       mayAsk.countDown();
       if (what.equals("genmove")) {
         Thread.sleep(300L);
@@ -11844,6 +11854,15 @@ class EngineManagerLifecycleReservationTest {
           () -> told.get().stream().anyMatch(line -> line.startsWith(question)),
           () -> "not asked, " + engine.engineRulesOperation().snapshot().reason() + told.get(),
           15);
+      if (window.get() != null) {
+        Thread.sleep(300L);
+        assertFalse(game.lastTold(engine).startsWith("kata-analyze"), "the window is open");
+        // The window lets go of the primary just before the game is accepted.
+        if (begins) {
+          game.startsAnEngineGame(true, start -> window.get().close());
+          game.awaitAsked("A", 1);
+        } else SwingUtilities.invokeAndWait(window.get()::close);
+      }
       if (again) {
         awaitCondition(
             () -> game.lastTold(engine).startsWith("kata-analyze"),
