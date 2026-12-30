@@ -88,6 +88,36 @@ class StartStonesTest {
     }
   }
 
+  /** The moves of a stone are silent, but not what comes after them. */
+  @ParameterizedTest
+  @CsvSource({
+    "onto a stone, true", "onto a stone, false", "to an empty point, true",
+    "to an empty point, false", "nowhere, true"
+  })
+  void theSoundStaysAsItWasWhenTheUserDragsAStone(String where, boolean sound) throws Exception {
+    try (var ignored = RulesLayerTestHarness.open(5)) {
+      load("(;SZ[5]AB[bb][dd];W[ca];B[ac])");
+      Lizzie.config.playSound = sound;
+      Field start = LizzieFrame.class.getDeclaredField("startcoords");
+      start.setAccessible(true);
+      start.set(Lizzie.frame, new int[] {1, 1});
+      int[] to =
+          switch (where) {
+            case "onto a stone" -> new int[] {3, 3};
+            case "to an empty point" -> new int[] {1, 0};
+            default -> new int[] {1, 1};
+          };
+
+      Lizzie.frame.DraggedReleased(
+          to[0], to[1], new PointRenderer(), Stone.BLACK, true, new int[] {1, 1});
+
+      assertEquals(sound, Lizzie.config.playSound);
+      int moved = where.equals("to an empty point") ? 0 : 1;
+      assertEquals(Stone.BLACK, Lizzie.board.getstonestat(new int[] {1, moved}));
+      assertEquals(Stone.BLACK, Lizzie.board.getstonestat(new int[] {3, 3}));
+    }
+  }
+
   /** The next player and the handicap come from the order of the stones. */
   @ParameterizedTest
   @ValueSource(

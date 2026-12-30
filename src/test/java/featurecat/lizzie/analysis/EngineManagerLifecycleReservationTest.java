@@ -1885,6 +1885,159 @@ class EngineManagerLifecycleReservationTest {
   }
 
   /**
+   * The window shows no analysis after a game by analysis, so the engines are to rest as well.
+   * {@code beside} is the engine in second place.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "engine, true, none, space", "engine, false, none, space", "user, true, none, space",
+    "user, false, none, space", "engine, true, B, space", "user, true, B, menu",
+    "engine, false, B, menu", "engine, true, none, menu", "engine, true, none, new game",
+    "user, true, B, new game", "engine, true, none, dead", "engine, true, none, restarted"
+  })
+  void theEnginesRestAfterAGameByAnalysis(
+      String turn, boolean thinks, String beside, String end,
+      @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    BottomToolbar previousToolbar = LizzieFrame.toolbar;
+    boolean pair = beside.equals("B");
+    try (PairGame game = new PairGame(root, "KataGo", pair ? "B" : null)) {
+      for (String each : List.of("A", "B")) {
+        Files.createFile(GameGtpFixture.analysis(game.directory, each));
+      }
+      SwingUtilities.invokeAndWait(
+          () -> {
+            game.beginsByAnalysis(true);
+            Lizzie.config.playponder = thinks;
+          });
+      game.awaitAnalysisAfter("A", null);
+      game.userPlays(2, 2);
+      game.awaitAnalysisAfter("A", "B C17");
+      String stones = "{C17=B}";
+      if (turn.equals("user")) {
+        game.replies("A", "Q16");
+        stones = "{C17=B, Q16=W}";
+        game.awaitEverywhere(stones);
+        if (thinks) game.awaitAnalysisAfter("A", "W Q16");
+      }
+      List<Leelaz> engines = pair ? List.of(Lizzie.leelaz, Lizzie.leelaz2) : List.of(Lizzie.leelaz);
+      Leelaz engine = Lizzie.leelaz;
+      Path hold = GameGtpFixture.hold(game.directory, "A");
+      if (end.equals("dead")) {
+        processOf(engine).destroyForcibly().waitFor();
+        awaitCondition(() -> !engine.isStarted());
+      } else if (end.equals("restarted")) {
+        Files.writeString(hold, "boardsize");
+        Process ended = processOf(engine);
+        game.change(game.pair.manager::reStartEngine);
+        awaitCondition(
+            () -> processOfOrNull(engine) != null && processOfOrNull(engine) != ended,
+            game::toString,
+            15);
+      }
+
+      OpenNewGameDialog window = null;
+      if (end.equals("new game")) {
+        Lizzie.config.genmoveGameNoTime = true;
+        window = OpenNewGameDialog.with(engine);
+        window.isOpened();
+      } else if (end.equals("menu")) game.presses("stopGame");
+      else SwingUtilities.invokeAndWait(Lizzie.frame::pressAnalysisKey);
+      assertFalse(Lizzie.frame.isAnaPlayingAgainstLeelaz);
+      assertFalse(engine.isPondering());
+      if (end.equals("dead")) {
+        game.change(game.pair.manager::reStartEngine);
+      }
+      if (end.equals("restarted")) Files.delete(hold);
+      if (end.equals("dead") || end.equals("restarted")) {
+        awaitPhase(game, true, EngineManager.EngineSwitchUiPhase.ACTIVE);
+      }
+      // The window for a new game keeps the engine from others.
+      if (window == null) game.awaitEverywhere(stones);
+      if (end.equals("restarted")) {
+        // The restart brings back the analysis that it has found, and the window says so.
+        awaitCondition(
+            () -> engine.isPondering() == game.lastTold(engine).contains("analyze"),
+            game::toString,
+            5);
+        return;
+      }
+      for (Leelaz each : engines) {
+        awaitCondition(
+            () -> !game.lastTold(each).contains("analyze"),
+            () -> each.oriEnginename + " still analyses, " + game,
+            5);
+      }
+      Thread.sleep(300L);
+      for (Leelaz each : engines) assertFalse(game.lastTold(each).contains("analyze"));
+
+      if (window != null) {
+        window.isClosed(false);
+        awaitCondition(() -> Lizzie.frame.allowPlaceStone, () -> "not begun, " + game, 15);
+        game.awaitEverywhere("{}");
+        game.userPlays(9, 9);
+        game.awaitAsked("A", 1);
+        theEnginesAnswer(game, beside, 1);
+        return;
+      }
+      SwingUtilities.invokeAndWait(Lizzie.frame::pressAnalysisKey);
+      assertTrue(engine.isPondering());
+      for (Leelaz each : engines) {
+        awaitCondition(
+            () -> game.lastTold(each).contains("analyze"),
+            () -> each.oriEnginename + " does not analyse, " + game,
+            15);
+      }
+      game.awaitEverywhere(stones);
+    } finally {
+      LizzieFrame.toolbar = previousToolbar;
+    }
+  }
+
+  /**
+   * The keys and the mouse are off during an engine game, and until its record has been saved. The
+   * user can do {@code user} in the menus by then. {@code match}: there would be another game.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "opens a record, false", "clears it, false", "begins a game, false", "opens a record, true",
+    "takes back, false", "nothing, false"
+  })
+  void theUserHasTheKeysAgainAfterAnEngineGame(
+      String user, boolean match, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    CountDownLatch canWrite = new CountDownLatch(1);
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      PairGameFrame frame = (PairGameFrame) Lizzie.frame;
+      SwingUtilities.invokeAndWait(
+          () -> {
+            try {
+              frame.takesInput();
+            } catch (ReflectiveOperationException failure) {
+              throw new AssertionError(failure);
+            }
+          });
+      LizzieFrame.menu.txtKomi = new javax.swing.JTextField();
+      int keys = frame.mainPanel.getKeyListeners().length;
+      game.pair.manager.saveWriter = (path, text, sgf) -> awaitLatch(canWrite);
+      game.startsAnEngineGame(
+          false, start -> start.autosave(true).batch(match).batchLimit(match ? 2 : 1));
+      game.enginesPlay(List.of("C17", "Q16", "D16", "pass", "pass"), 0, () -> null);
+      awaitCondition(() -> !Lizzie.engineGame.current().playing(), game::toString, 15);
+      assertFalse(List.of(frame.mainPanel.getKeyListeners()).contains(frame.input));
+      if (user.equals("begins a game")) game.startsAgain(0);
+      else if (!user.equals("nothing")) theUser(game, user);
+      canWrite.countDown();
+      game.awaitNoEngineGame();
+      SwingUtilities.invokeAndWait(() -> {});
+      assertTrue(List.of(frame.mainPanel.getKeyListeners()).contains(frame.input), "no keys");
+      assertEquals(keys, frame.mainPanel.getKeyListeners().length);
+      assertEquals(List.of(frame.input), List.of(frame.mainPanel.getMouseListeners()));
+    } finally {
+      canWrite.countDown();
+    }
+  }
+
+  /**
    * The same analysis plays for the user as well if both colors are chosen, on a board that is
    * recognised on the screen, and without any game. A pass would have no end or reach nobody there.
    */
@@ -10583,8 +10736,12 @@ class EngineManagerLifecycleReservationTest {
     public void setVisible(boolean visible) {
       window =
           java.awt.Toolkit.getDefaultToolkit().getSystemEventQueue().createSecondaryLoop();
+      // Without any events the thread of the window would end after a second.
+      javax.swing.Timer events = new javax.swing.Timer(200, event -> {});
+      events.start();
       opened.countDown();
       window.enter();
+      events.stop();
     }
 
     @Override
@@ -10676,8 +10833,25 @@ class EngineManagerLifecycleReservationTest {
       withoutHandicapStones.add(reason);
     }
 
+    /** Without it the frame has no input to route. */
+    private void takesInput() throws ReflectiveOperationException {
+      Field tree = LizzieFrame.class.getDeclaredField("varTreeScrollPane");
+      Field consoleKey = LizzieFrame.class.getDeclaredField("gtpShortKey");
+      tree.setAccessible(true);
+      consoleKey.setAccessible(true);
+      tree.set(this, new javax.swing.JScrollPane());
+      consoleKey.set(this, new java.awt.event.KeyAdapter() {});
+      input = new featurecat.lizzie.gui.Input();
+      input2 = new featurecat.lizzie.gui.InputSubboard();
+      noInput = true;
+      mainPanel = new javax.swing.JPanel();
+      addInput(false);
+    }
+
     @Override
-    public void removeInput(boolean shouldRemove) {}
+    public void removeInput(boolean forEngineGame) {
+      if (mainPanel != null) super.removeInput(forEngineGame);
+    }
 
     @Override
     public void setResult(String result) {}
@@ -10729,7 +10903,9 @@ class EngineManagerLifecycleReservationTest {
     public void onMainEnginePonder() {}
 
     @Override
-    public void addInput(boolean shouldAdd) {}
+    public void addInput(boolean forEngineGame) {
+      if (mainPanel != null) super.addInput(forEngineGame);
+    }
 
     @Override
     public void invalidateTrackingAnalysis() {}

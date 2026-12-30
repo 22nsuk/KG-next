@@ -12545,14 +12545,14 @@ public class LizzieFrame extends JFrame {
       } else {
         // System.out.println("拖动前后不一致");
         // System.out.println("拖动的棋子序号:"+draggedmovenumer);
-        boolean oriPlaySound = Lizzie.config.playSound;
-        Lizzie.config.playSound = false;
         Stone stone = Lizzie.board.getstonestat(coords);
         if (stone != Stone.EMPTY) {
           draggedstone = Stone.EMPTY;
           refresh();
           return;
         }
+        boolean oriPlaySound = Lizzie.config.playSound;
+        Lizzie.config.playSound = false;
         Lizzie.board.saveListForEdit();
         int moveNumber = Lizzie.board.moveNumberByCoord(draggedCoords);
         if (moveNumber > 0) {
@@ -15065,6 +15065,8 @@ public class LizzieFrame extends JFrame {
       showBothColorsAgain();
       Lizzie.leelaz.anaGameResignCount = 0;
       Lizzie.leelaz.notPondering();
+      // The search of the game would go on, although the window shows no analysis.
+      Lizzie.leelaz.nameCmd();
       boardRenderer.removeblock();
       if (Lizzie.config.isDoubleEngineMode()) {
         boardRenderer2.removeblock();

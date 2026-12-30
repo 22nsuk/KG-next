@@ -2047,9 +2047,10 @@ public class EngineManager {
       if (save.ownsCurrentHistory()) {
         LizzieFrame.toolbar.enableDisabelForEngineGame(true);
         Lizzie.board.clearBestMovesAfter(Lizzie.board.getHistory().getStart());
-        Lizzie.frame.addInput(true);
         changeEngIcoForEndPk();
       }
+      // Also for another record that the user has opened during the save.
+      Lizzie.frame.addInput(true);
       // The next game of a match would have brought its own board.
       save.board.sendEndedEngineGame(save.history);
       String message = save.completionMessage;
