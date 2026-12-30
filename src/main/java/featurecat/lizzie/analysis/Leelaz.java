@@ -2229,6 +2229,9 @@ public class Leelaz {
   private void recordAnalysisConditionWrite(
       PendingResponseHandler command, ReaderStreamBinding binding) {
     if (binding == null) return;
+    if (command.handler instanceof EngineRulesResponseHandler rules) {
+      rules.operation.analysisBefore = binding.analysisOutputOwnership.get();
+    }
     if (command.handler instanceof EngineRulesResponseHandler rulesHandler
         && !rulesHandler.setCommand) {
       synchronized (rulesObservationLock) {
@@ -29110,6 +29113,10 @@ public class Leelaz {
       boolean isolated, long capabilityWaitMillis, long commandTimeoutMillis) {
     EngineRulesOperation operation =
         beginEngineRulesOperation(isolated, requestedStartupRules(), lastObservedRules(), false);
+    if (!isolated) {
+      Runnable goOn = () -> SwingUtilities.invokeLater(() -> goOnAfterStartupRules(operation));
+      operation.onComplete(result -> runWhenLifecycleIsFree(goOn));
+    }
     if (endGetCommandList) {
       finishKataRulesAfterStartup(operation, commandTimeoutMillis);
       return;
@@ -29137,6 +29144,21 @@ public class Leelaz {
             "lizzie-engine-rules-startup");
     waiter.setDaemon(true);
     waiter.start();
+  }
+
+  /** The question may have come after the analysis of the board had begun, which it ends. */
+  private void goOnAfterStartupRules(EngineRulesOperation question) {
+    Leelaz primary = Lizzie.leelaz;
+    ReaderStreamBinding binding = readerStreamBinding;
+    if ((this != primary && (primary == null || this != primary.activeComparisonEngine()))
+        || binding == null || binding != question.readerBinding
+        || binding.analysisOutputOwnership.get() != question.analysisBefore
+        || AwaitedEngineMove.isTheRecordMissing()
+        || !primary.isPondering
+        || Stream.of(this, primary).anyMatch(engine -> !engine.isLifecycleFree()
+            || engine.lacksTheBoard() || engine.hasUnwrittenOrdinaryAnalysis())) return;
+    if (!Lizzie.frame.isAnalysisGameGoingOn()) primary.resumePonderAfterForegroundLeaseIfAllowed();
+    else if (primary.isLoaded()) primary.startSearchOfAnalysisGame();
   }
 
   private void finishKataRulesAfterStartup(
@@ -29728,6 +29750,8 @@ public class Leelaz {
     private final CompletableFuture<EngineRulesResult> completion = new CompletableFuture<>();
     private volatile EngineRulesResult snapshot;
     private volatile boolean accepted;
+    /** The analysis that the last command of this operation has ended, if there was one. */
+    private volatile AnalysisOutputOwnership analysisBefore;
     private boolean awaitingSet;
     private boolean terminal;
     private EngineRulesResponseHandler setHandler;
