@@ -11780,6 +11780,19 @@ class EngineManagerLifecycleReservationTest {
               }
               commands.run();
             };
+      } else {
+        // The one who asks is to wait for the list, also on a slow machine.
+        Path hold = GameGtpFixture.hold(game.directory, name);
+        Files.writeString(hold, "list_commands");
+        engine.aroundCommandsAfterName =
+            commands -> {
+              commands.run();
+              try {
+                Files.delete(hold);
+              } catch (IOException failure) {
+                throw new java.io.UncheckedIOException(failure);
+              }
+            };
       }
       int before = game.told(name, "").size();
       processOf(engine).destroyForcibly().waitFor();
