@@ -113,7 +113,7 @@ public final class EngineThreadPolicy {
       }
     }
     if (!additionalConfigs.isEmpty()) environment.put("additionalConfigs", additionalConfigs);
-    // Only a non-default switch is recorded, so results saved before the switch existed match.
+    // Record the actual overrides. An omitted INT8 key can now mean a different precision.
     Map<String, String> cudaKernelOptions =
         kernelChoice.launchOverrides(
             snapshot.enginePath,

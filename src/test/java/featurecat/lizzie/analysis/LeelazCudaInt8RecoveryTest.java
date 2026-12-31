@@ -14,6 +14,7 @@ import featurecat.lizzie.rules.BoardHistoryList;
 import featurecat.lizzie.util.KataGoRuntimeHelper;
 import featurecat.lizzie.util.katago.CudaInt8Support;
 import featurecat.lizzie.util.katago.CudaKernelOptions;
+import featurecat.lizzie.util.katago.tuning.KataGoCommandSpec;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -311,6 +312,9 @@ class LeelazCudaInt8RecoveryTest {
     assertEquals(null, readerError.get());
 
     assertEquals(CudaKernelOptions.Int8Decision.OFF_FAILED, restart.int8());
+    List<String> retry =
+        restart.withLaunchOverrides(launch, enginePath, KataGoRuntimeHelper.LaunchPurpose.MAIN_GTP);
+    assertEquals("false", KataGoCommandSpec.parse(retry).effectiveOverrides().get("cudaUseInt8"));
     assertEquals(1, probeRuns(), "the restart ran no INT8 probe");
     assertEquals(
         "OFF_FAILED",

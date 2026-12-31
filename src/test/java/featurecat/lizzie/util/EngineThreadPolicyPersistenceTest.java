@@ -886,7 +886,8 @@ class EngineThreadPolicyPersistenceTest {
 
       JSONObject recorded =
           EngineThreadPolicy.environment(KataGoAutoSetupHelper.inspectSavedEngine(entry));
-      assertFalse(recorded.has("cudaKernelOptions"));
+      assertEquals("false", recorded.getJSONObject("cudaKernelOptions").getString("cudaUseInt8"));
+      assertFalse(recorded.getJSONObject("cudaKernelOptions").has("cudaUseFusedFFN"));
       entry.threadPolicy =
           new JSONObject()
               .put("source", "BENCHMARK")
@@ -907,7 +908,7 @@ class EngineThreadPolicyPersistenceTest {
       entry.commands += " -override-config cudaUseFusedFFN=false";
       assertFalse(
           EngineThreadPolicy.environment(KataGoAutoSetupHelper.inspectSavedEngine(entry))
-              .has("cudaKernelOptions"));
+              .getJSONObject("cudaKernelOptions").has("cudaUseFusedFFN"));
     } finally {
       Lizzie.config = previous;
     }
@@ -949,7 +950,10 @@ class EngineThreadPolicyPersistenceTest {
               false, true, true, featurecat.lizzie.util.katago.CudaKernelOptions.Int8Decision.OFF_DRIVER);
       var snapshot = KataGoAutoSetupHelper.inspectSavedEngine(entry);
 
-      assertFalse(EngineThreadPolicy.environment(snapshot, blocked).has("cudaKernelOptions"));
+      JSONObject off = EngineThreadPolicy.environment(snapshot, blocked);
+      assertEquals("false", off.getJSONObject("cudaKernelOptions").getString("cudaUseInt8"));
+      assertFalse(off.getJSONObject("cudaKernelOptions").has("cudaUseCudaGraphs"));
+      assertTrue(off.similar(EngineThreadPolicy.environment(snapshot, plain)));
       JSONObject on = EngineThreadPolicy.environment(snapshot, int8On);
       assertEquals("true", on.getJSONObject("cudaKernelOptions").getString("cudaUseInt8"));
       assertFalse(on.getJSONObject("cudaKernelOptions").has("cudaUseCudaGraphs"));

@@ -303,7 +303,7 @@ class KataGoRuntimeHelperCudaInt8Test {
     assertTrue(lastProbe.contains("cudaUseFP16=false"), lastProbe);
     // The stored FP32 result keeps the launch free of INT8 and of the failure watch.
     Choice launch = resolve(fp32, LaunchPurpose.MAIN_GTP);
-    assertEquals(Optional.empty(), preparedInt8(fp32, LaunchPurpose.MAIN_GTP, launch));
+    assertEquals(Optional.of("false"), preparedInt8(fp32, LaunchPurpose.MAIN_GTP, launch));
     assertFalse(launch.injectsInt8(engine, fp32, LaunchPurpose.MAIN_GTP));
     assertEquals(2, probeRuns());
   }
@@ -695,9 +695,33 @@ class KataGoRuntimeHelperCudaInt8Test {
     Choice blocked = Choice.current().withInt8(Int8Decision.OFF_DRIVER);
     for (LaunchPurpose purpose : List.of(LaunchPurpose.MAIN_GTP, LaunchPurpose.ANALYSIS)) {
       assertEquals(Optional.of("true"), preparedInt8(command, purpose, active), purpose.name());
-      assertEquals(Optional.empty(), preparedInt8(command, purpose, blocked), purpose.name());
+      assertEquals(Optional.of("false"), preparedInt8(command, purpose, blocked), purpose.name());
     }
-    assertEquals(Optional.empty(), preparedInt8(command, LaunchPurpose.HUMAN_SL, active));
+    assertEquals(Optional.of("false"), preparedInt8(command, LaunchPurpose.HUMAN_SL, active));
+    assertFalse(Files.exists(runs));
+  }
+
+  @Test
+  void defaultOnEngineStaysOffForUncheckedAndFailedLaunches() throws Exception {
+    List<String> command = command(model);
+    Files.writeString(gtpConfig, "cudaUseInt8 = true\n");
+    Lizzie.config.katagoCudaInt8Experimental = false;
+    Choice off = resolve(command, LaunchPurpose.MAIN_GTP);
+    assertEquals(Int8Decision.OFF_NOT_REQUESTED, off.int8());
+    Lizzie.config.katagoCudaInt8Experimental = true;
+    CudaInt8Support.writeDisableMarker(
+        KataGoRuntimeHelper.cudaInt8DisableSignature(engine),
+        CudaInt8Support.FailureReason.RUNTIME_NONFINITE,
+        "Got nonfinite for policy");
+    for (LaunchPurpose purpose :
+        List.of(LaunchPurpose.MAIN_GTP, LaunchPurpose.ANALYSIS, LaunchPurpose.BENCHMARK)) {
+      Choice failed = resolve(command, purpose);
+      assertEquals(Int8Decision.OFF_FAILED, failed.int8());
+      for (Choice choice : List.of(off, failed, Choice.current(), Choice.currentCached())) {
+        assertEquals(Optional.of("false"), preparedInt8(command, purpose, choice), purpose.name());
+        assertFalse(choice.injectsInt8(engine, command, purpose));
+      }
+    }
     assertFalse(Files.exists(runs));
   }
 

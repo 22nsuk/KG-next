@@ -135,7 +135,9 @@ When INT8 is used. KG-next adds `cudaUseInt8=true` only when every condition bel
 
 KG-next confirms the engine and model with one short benchmark run (the INT8 check) and stores the result for that engine, model, config files (every `-config` in order and the files they `@include`), driver, GPUs, kernel switches and every `-override-config` value the engine is started with, exactly as it is passed, so later starts do not run it again. The check is passed those same values and sets only its own board, network buffer, search and log settings: it plays KataGo's 19x19 benchmark positions whatever board the engine plays, and leaves out search keys that need a human model. On Windows, KG-next reads each value as KataGo receives it from the Windows command line; if it cannot (for example, a double quote without its pair), it still passes the value unchanged and applies its other settings, such as the fused FFN switch, but that start runs without INT8.
 
-Do not turn `cudaUseInt8` on in a `.cfg` file or in the engine command yourself. KG-next leaves a value you set alone, so the checks above and the automatic shutoff below do not reach it. Do not add it to a contribution config either.
+Use the checkbox to control INT8. For bundled CUDA engines KG-next sends `cudaUseInt8=false` when the box is off, a check fails or the engine restarts after an INT8 error. This also keeps INT8 off for AI Coach. These launch settings take precedence over the engine default and the `.cfg` file. A value you type in the engine command takes priority on launch and bypasses the automatic checks and shutoff. The separate driver check always forces INT8 off. Leave INT8 out of contribution configs.
+
+If a saved speed result was measured without an explicit INT8 setting, you may need to run the benchmark again.
 
 Where the numbers below come from: one PC with an RTX 4090 on driver 616.92, the default model `kata1-tf3-b11c768-s12652M-d6659M` on a 19x19 board, and the GPU at its default settings (2026-12-27). Other GPUs and models will differ. The test build has the same INT8 code as the bundled engine, but it is not the same executable file.
 
