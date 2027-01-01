@@ -58,14 +58,20 @@ class LeelazKataGoThreadSettingsTest {
       env.engine.started = env.engine.isLoaded = env.engine.isKatago = true;
       var runtime = env.engine.captureRuntimeSearchThreads();
       assertEquals(7, runtime.apply(7).get(3, java.util.concurrent.TimeUnit.SECONDS));
-      assertEquals(8, runtime.prepareRestore().recommendedThreads());
+      var initial = runtime.prepareRestore();
+      assertEquals(8, initial.recommendedThreads());
 
-      Files.setLastModifiedTime(executable, java.nio.file.attribute.FileTime.fromMillis(
-          Files.getLastModifiedTime(executable).toMillis() - 10_000));
+      var originalTime = Files.getLastModifiedTime(executable);
+      var changedTime = java.nio.file.attribute.FileTime.fromMillis(originalTime.toMillis() - 10_000);
+      Files.setLastModifiedTime(executable, changedTime);
+      assertRestoreNeedsNewConfirmation(initial, runtime);
       var stale = runtime.prepareRestore();
       assertEquals(Leelaz.RuntimeThreadSource.CFG, stale.source());
       assertNull(stale.recommendedThreads());
 
+      Files.setLastModifiedTime(executable, originalTime);
+      assertRestoreNeedsNewConfirmation(stale, runtime);
+      Files.setLastModifiedTime(executable, changedTime);
       entry.threadPolicy.put("environment", EngineThreadPolicy.environment(snapshot));
       entry.threadPolicy.put("katago-benchmark-threads", 10);
       Utils.saveEngineSettings(new java.util.ArrayList<>(List.of(entry)));
@@ -74,6 +80,18 @@ class LeelazKataGoThreadSettingsTest {
       assertEquals(10, refreshed.recommendedThreads());
       assertEquals(7, runtime.lastConfirmedValue());
     }
+  }
+
+  private static void assertRestoreNeedsNewConfirmation(
+      Leelaz.RuntimeThreadSourceRestore preview, Leelaz.RuntimeSearchThreads runtime) {
+    var failure = assertThrows(java.util.concurrent.ExecutionException.class,
+        () -> preview.execute(next -> java.util.concurrent.CompletableFuture.completedFuture(null))
+            .get(3, java.util.concurrent.TimeUnit.SECONDS));
+    assertEquals(Lizzie.resourceBundle.getString("SetKataEngines.threadStale"),
+        failure.getCause().getMessage());
+    assertTrue(runtime.isCurrent());
+    assertEquals(Leelaz.RuntimeThreadOverrideState.ON, runtime.overrideState());
+    assertEquals(7, runtime.lastConfirmedValue());
   }
 
   @Test

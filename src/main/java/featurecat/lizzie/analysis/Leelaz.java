@@ -24354,6 +24354,13 @@ public class Leelaz {
             || KataGoRuntimeHelper.isBenchmarkEngineSyncSuppressed()) {
           throw new IllegalStateException("KataGo source restore target changed or is unavailable");
         }
+        // The executable can change while the confirmation is open without changing the
+        // saved policy. Recheck the displayed choice outside the engine locks before restart.
+        RuntimeThreadSourceSnapshot current = captureRuntimeThreadSourceSnapshot();
+        if (snapshot.source != current.source
+            || !Objects.equals(snapshot.recommendation, current.recommendation)) {
+          throw new IllegalStateException(Lizzie.resourceBundle.getString("SetKataEngines.threadStale"));
+        }
         attempt = beginAutomaticEngineRestartAttempt();
         if (attempt == null) throw new IllegalStateException("KataGo engine is occupied");
         boolean admitted = Lizzie.runIfPrimaryEngine(Leelaz.this, original.primaryGeneration, () -> {
