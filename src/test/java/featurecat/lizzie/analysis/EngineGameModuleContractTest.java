@@ -1002,10 +1002,6 @@ class EngineGameModuleContractTest {
   @Test
   void completedSourceBeforePendingSurvivesHistoryReplacementAndRetry() throws Exception {
     EngineGameTransaction completed = playWithRealSave(true, 2, false);
-    // The foreground engine receives the replacement board when the game releases it.
-    // Leaving its commands unanswered stalls the restore worker shared by later tests.
-    ExactSnapshotRestoreProtocolFixture.install(
-        black, command -> ExactSnapshotRestoreProtocolFixture.Response.success());
     Board originalBoard = Lizzie.board;
     BoardHistoryList original = originalBoard.getHistory();
     long originalRevision = originalBoard.getContextRevision();
@@ -2275,6 +2271,15 @@ class EngineGameModuleContractTest {
     manager.manualActivation = true;
     manager.runWorkersInline = true;
     manager.runRetirementContinuations = true;
+    // Save completion, failure and retry can each hand the board to either participant.
+    // Keep the shared restore worker free even if a previous game still has a reply in flight.
+    // Analysis games install their own readers in SavedGameParameters.
+    if (genmove) {
+      for (OccupancyLeelaz engine : List.of(black, white)) {
+        ExactSnapshotRestoreProtocolFixture.install(
+            engine, command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+      }
+    }
     LizzieFrame.isSavingRaw = false;
     Lizzie.board.movelistwr = new ArrayList<>();
     BoardHistoryList history =
