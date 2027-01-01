@@ -262,7 +262,8 @@ class CudaKernelOptionsTest {
     Path engine = engine("windows-x64-nvidia", "katago.exe");
     CudaKernelOptions.Choice active = int8Choice(false, false, Int8Decision.ACTIVE);
     for (LaunchPurpose purpose : LaunchPurpose.values()) {
-      boolean expected = purpose != LaunchPurpose.HUMAN_SL;
+      boolean expected =
+          purpose != LaunchPurpose.HUMAN_SL && purpose != LaunchPurpose.CONFIGURATION_PROBE;
       assertEquals(expected, CudaKernelOptions.isInt8Purpose(purpose), purpose.name());
       assertEquals(
           expected ? Map.of("cudaUseInt8", "true") : INT8_OFF,

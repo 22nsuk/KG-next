@@ -27,8 +27,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 /**
- * The two launches that do not take every change of a bundled launch still give an ONNX engine its
- * provider. The engine is a script that records the arguments its process received.
+ * Check the ONNX and CUDA options of the two direct launches. The engine is a script that records
+ * the arguments its process received.
  */
 class OnnxOptionsOfDirectLaunchesTest {
   private static final boolean WINDOWS = File.separatorChar == '\\';
@@ -117,7 +117,23 @@ class OnnxOptionsOfDirectLaunchesTest {
     }
   }
 
-  /** A CUDA engine starts on Windows only with its runtime files, so no process here. */
+  @Test
+  void configurationProbeDisablesUncheckedInt8ButKeepsExplicitOverrides() throws Exception {
+    Files.writeString(config, "cudaUseInt8 = true\n");
+    String arguments = "-config " + quoted(config);
+    for (boolean requested : List.of(false, true)) {
+      Lizzie.config.katagoCudaInt8Experimental = requested;
+      assertEquals(
+          "gtp -config " + config + " -override-config cudaUseInt8=false",
+          received(Launch.CONFIGURATION_PROBE, "nvidia", arguments));
+    }
+    for (boolean typed : List.of(false, true)) {
+      assertUnchanged(
+          Launch.CONFIGURATION_PROBE, "nvidia", arguments + " -override-config cudaUseInt8=" + typed);
+    }
+  }
+
+  /** The ONNX helper itself leaves CUDA options to the kernel choice. */
   @Test
   void aCudaEngineKeepsItsCommand() throws Exception {
     Path engine = engine("nvidia");

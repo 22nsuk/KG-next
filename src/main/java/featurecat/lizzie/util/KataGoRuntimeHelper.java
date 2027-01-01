@@ -108,7 +108,8 @@ public final class KataGoRuntimeHelper {
     MAIN_GTP,
     ANALYSIS,
     HUMAN_SL,
-    BENCHMARK
+    BENCHMARK,
+    CONFIGURATION_PROBE
   }
 
   private static final String USER_AGENT =

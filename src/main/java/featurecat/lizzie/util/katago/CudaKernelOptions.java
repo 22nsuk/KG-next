@@ -259,7 +259,7 @@ public final class CudaKernelOptions {
     return !normalized.equals("nvidia-tensorrt") && !normalized.equals("nvidia50-trt");
   }
 
-  /** Returns whether INT8 can apply to a launch for {@code purpose}; AI Coach is left out. */
+  /** AI Coach and the GTP configuration probe never opt in to INT8. */
   public static boolean isInt8Purpose(LaunchPurpose purpose) {
     return purpose == LaunchPurpose.MAIN_GTP
         || purpose == LaunchPurpose.ANALYSIS
