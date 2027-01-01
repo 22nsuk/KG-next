@@ -33,6 +33,54 @@ class LeelazKataGoThreadSettingsTest {
 
   @Test
   @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.LINUX)
+  void measurementAfterAnEngineChangeRequestsARestartForTheNextLaunch() throws Exception {
+    Path executable = Files.writeString(root.resolve("katago"),
+        """
+        #!/bin/sh
+        if [ "$1" = benchmark ]; then
+          echo 'numSearchThreads = 8: (baseline) (recommended)'
+        else
+          cat >/dev/null
+        fi
+        """);
+    assertTrue(executable.toFile().setExecutable(true));
+    Path cfg = Files.writeString(root.resolve("gtp.cfg"), "numSearchThreads=3");
+    Path model = Files.writeString(root.resolve("model.bin.gz"), "fixture");
+    String command = executable + " gtp -config " + cfg + " -model " + model;
+    try (Environment env = new Environment(command)) {
+      var requests = new java.util.concurrent.atomic.AtomicInteger();
+      Leelaz running = new Leelaz(command) {
+        @Override public AutomaticRestartAttempt beginAutomaticEngineRestartAttempt() {
+          requests.incrementAndGet();
+          return null; // Another operation owns the engine.
+        }
+      };
+      try {
+        EngineData entry = saveEntry(command, EngineThreadPolicy.Source.CFG, 0);
+        running.savedEntryId = entry.id;
+        running.startEngine(0);
+        running.started = running.isLoaded = running.isKatago = true;
+        Files.setLastModifiedTime(executable, java.nio.file.attribute.FileTime.fromMillis(
+            Files.getLastModifiedTime(executable).toMillis() - 10_000));
+        var target = KataGoRuntimeHelper.captureBenchmarkTarget(
+            KataGoAutoSetupHelper.inspectSavedEngine(entry), false);
+        KataGoRuntimeHelper.runBenchmarkAndApply(target, null, null);
+        EngineData selected = EngineThreadPolicy.saveSource(entry.id, EngineThreadPolicy.Source.BENCHMARK);
+        assertFalse(running.matchesThreadStartupEnvironment(
+            selected.threadPolicy.getJSONObject("environment")));
+        assertTrue(running.isThreadPolicyPending(selected));
+        assertFalse(running.applySavedThreadPolicy(selected));
+        assertEquals(1, requests.get());
+        assertTrue(running.isThreadPolicyPending(selected));
+      } finally {
+        running.isNormalEnd = true;
+        running.forceQuit();
+      }
+    }
+  }
+
+  @Test
+  @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.LINUX)
   void explicitLocalThreadOverrideSurvivesActualProcessInitialization() throws Exception {
     Path executable =
         Files.writeString(

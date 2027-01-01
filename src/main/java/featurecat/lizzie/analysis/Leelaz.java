@@ -28610,6 +28610,12 @@ public class Leelaz {
     return threadStartupEnvironment != null && threadStartupEnvironment.similar(environment);
   }
 
+  private boolean needsThreadPolicyReload(EngineData entry) {
+    int desired = EngineThreadPolicy.threadsForNextLaunch(entry);
+    return desired != appliedSearchThreads
+        || (desired > 0 && !EngineThreadPolicy.matchesLaunchTarget(entry, threadStartupEnvironment));
+  }
+
   /** Applies a saved policy only through this instance's existing safe restart owner. */
   public boolean applySavedThreadPolicy(EngineData entry) {
     if (entry != null) entry = EngineThreadPolicy.findSavedEntry(entry.id);
@@ -28620,14 +28626,11 @@ public class Leelaz {
         || EngineThreadPolicy.isRemoteManaged(entry.commands, entry.useJavaSSH)
         || !isKatago
         || !isLoaded()) return false;
-    int desired;
     try {
-      desired = EngineThreadPolicy.threadsForLaunch(
-          entry, Utils.splitCommand(engineCommand), threadStartupEnvironment);
+      if (!needsThreadPolicyReload(entry) && !threadPolicyReloadPending) return true;
     } catch (IllegalStateException invalid) {
       return false;
     }
-    if (desired == appliedSearchThreads && !threadPolicyReloadPending) return true;
     threadPolicyReloadPending = true;
     if (KataGoRuntimeHelper.isBenchmarkEngineSyncSuppressed()) return false;
     AutomaticRestartAttempt attempt = beginAutomaticEngineRestartAttempt();
@@ -28656,9 +28659,7 @@ public class Leelaz {
     try {
       return threadPolicyReloadPending
           || !entry.commands.equals(engineCommand)
-          || appliedSearchThreads
-              != EngineThreadPolicy.threadsForLaunch(
-                  entry, Utils.splitCommand(engineCommand), threadStartupEnvironment);
+          || needsThreadPolicyReload(entry);
     } catch (IllegalStateException invalid) {
       return true;
     }

@@ -93,6 +93,18 @@ public final class EngineThreadPolicy {
     return threads;
   }
 
+  /** A fresh benchmark may describe the installation on disk, not the running process. */
+  public static int threadsForNextLaunch(EngineData entry) {
+    if (source(entry) != Source.BENCHMARK) return 0;
+    JSONObject next = null;
+    try {
+      next = environment(KataGoAutoSetupHelper.inspectSavedEngine(entry));
+    } catch (IOException | RuntimeException unavailable) {
+      // Use the same unknown-environment rule as a real start, without probing the GPU.
+    }
+    return threadsForLaunch(entry, Utils.splitCommand(decodedCommand(entry.commands)), next);
+  }
+
   /** For a check that is not tied to a launch: the INT8 part comes from stored results only. */
   public static JSONObject environment(SetupSnapshot snapshot) throws IOException {
     return environment(snapshot, CudaKernelOptions.Choice.currentCached());
