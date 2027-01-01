@@ -6391,6 +6391,8 @@ public class LizzieFrame extends JFrame {
 
   /** Every game against the engine begins here. The moves that were made before are not its own. */
   void beginGame(boolean byAnalysis) {
+    // Continuing the finished position can leave both the history and its revision unchanged.
+    if (Lizzie.engineGame != null) Lizzie.engineGame.cancelPendingSuccessor();
     Leelaz.leaveMoveOfEarlierGame();
     gameHasMoves = false;
     if (Lizzie.board != null) Lizzie.board.beginLineOfTheGame();

@@ -9729,6 +9729,55 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void continuingTheFinishedPositionCancelsOnlyTheNextEngineGame(
+      boolean genmove, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    BottomToolbar previousToolbar = LizzieFrame.toolbar;
+    CountDownLatch release = new CountDownLatch(1);
+    CountDownLatch saved = new CountDownLatch(1);
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      game.pair.manager.saveWriter =
+          (path, text, sgf) -> {
+            try {
+              assertTrue(release.await(30, TimeUnit.SECONDS));
+              if (sgf) saved.countDown();
+            } catch (InterruptedException stopped) {
+              throw new IOException(stopped);
+            }
+          };
+      game.startsAnEngineGame(false, start -> start.autosave(true).batch(true).batchLimit(2));
+      game.enginesPlay(List.of("C17", "Q16", "D16", "pass", "pass"), 0, () -> null);
+      awaitCondition(
+          () -> Lizzie.engineGame.current().betweenGames() && !Lizzie.leelaz.isAnalysisOn(),
+          game::toString,
+          15);
+      assertTrue(Lizzie.engineGame.successorPending());
+      var position = Lizzie.board.getHistory().getCurrentHistoryNode();
+      try {
+        SwingUtilities.invokeAndWait(
+            () -> {
+              if (!genmove) game.hasTheToolbarOfAnAnalysisGame(isUserNext(false));
+              Lizzie.frame.continueAiPlaying(genmove, false, isUserNext(false), false);
+            });
+        awaitCondition(
+            () -> isAGamePlayed() && !Lizzie.frame.isHumanGameStartPending(), game::toString, 15);
+        assertTrue(Lizzie.engineGame.current().betweenGames());
+        assertFalse(Lizzie.engineGame.successorPending(), "a new board would replace the human game");
+      } finally {
+        release.countDown();
+      }
+      assertTrue(saved.await(15, TimeUnit.SECONDS));
+      game.awaitNoEngineGame();
+      assertEquals(1, Lizzie.engineGame.lastSummary().gameOrdinal());
+      assertSame(position, Lizzie.board.getHistory().getCurrentHistoryNode());
+      assertTrue(genmove ? Lizzie.frame.isPlayingAgainstLeelaz : Lizzie.frame.isGameByAnalysis());
+    } finally {
+      release.countDown();
+      LizzieFrame.toolbar = previousToolbar;
+    }
+  }
+
   /**
    * While a game of the match waits for its file, the user turns to something else: the next game
    * does not come, or is not what the user sees. A press means what the user does then.
