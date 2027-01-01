@@ -11533,6 +11533,181 @@ class EngineManagerLifecycleReservationTest {
 
   @ParameterizedTest
   @CsvSource({
+    "aga, JAPANESE, stay", "japanese, CHINESE, stay", "aga, JAPANESE, leave",
+    "aga, JAPANESE, return", "aga, JAPANESE, reject", "aga, JAPANESE, reject and return"
+  })
+  void aSuggestionWaitsForTheNewRules(
+      String initial, RulePreset preset, String action, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    takesRules(root, "A");
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      readyForARecord(game);
+      SwingUtilities.invokeAndWait(
+          () -> {
+            Lizzie.config.loadSgfLast = true;
+            SGFParser.loadFromString(
+                "(;SZ[19]KM[7.5]RU[" + initial + "];B[cc];W[dd](;B[pm])(;B[pl]))");
+          });
+      game.awaitEverywhere("{C17=B, D16=W, Q7=B}");
+      BoardHistoryList record = Lizzie.board.getHistory();
+      BoardHistoryNode fork = record.getMainEnd().previous().orElseThrow();
+      BoardHistoryNode leaf = fork.getVariations().get(1);
+      SwingUtilities.invokeAndWait(() -> {
+        Lizzie.board.moveToAnyPosition(leaf);
+        Lizzie.frame.isPlayingAgainstLeelaz = true;
+      });
+      game.awaitEverywhere("{C17=B, D16=W, Q8=B}");
+      boolean rejected = action.startsWith("reject");
+      boolean returned = action.endsWith("return");
+      if (rejected) {
+        Files.writeString(GameGtpFixture.odd(game.directory, "A"), "refuses kata-set-rules");
+      }
+      // A refused setter is followed by a query to confirm which rules are still in effect.
+      String command = rejected ? "kata-get-rules" : "kata-set-rules";
+      int before = game.told("A", command).size();
+      Path hold = Files.writeString(GameGtpFixture.hold(game.directory, "A"), command);
+      ManualRulesSelection selection;
+      try {
+        selection = choosesThePreset(preset);
+        awaitCondition(() -> game.told("A", command).size() > before, game::toString, 15);
+        SwingUtilities.invokeAndWait(() -> {
+          assertTrue(record.hasPendingManualRulesIntent());
+          Lizzie.frame.addSuggestionAsBranch(
+              new featurecat.lizzie.gui.SelectedSuggestionRenderer(
+                  rejected ? List.of("E4") : List.of("E4", "pass", "pass", "D2"), new int[] {4, 15}));
+          assertTrue(leaf.next().isEmpty(), "nothing is appended under the old rules");
+          if (action.equals("leave") || returned) {
+            Lizzie.board.navigateToNode(fork);
+            assertSame(fork, record.getCurrentHistoryNode());
+          }
+          if (returned) {
+            Lizzie.board.navigateToNode(leaf);
+            assertSame(leaf, record.getCurrentHistoryNode());
+          }
+        });
+      } finally {
+        Files.deleteIfExists(hold);
+      }
+      awaitCondition(selection::isDone, game::toString, 15);
+      assertEquals(!rejected, selection.applied());
+      if (action.equals("leave") || returned) {
+        awaitTheBoardEverywhere(game, false);
+        assertTrue(leaf.next().isEmpty(), "leaving the leaf cancels the selection");
+        if (returned) SwingUtilities.invokeAndWait(() -> Lizzie.board.moveToAnyPosition(fork));
+      } else if (rejected) {
+        assertNotNull(Lizzie.leelaz.currentConfirmedRules());
+        game.awaitEverywhere("{C17=B, D16=W, E4=W, Q8=B}");
+        assertEquals("E4 Q8 D16 C17", movesOf(game, "A"));
+        SwingUtilities.invokeAndWait(() -> Lizzie.board.moveToAnyPosition(fork));
+      } else {
+        boolean cleanup = preset == RulePreset.JAPANESE;
+        game.awaitEverywhere(
+            cleanup ? "{C17=B, D16=W, D2=B, E4=W, Q8=B}" : "{C17=B, D16=W, E4=W, Q8=B}");
+        assertEquals(cleanup ? "D2 PASS PASS E4 Q8 D16 C17" : "PASS E4 Q8 D16 C17", movesOf(game, "A"));
+        SwingUtilities.invokeAndWait(() -> Lizzie.board.moveToAnyPosition(fork));
+      }
+      game.awaitEverywhere("{C17=B, D16=W}");
+      assertEquals("D16 C17", movesOf(game, "A"));
+      assertTrue(game.told("A", "genmove ").isEmpty());
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "aga-button, override", "japanese, accept", "korean, accept",
+    "japanese, refuse", "japanese, leave", "aga-button, accept",
+    "japanese, replay", "japanese, refuse during replay",
+    "japanese, accept both", "japanese, refuse on second"
+  })
+  void theEngineDecidesThePassInTheRecord(
+      String rules, String action, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    takesRules(root, "A");
+    boolean override = action.equals("override");
+    boolean refused = override || action.startsWith("refuse");
+    boolean leave = action.equals("leave");
+    boolean paired = action.endsWith("both") || action.endsWith("second");
+    if (paired) takesRules(root, "B");
+    try (PairGame game = new PairGame(root, "KataGo", paired ? "B" : null)) {
+      PairGameFrame frame = readyForARecord(game);
+      frame.acceptsRules = true;
+      if (override) {
+        Files.writeString(GameGtpFixture.odd(game.directory, "A"), "refuses kata-set-rules");
+      }
+      if (refused) {
+        Files.createFile(GameGtpFixture.refusedPass(game.directory, paired ? "B" : "A"));
+      }
+      SwingUtilities.invokeAndWait(
+          () -> {
+            Lizzie.config.loadSgfLast = true;
+            SGFParser.loadFromString(
+                "(;SZ[19]KM[7.5]RU[" + rules + "];B[cc];W[dd](;B[pm])(;B[pl]))");
+          });
+      game.awaitEverywhere("{C17=B, D16=W, Q7=B}");
+      assertEquals(override ? 1 : 0, frame.rulesQuestions);
+      BoardHistoryNode fork = Lizzie.board.getHistory().getMainEnd().previous().orElseThrow();
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.moveToAnyPosition(fork.getVariations().get(1)));
+      game.awaitEverywhere("{C17=B, D16=W, Q8=B}");
+      SwingUtilities.invokeAndWait(
+          () -> {
+            Lizzie.frame.isPlayingAgainstLeelaz = true;
+            if (action.endsWith("replay")) assertTrue(Lizzie.board.resendCurrentPositionToPrimaryEngine());
+            Lizzie.frame.addSuggestionAsBranch(
+                new featurecat.lizzie.gui.SelectedSuggestionRenderer(
+                    List.of("E4", "pass", "pass", "D2"), new int[] {4, 15}));
+            if (leave) Lizzie.board.moveToAnyPosition(fork);
+          });
+      awaitCondition(() -> !Lizzie.board.isEngineAlignmentPending(), game::toString, 15);
+      if (!leave) {
+        game.awaitEverywhere(
+            refused ? "{C17=B, D16=W, E4=W, Q8=B}" : "{C17=B, D16=W, D2=B, E4=W, Q8=B}");
+        assertEquals(refused ? "PASS E4 Q8 D16 C17" : "D2 PASS PASS E4 Q8 D16 C17", movesOf(game, "A"));
+        assertEquals(refused ? 5 : 7, Lizzie.board.getHistory().getMoveNumber());
+        assertEquals(override ? 0 : 1, game.told("A", "play W pass").size());
+        if (paired) {
+          assertNotNull(Lizzie.leelaz.activeComparisonEngine());
+          assertEquals(movesOf(game, "A"), movesOf(game, "B"));
+        }
+        SwingUtilities.invokeAndWait(() -> Lizzie.board.moveToAnyPosition(fork));
+      }
+      game.awaitEverywhere("{C17=B, D16=W}");
+      assertEquals("D16 C17", movesOf(game, "A"));
+      if (paired) assertEquals("D16 C17", movesOf(game, "B"));
+      assertEquals(0, frame.restoreFailures);
+      assertTrue(game.told("A", "genmove ").isEmpty());
+    }
+  }
+
+  @Test
+  void returningFromASuggestionDoesNotUndoARefusedPass(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      beginWithTwoStones(game);
+      BoardHistoryList record =
+          SGFParser.parseSgf("(;SZ[19]KM[7.5];B[cc];W[dd](;B[pm])(;B[pl]))", true);
+      BoardHistoryNode fork = record.getMainEnd().previous().orElseThrow();
+      record.setHead(fork.getVariations().get(1));
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.setHistory(record));
+      sendTheBoardAgain();
+      RunningPair.restoreQueue().submit(() -> {}).get(15, TimeUnit.SECONDS);
+      game.awaitEverywhere("{C17=B, D16=W, Q8=B}");
+      Files.createFile(GameGtpFixture.refusedPass(game.directory, "A"));
+      SwingUtilities.invokeAndWait(
+          () -> {
+            Lizzie.frame.isPlayingAgainstLeelaz = true;
+            Lizzie.frame.addSuggestionAsBranch(
+                new featurecat.lizzie.gui.SelectedSuggestionRenderer(
+                    List.of("E4", "pass", "pass"), new int[] {4, 15}));
+          });
+      game.awaitEverywhere("{C17=B, D16=W, E4=W, Q8=B}");
+      awaitCondition(() -> movesOf(game, "A").equals("PASS E4 Q8 D16 C17"), game::toString, 15);
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.moveToAnyPosition(fork));
+      game.awaitEverywhere("{C17=B, D16=W}");
+      assertEquals("D16 C17", movesOf(game, "A"));
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({
     "step,", "step, B", "pause,", "pause, B", "place,", "place, B"
   })
   void changingBranchesWhileAnalysisStartsKeepsTheMovesInOrder(

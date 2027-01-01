@@ -86,6 +86,13 @@ public class BoardHistoryList {
     private final SessionRulesTarget previousTarget;
     private final long generation;
     private final BooleanSupplier selectionIsCurrent;
+    private final AtomicReference<Runnable> suggestion = new AtomicReference<>();
+
+    /** Only the confirmed position for this selection may consume the saved menu action. */
+    public void resumeSuggestion() {
+      Runnable append = suggestion.getAndSet(null);
+      if (append != null && selectionIsCurrent.getAsBoolean()) append.run();
+    }
 
     private ManualRulesIntent(
         SessionRulesTarget previousTarget, long generation, BooleanSupplier selectionIsCurrent) {
@@ -102,6 +109,7 @@ public class BoardHistoryList {
   private volatile GameInfo gameInfo;
   /** Changes only through {@link #moveHead}, apart from new and private copies. */
   private BoardHistoryNode head;
+  private volatile long headRevision;
   private volatile HeadListener headListener;
   /** What this board began as. A board that an engine resized while it was empty shares it. */
   private Object beginning = new Object();
@@ -152,6 +160,17 @@ public class BoardHistoryList {
   public boolean hasPendingManualRulesIntent() {
     ManualRulesIntent pending = pendingManualRulesIntent;
     return pending != null && pending.selectionIsCurrent.getAsBoolean();
+  }
+
+  synchronized boolean deferSuggestionForManualRules(Runnable append) {
+    if (!hasPendingManualRulesIntent()) return false;
+    // Confirming rules can itself change the board revision. Only actual cursor movement
+    // invalidates the leaf selection, even when the user returns to the same node.
+    long selectedAt = headRevision;
+    pendingManualRulesIntent.suggestion.set(() -> {
+      if (headRevision == selectedAt) append.run();
+    });
+    return true;
   }
 
   public boolean ownsPendingManualRulesIntent(ManualRulesIntent intent) {
@@ -392,6 +411,7 @@ public class BoardHistoryList {
   }
 
   private void moveHead(BoardHistoryNode node, boolean played) {
+    if (node != head) headRevision++;
     head = node;
     HeadListener listener = headListener;
     if (listener != null) listener.headMoved(node, played);
@@ -439,6 +459,44 @@ public class BoardHistoryList {
     if (declared.isPresent()) return declared;
     var engine = Lizzie.leelaz;
     return Optional.ofNullable(engine == null ? null : engine.currentConfirmedRules());
+  }
+
+  enum SuggestedPass { PLAY, CONFIRM, STOP }
+
+  /** Cleanup phases are an engine setting. The record alone cannot decide a second pass. */
+  SuggestedPass suggestedPass() {
+    BoardHistoryNode last = head;
+    while (last.isRedundantPlayerSnapshot() || last.isUnplayedPlaceholder()) {
+      last = last.previous().orElseThrow();
+    }
+    if (!last.getData().isPassNode() || last.getData().dummy || last.requiresEngineSnapshot()
+        || last.previous().isEmpty()) return SuggestedPass.PLAY;
+    Leelaz engine = Lizzie.leelaz;
+    KataGoRules rules = engine == null ? null : engine.currentConfirmedRules();
+    if (rules == null && (engine == null || !permitsAnalysisWithCurrentRules(
+        captureSessionRules(), engine, Lizzie.capturePrimaryEngineGeneration(engine),
+        engine.activeComparisonEngine()))) {
+      rules = ownRules().orElse(null);
+    }
+    if (rules == null) return SuggestedPass.STOP;
+    if ("TERRITORY".equals(rules.string(KataGoRules.SCORING))) return SuggestedPass.CONFIRM;
+    if (!rules.bool(KataGoRules.HAS_BUTTON)) return SuggestedPass.STOP;
+    return buttonWasTakenBefore(last) ? SuggestedPass.STOP : SuggestedPass.CONFIRM;
+  }
+
+  private boolean buttonWasTakenBefore(BoardHistoryNode last) {
+    // Only a pass earlier on this path could already have taken the button. A setup or an
+    // out-of-turn move starts a fresh history, as in SetupReplayHistory.
+    for (BoardHistoryNode node = last; node.previous().isPresent(); ) {
+      BoardHistoryNode parent = node.previous().orElseThrow();
+      BoardData action = node.getData();
+      if (action.isHistoryActionNode() && !action.dummy
+          && action.lastMoveColor.isBlack() != parent.blackToPlayAfterHistory()) return false;
+      if (parent.requiresEngineSnapshot() || parent.previous().isEmpty()) return false;
+      if (parent.getData().isPassNode() && !parent.getData().dummy) return true;
+      node = parent;
+    }
+    return false;
   }
 
   boolean allowsSuicideForReplay() {
@@ -789,6 +847,10 @@ public class BoardHistoryList {
 
   public void addOrGoto(BoardData data, boolean newBranch) {
     playFromHead(node -> node.addOrGoto(data, newBranch));
+  }
+
+  void addOrGoto(BoardData data, boolean newBranch, Board.MoveSource source) {
+    playFromHead(node -> node.addOrGoto(data, newBranch, false, false, source));
   }
 
   public void addOrGoto(BoardData data, boolean newBranch, boolean changeMove) {

@@ -272,6 +272,11 @@ public class BoardHistoryNode {
 
   public BoardHistoryNode addOrGoto(
       BoardData data, boolean newBranch, boolean changeMove, boolean tsumego) {
+    return addOrGoto(data, newBranch, changeMove, tsumego, Board.MoveSource.ORDINARY);
+  }
+
+  BoardHistoryNode addOrGoto(
+      BoardData data, boolean newBranch, boolean changeMove, boolean tsumego, Board.MoveSource source) {
     boolean suppressSideEffects = suppressGlobalMoveSideEffects();
     if (!suppressSideEffects
         && !Lizzie.board.isLoadingFile
@@ -280,6 +285,7 @@ public class BoardHistoryNode {
       Lizzie.leelaz.clearBestMoves();
     }
     if (!suppressSideEffects
+        && !source.suggested()
         && (Lizzie.frame.isPlayingAgainstLeelaz || Lizzie.frame.isAnaPlayingAgainstLeelaz)) {
       if (Lizzie.frame.playerIsBlack == Lizzie.board.getHistory().isBlacksTurn())
         Lizzie.frame.tryToResetByoTime();
