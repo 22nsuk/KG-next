@@ -479,7 +479,21 @@ public class Board {
             || ((Lizzie.frame.isPlayingAgainstLeelaz || Lizzie.frame.isGameByAnalysis())
                 && Lizzie.leelaz != null
                 && Lizzie.leelaz.isHeldAfterConfirmation());
-    return takesNothing && followsAnEarlierBoard();
+    return takesNothing ? followsAnEarlierBoard() : followsPositionReplay();
+  }
+
+  /**
+   * Starting analysis can resend the current board without owning a navigation restore. Leave the
+   * analysis queued behind that replay. Only if the user moves on must we send the new board in
+   * full, instead of inserting a play or undo among the moves being replayed.
+   */
+  private boolean followsPositionReplay() {
+    if (Lizzie.board != this || !shouldForwardHistoryNavigationToPrimaryEngine()
+        || isEngineFollowTrialActive()) return false;
+    BoardHistoryList record = history;
+    if (!Lizzie.leelaz.runAfterRestores(() -> sendLackedBoard(record))) return false;
+    engineLacksTheBoard(record);
+    return true;
   }
 
   /** Test seam: after history-overwrite mutation, before engine forwarding. */
@@ -2596,24 +2610,10 @@ public class Board {
   }
 
   private boolean forwardCurrentPositionToPrimaryEngine() {
-    Leelaz engine = Lizzie.leelaz;
-    if (!isCapturedPrimaryReady(engine)) return false;
-    if (KataGoRuntimeHelper.isBenchmarkEngineSyncSuppressed()) return true;
-    Leelaz mirror = captureHistoryNavigationMirrorEngine(engine);
-    HistoryNavigationRestore restore;
-    synchronized (this) {
-      if (!isCapturedPrimaryReady(engine)) return false;
-      restore =
-          prepareEnginePositionRestore(
-              engine, mirror, null, false, false, false, null, null, false);
-      if (restore == null) return false;
-      // A step during the replay must send its whole position, not insert a play or undo
-      // among the moves being replayed. The analysis control can still be toggled meanwhile.
-      if (!isEngineAlignmentPending()) {
-        restore.ownNavigationAlignment().leaveAnalysisToTheUser();
-      }
+    if (!isPrimaryEngineReady()) {
+      return false;
     }
-    runHistoryNavigationRestore(restore);
+    resendMoveToEngine(Lizzie.leelaz, false);
     return true;
   }
 
@@ -3267,7 +3267,8 @@ public class Board {
         (Lizzie.frame.isPlayingAgainstLeelaz
                 || Lizzie.frame.isGameByAnalysis()
                 || EngineManager.isEndedEngineGameWindingUp())
-            && followsAnEarlierBoard();
+            ? followsAnEarlierBoard()
+            : followsPositionReplay();
     if (isEngineAlignmentPending()) {
       if (!follows && !engineGamePlaying() && !Lizzie.leelaz.isInputCommand
           && shouldRestoreAfterNavigation(false)) {
