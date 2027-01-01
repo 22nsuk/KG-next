@@ -33,6 +33,51 @@ class LeelazKataGoThreadSettingsTest {
 
   @Test
   @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.LINUX)
+  void restorePreviewFollowsTheNextLaunchAfterAnEngineChange() throws Exception {
+    Path executable = Files.writeString(root.resolve("katago"),
+        """
+        #!/bin/sh
+        while read -r id command; do
+          case "$command" in
+            "kata-set-param numSearchThreads 7") printf '=%s\\n\\n' "$id" ;;
+          esac
+        done
+        """);
+    assertTrue(executable.toFile().setExecutable(true));
+    Path cfg = Files.writeString(root.resolve("gtp.cfg"), "numSearchThreads=3");
+    Path model = Files.writeString(root.resolve("model.bin.gz"), "fixture");
+    String command = executable + " gtp -config " + cfg + " -model " + model;
+    try (Environment env = new Environment(command)) {
+      EngineData entry = saveEntry(command, EngineThreadPolicy.Source.BENCHMARK, 8);
+      var snapshot = KataGoAutoSetupHelper.inspectSavedEngine(entry);
+      entry.threadPolicy.put("environment", EngineThreadPolicy.environment(snapshot));
+      Utils.saveEngineSettings(new java.util.ArrayList<>(List.of(entry)));
+      env.engine.savedEntryId = entry.id;
+      Lizzie.setPrimaryEngine(env.engine);
+      env.engine.startEngine(0);
+      env.engine.started = env.engine.isLoaded = env.engine.isKatago = true;
+      var runtime = env.engine.captureRuntimeSearchThreads();
+      assertEquals(7, runtime.apply(7).get(3, java.util.concurrent.TimeUnit.SECONDS));
+      assertEquals(8, runtime.prepareRestore().recommendedThreads());
+
+      Files.setLastModifiedTime(executable, java.nio.file.attribute.FileTime.fromMillis(
+          Files.getLastModifiedTime(executable).toMillis() - 10_000));
+      var stale = runtime.prepareRestore();
+      assertEquals(Leelaz.RuntimeThreadSource.CFG, stale.source());
+      assertNull(stale.recommendedThreads());
+
+      entry.threadPolicy.put("environment", EngineThreadPolicy.environment(snapshot));
+      entry.threadPolicy.put("katago-benchmark-threads", 10);
+      Utils.saveEngineSettings(new java.util.ArrayList<>(List.of(entry)));
+      var refreshed = runtime.prepareRestore();
+      assertEquals(Leelaz.RuntimeThreadSource.BENCHMARK, refreshed.source());
+      assertEquals(10, refreshed.recommendedThreads());
+      assertEquals(7, runtime.lastConfirmedValue());
+    }
+  }
+
+  @Test
+  @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.LINUX)
   void measurementAfterAnEngineChangeRequestsARestartForTheNextLaunch() throws Exception {
     Path executable = Files.writeString(root.resolve("katago"),
         """

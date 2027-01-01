@@ -24308,16 +24308,13 @@ public class Leelaz {
         || EngineThreadPolicy.isRemoteManaged(entry.commands, entry.useJavaSSH))) {
       throw new IllegalStateException("Saved KataGo engine entry changed or was removed");
     }
-    RuntimeThreadSource source = KataGoRuntimeHelper.hasEffectiveNumSearchThreadsOverride(Utils.splitCommand(command))
-        ? RuntimeThreadSource.COMMAND
-        : EngineThreadPolicy.sourceForLaunch(entry, threadStartupEnvironment)
-                == EngineThreadPolicy.Source.BENCHMARK
-            ? RuntimeThreadSource.BENCHMARK : RuntimeThreadSource.CFG;
-    Integer recommendation = source == RuntimeThreadSource.BENCHMARK
-        ? EngineThreadPolicy.recommendedThreads(entry) : null;
-    if (source == RuntimeThreadSource.BENCHMARK && recommendation <= 0) {
-      throw new IllegalStateException("Saved KataGo benchmark recommendation is invalid");
-    }
+    // Restoring a temporary override restarts the engine. Preview the same saved policy
+    // as that launch, even if the executable changed while this process was running.
+    boolean explicit = KataGoRuntimeHelper.hasEffectiveNumSearchThreadsOverride(Utils.splitCommand(command));
+    int threads = explicit ? 0 : EngineThreadPolicy.threadsForNextLaunch(entry);
+    RuntimeThreadSource source = explicit ? RuntimeThreadSource.COMMAND
+        : threads > 0 ? RuntimeThreadSource.BENCHMARK : RuntimeThreadSource.CFG;
+    Integer recommendation = threads > 0 ? threads : null;
     return new RuntimeThreadSourceSnapshot(id, command,
         entry == null || entry.threadPolicy == null ? null : entry.threadPolicy.toString(), source, recommendation);
   }
