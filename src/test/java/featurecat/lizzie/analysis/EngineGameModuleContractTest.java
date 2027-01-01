@@ -1002,6 +1002,10 @@ class EngineGameModuleContractTest {
   @Test
   void completedSourceBeforePendingSurvivesHistoryReplacementAndRetry() throws Exception {
     EngineGameTransaction completed = playWithRealSave(true, 2, false);
+    // The foreground engine receives the replacement board when the game releases it.
+    // Leaving its commands unanswered stalls the restore worker shared by later tests.
+    ExactSnapshotRestoreProtocolFixture.install(
+        black, command -> ExactSnapshotRestoreProtocolFixture.Response.success());
     Board originalBoard = Lizzie.board;
     BoardHistoryList original = originalBoard.getHistory();
     long originalRevision = originalBoard.getContextRevision();
@@ -1063,6 +1067,7 @@ class EngineGameModuleContractTest {
     assertFalse(manager.hasPendingEngineGameSave());
     assertEquals(0, manager.successorStarts);
     assertInstanceOf(EngineGameSnapshot.Idle.class, Lizzie.engineGame.current());
+    ExactSnapshotRestoreProtocolFixture.awaitRestoreWorker();
     assertReplacementUnchanged.run();
     assertSame(record, original.getGameInfo().engineGameRecord());
     assertTotals(summary);
