@@ -2585,12 +2585,33 @@ public final class KataGoRuntimeHelper {
       Path enginePath,
       EngineData entry,
       CudaKernelOptions.Choice kernelChoice) {
+    JSONObject environment = null;
+    if (EngineThreadPolicy.recommendedThreads(entry) > 0) {
+      try {
+        var snapshot = KataGoAutoSetupHelper.inspectSavedEngine(entry);
+        if (snapshot != null && java.util.Objects.equals(enginePath, snapshot.enginePath)) {
+          environment = EngineThreadPolicy.environment(snapshot, kernelChoice);
+        }
+      } catch (IOException | RuntimeException unavailable) {
+        // Independent live profiles still have their own fingerprint check.
+      }
+    }
+    return applyEntryLaunchPolicy(command, enginePath, entry, kernelChoice, environment);
+  }
+
+  /** Keep the actual launch environment through the official and independent live decisions. */
+  public static List<String> applyEntryLaunchPolicy(
+      List<String> command,
+      Path enginePath,
+      EngineData entry,
+      CudaKernelOptions.Choice kernelChoice,
+      JSONObject environment) {
     if (entry == null || EngineThreadPolicy.isRemoteManaged(entry.commands, entry.useJavaSSH))
       return command;
-    int threads = EngineThreadPolicy.threadsForLaunch(entry, command);
+    int threads = EngineThreadPolicy.threadsForLaunch(entry, command, environment);
     List<String> launch = applyStoredAppleTuningProfile(command, enginePath, entry);
     if (!isAppleSiliconHost())
-      launch = applyStoredOfficialBenchmarkGpuSettings(launch, enginePath, entry, kernelChoice);
+      launch = applyStoredOfficialBenchmarkGpuSettings(launch, enginePath, entry, environment);
     launch =
         threads > 0
             ? KataGoCommandSpec.parse(launch)
@@ -2603,7 +2624,7 @@ public final class KataGoRuntimeHelper {
       List<String> command,
       Path enginePath,
       EngineData entry,
-      CudaKernelOptions.Choice kernelChoice) {
+      JSONObject environment) {
     if (command == null
         || enginePath == null
         || Lizzie.config == null
@@ -2616,7 +2637,9 @@ public final class KataGoRuntimeHelper {
       return command;
     }
     try {
-      if (!EngineThreadPolicy.environmentStatus(entry, kernelChoice).isEmpty()) return command;
+      JSONObject previous =
+          entry.threadPolicy == null ? null : entry.threadPolicy.optJSONObject("environment");
+      if (previous == null || !previous.similar(environment)) return command;
       BenchmarkResult stored = getStoredBenchmarkResult(entry);
       if (stored == null || (stored.nnServerThreadsPerModel <= 0 && stored.maxBatchSize <= 0)) {
         return command;

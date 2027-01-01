@@ -16,12 +16,17 @@ import featurecat.lizzie.util.CommandLaunchHelper;
 import featurecat.lizzie.util.EngineThreadPolicy;
 import featurecat.lizzie.util.KataGoAutoSetupHelper;
 import featurecat.lizzie.util.KataGoRuntimeHelper;
+import featurecat.lizzie.util.MeasuredKataGoTuning;
+import featurecat.lizzie.util.MeasuredKataGoTuningTest;
+import featurecat.lizzie.util.NvidiaGpuDetector;
 import featurecat.lizzie.util.Utils;
+import featurecat.lizzie.util.katago.tuning.KataGoMeasuredFingerprint;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -294,6 +299,30 @@ class OnnxOptionsOfDirectLaunchesTest {
     assertCannotSwitch(bundled, other);
   }
 
+  @ParameterizedTest
+  @EnumSource(EngineThreadPolicy.Source.class)
+  @EnabledOnOs(OS.LINUX)
+  void staleOfficialMeasurementKeepsAnIndependentlyVerifiedLiveProfile(
+      EngineThreadPolicy.Source source) throws Exception {
+    Path engine = engineAt(root.resolve("external"), null);
+    Path model = Files.writeString(root.resolve("model.bin.gz"), "fixture");
+    Path smi = Files.writeString(root.resolve("nvidia-smi"),
+        "#!/bin/sh\necho 'RTX 4090, 8.9, 616.92, 24000'\n");
+    assertTrue(smi.toFile().setExecutable(true));
+    Path received = engine.resolveSibling("arguments.txt");
+    var result =
+        LoggingChildProcess.runWithTimeout(
+            root, 60_000, root, env -> env.put("PATH", root + ":/usr/bin:/bin"),
+            BareNameProbe.class, "LIVE",
+            quoted(engine) + " gtp -config " + quoted(config) + " -model " + quoted(model),
+            received.toString(), source.name());
+    assertEquals(0, result.exitCode(), result.output());
+    String actual = Files.readString(received);
+    assertTrue(actual.contains("numSearchThreads=16"), actual);
+    assertTrue(actual.contains("nnMaxBatchSize=32"), actual);
+    assertFalse(actual.contains("numNNServerThreadsPerModel="), actual);
+  }
+
   private void assertCannotSwitch(Path first, Path second) throws Exception {
     Files.deleteIfExists(second.resolveSibling("arguments.txt"));
     String search = first.getParent() + ":" + second.getParent();
@@ -377,7 +406,7 @@ class OnnxOptionsOfDirectLaunchesTest {
 
     private static void run(String[] args) throws Exception {
       Lizzie.config = ConfigTestHelper.createForTests(Path.of(args[0]).resolve("run"));
-      if (args[1].equals("MAIN") || args[1].equals("MEASURE")) {
+      if (args[1].equals("MAIN") || args[1].equals("MEASURE") || args[1].equals("LIVE")) {
         JSONObject entry = new JSONObject().put("name", "Test").put("command", args[2]);
         Lizzie.config.leelazConfig =
             new JSONObject().put("engine-settings-list", new JSONArray().put(entry));
@@ -392,21 +421,41 @@ class OnnxOptionsOfDirectLaunchesTest {
             };
         JSONObject measured = null;
         boolean changed = false;
-        if (args[1].equals("MEASURE")) {
+        if (!args[1].equals("MAIN")) {
           Lizzie.config.config = new JSONObject();
           EngineData saved = new EngineData();
           saved.name = "Test";
           saved.commands = args[2];
           saved.width = saved.height = 19;
+          var snapshot = KataGoAutoSetupHelper.inspectSavedEngine(saved);
+          if (args[1].equals("LIVE")) {
+            saved.threadPolicy =
+                new JSONObject()
+                    .put("source", args[4])
+                    .put("katago-benchmark-threads", 10)
+                    .put("katago-benchmark-nn-server-threads", 2)
+                    .put("katago-benchmark-batch-size", 5)
+                    .put("environment", EngineThreadPolicy.environment(snapshot));
+          }
           Utils.saveEngineSettings(new ArrayList<>(List.of(saved)));
           engine.savedEntryId = saved.id;
-          var snapshot = KataGoAutoSetupHelper.inspectSavedEngine(saved);
-          var target = KataGoRuntimeHelper.captureBenchmarkTarget(snapshot, false);
-          KataGoRuntimeHelper.runBenchmarkAndApply(target, null, null);
-          saved = EngineThreadPolicy.saveSource(saved.id, EngineThreadPolicy.Source.BENCHMARK);
+          if (args[1].equals("LIVE")) {
+            Path file = snapshot.enginePath;
+            Files.setLastModifiedTime(
+                file, FileTime.fromMillis(Files.getLastModifiedTime(file).toMillis() - 10_000));
+            var gpu = NvidiaGpuDetector.detectBestGpu().bestGpu;
+            Path report = MeasuredKataGoTuningTest.liveReport(
+                Path.of(args[0]), KataGoMeasuredFingerprint.capture(snapshot, gpu));
+            MeasuredKataGoTuning.apply(MeasuredKataGoTuning.review(saved.id, report));
+            changed = true;
+          } else {
+            var target = KataGoRuntimeHelper.captureBenchmarkTarget(snapshot, false);
+            KataGoRuntimeHelper.runBenchmarkAndApply(target, null, null);
+            saved = EngineThreadPolicy.saveSource(saved.id, EngineThreadPolicy.Source.BENCHMARK);
+            changed = Boolean.parseBoolean(args[4]);
+            if (changed) assertTrue(Path.of(args[5]).toFile().setExecutable(true));
+          }
           measured = saved.threadPolicy.getJSONObject("environment");
-          changed = Boolean.parseBoolean(args[4]);
-          if (changed) assertTrue(Path.of(args[5]).toFile().setExecutable(true));
           assertEquals(changed, !EngineThreadPolicy.environmentStatus(saved).isEmpty());
         }
         engine.startEngine(0);

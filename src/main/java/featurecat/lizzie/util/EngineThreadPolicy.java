@@ -74,13 +74,20 @@ public final class EngineThreadPolicy {
     }
   }
 
+  /** The source available to this process, including when restoring after a runtime override. */
+  public static Source sourceForLaunch(EngineData entry, JSONObject environment) {
+    return source(entry) == Source.BENCHMARK && matchesLaunchTarget(entry, environment)
+        ? Source.BENCHMARK
+        : Source.CFG;
+  }
+
   /** Zero means CFG, remote-managed, or an explicit launch override; never consults global values. */
-  public static int threadsForLaunch(EngineData entry, List<String> command) {
+  public static int threadsForLaunch(EngineData entry, List<String> command, JSONObject environment) {
     if (entry == null
         || isRemoteManaged(entry.commands, entry.useJavaSSH)
         || !isLocalKataGoCommand(entry.commands, false)
         || KataGoRuntimeHelper.hasEffectiveNumSearchThreadsOverride(command)
-        || source(entry) == Source.CFG) return 0;
+        || sourceForLaunch(entry, environment) == Source.CFG) return 0;
     int threads = recommendedThreads(entry);
     if (threads <= 0) throw new IllegalStateException(message("invalidRecommendation"));
     return threads;

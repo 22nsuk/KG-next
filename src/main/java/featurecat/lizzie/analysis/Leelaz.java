@@ -1725,7 +1725,8 @@ public class Leelaz {
         }
       }
       recordThreadStartupEnvironment(kernelChoice, processBuilder, engineExecutable);
-      int selectedThreads = EngineThreadPolicy.threadsForLaunch(threadPolicyAtStart, commands);
+      int selectedThreads =
+          EngineThreadPolicy.threadsForLaunch(threadPolicyAtStart, commands, threadStartupEnvironment);
       if (bundledCommand) {
         updateBundledStartupStage(
             engineExecutable,
@@ -1746,7 +1747,11 @@ public class Leelaz {
               kernelChoice);
       launchCommands =
           KataGoRuntimeHelper.applyEntryLaunchPolicy(
-              launchCommands, engineExecutable, threadPolicyAtStart, kernelChoice);
+              launchCommands,
+              engineExecutable,
+              threadPolicyAtStart,
+              kernelChoice,
+              threadStartupEnvironment);
       rememberKataGoThreadLaunchOverride(launchCommands);
       appliedSearchThreads = selectedThreads;
       openClFp32CompatibilityActive =
@@ -12035,11 +12040,6 @@ public class Leelaz {
               kernelChoice);
     } catch (IOException | RuntimeException unavailable) {
       // An unknown environment cannot match a measurement of a specific installation.
-    }
-    if (EngineThreadPolicy.recommendedThreads(threadPolicyAtStart) > 0
-        && !EngineThreadPolicy.matchesLaunchTarget(threadPolicyAtStart, threadStartupEnvironment)) {
-      // Also suppress the later kata-set-param fallback for this process.
-      threadPolicyAtStart = null;
     }
   }
 
@@ -24310,13 +24310,9 @@ public class Leelaz {
     }
     RuntimeThreadSource source = KataGoRuntimeHelper.hasEffectiveNumSearchThreadsOverride(Utils.splitCommand(command))
         ? RuntimeThreadSource.COMMAND
-        : entry != null && EngineThreadPolicy.source(entry) == EngineThreadPolicy.Source.BENCHMARK
+        : EngineThreadPolicy.sourceForLaunch(entry, threadStartupEnvironment)
+                == EngineThreadPolicy.Source.BENCHMARK
             ? RuntimeThreadSource.BENCHMARK : RuntimeThreadSource.CFG;
-    if (source == RuntimeThreadSource.BENCHMARK
-        && entry.threadPolicy.has("environment")
-        && !EngineThreadPolicy.matchesLaunchTarget(entry, threadStartupEnvironment)) {
-      source = RuntimeThreadSource.CFG;
-    }
     Integer recommendation = source == RuntimeThreadSource.BENCHMARK
         ? EngineThreadPolicy.recommendedThreads(entry) : null;
     if (source == RuntimeThreadSource.BENCHMARK && recommendation <= 0) {
@@ -28626,7 +28622,8 @@ public class Leelaz {
         || !isLoaded()) return false;
     int desired;
     try {
-      desired = EngineThreadPolicy.threadsForLaunch(entry, Utils.splitCommand(engineCommand));
+      desired = EngineThreadPolicy.threadsForLaunch(
+          entry, Utils.splitCommand(engineCommand), threadStartupEnvironment);
     } catch (IllegalStateException invalid) {
       return false;
     }
@@ -28660,7 +28657,8 @@ public class Leelaz {
       return threadPolicyReloadPending
           || !entry.commands.equals(engineCommand)
           || appliedSearchThreads
-              != EngineThreadPolicy.threadsForLaunch(entry, Utils.splitCommand(engineCommand));
+              != EngineThreadPolicy.threadsForLaunch(
+                  entry, Utils.splitCommand(engineCommand), threadStartupEnvironment);
     } catch (IllegalStateException invalid) {
       return true;
     }
@@ -28691,7 +28689,8 @@ public class Leelaz {
       setPda(Lizzie.config.autoLoadTxtKataEnginePDA);
     }
     if (!EngineThreadPolicy.isRemoteManaged(this) && !launchCommandSetsKataGoThreads) {
-      int threads = EngineThreadPolicy.threadsForLaunch(threadPolicyAtStart, commands);
+      int threads =
+          EngineThreadPolicy.threadsForLaunch(threadPolicyAtStart, commands, threadStartupEnvironment);
       if (threads > 0) sendCommandNoLeelaz2("kata-set-param numSearchThreads " + threads);
     }
     if (Lizzie.config.autoLoadKataEngineWRN) {
