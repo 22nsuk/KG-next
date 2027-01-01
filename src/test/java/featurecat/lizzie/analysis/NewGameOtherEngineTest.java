@@ -378,6 +378,7 @@ class NewGameOtherEngineTest {
       if (!when.equals("before the settings")) {
         await("the last setting", () -> current.komiSetter != null);
       }
+      assertTrue(LizzieFrame.toolbar.isAutoPlay);
       SwingUtilities.invokeAndWait(() -> Lizzie.leelaz = null);
       if (when.equals("and is stopped then")) {
         SwingUtilities.invokeAndWait(frame::stopAiPlayingAndPolicy);
@@ -398,6 +399,7 @@ class NewGameOtherEngineTest {
       SwingUtilities.invokeAndWait(() -> {});
       assertTrue(frame.allowPlaceStone);
       assertFalse(frame.isAnaPlayingAgainstLeelaz);
+      assertFalse(LizzieFrame.toolbar.isAutoPlay, "the next analysis would play moves");
       assertEquals(-1, lastIndexOf(current, "fixed_handicap"), current.commands::toString);
     } finally {
       goesOn.countDown();

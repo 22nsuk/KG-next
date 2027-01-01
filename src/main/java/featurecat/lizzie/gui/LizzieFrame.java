@@ -303,8 +303,10 @@ public class LizzieFrame extends JFrame {
   private int curSuggestionMoveOrderByNumber = -1;
   public boolean showControls = false;
   private long showControlTime;
-  public boolean isPlayingAgainstLeelaz = false;
+  public volatile boolean isPlayingAgainstLeelaz = false;
   public boolean isAnaPlayingAgainstLeelaz = false;
+  /** On only for a game. ReadBoard turns on the one above as well, for the moves of another program. */
+  private volatile boolean inGameByAnalysis;
   public HumanSlGameController humanSlGame = null;
   private HumanSlTrainingSession humanSlTrainingSession = new HumanSlTrainingSession();
   private HumanSlTrainingBar humanSlTrainingBar;
@@ -3005,14 +3007,22 @@ public class LizzieFrame extends JFrame {
 
   private synchronized void cancelPendingAnalysisGame() {
     if (pendingAnalysisGame == null) return;
+    // ReadBoard stops a game on its own thread. The mode ends first, so that a start that was
+    // stopped never looks like a game that goes on.
+    endGameByAnalysis();
     pendingAnalysisGame = null;
     allowPlaceStone = true;
     OnlineDialog.userGameStartEnded();
   }
 
   /** Whether a game against the user has been asked for that has not started yet. */
-  boolean isUserGameStarting() {
+  public boolean isUserGameStarting() {
     return isHumanGameStartPending() || pendingAnalysisGame != null;
+  }
+
+  /** Whether there is a game against the user, also one that {@link #isUserGameStarting()}. */
+  public boolean hasUserGame() {
+    return isPlayingAgainstLeelaz || inGameByAnalysis;
   }
 
   /** Not the moves for another program, whose board recognition decides when to analyze. */
@@ -6394,7 +6404,7 @@ public class LizzieFrame extends JFrame {
     Leelaz.leaveMoveOfEarlierGame();
     gameHasMoves = false;
     if (Lizzie.board != null) Lizzie.board.beginLineOfTheGame();
-    if (byAnalysis) isAnaPlayingAgainstLeelaz = true;
+    if (byAnalysis) isAnaPlayingAgainstLeelaz = inGameByAnalysis = true;
     else isPlayingAgainstLeelaz = true;
   }
 
@@ -6404,7 +6414,7 @@ public class LizzieFrame extends JFrame {
    */
   public void endGameByAnalysis() {
     if (isGameByAnalysis()) userAnalysisPaused = false;
-    isAnaPlayingAgainstLeelaz = false;
+    isAnaPlayingAgainstLeelaz = inGameByAnalysis = false;
   }
 
   /** A move is put on the board, by whomever. */
@@ -15014,8 +15024,9 @@ public class LizzieFrame extends JFrame {
     }
     if (Lizzie.leelaz == null) {
       if (awaitsStones || pendingAnalysisGame != null) {
-        cancelPendingAnalysisGame();
+        // First, as it gives back what the mode has taken only while there is one.
         endGameWithoutEngine();
+        cancelPendingAnalysisGame();
       }
       return false;
     }

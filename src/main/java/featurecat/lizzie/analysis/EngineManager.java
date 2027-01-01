@@ -2015,9 +2015,23 @@ public class EngineManager {
     ENGINE_GAME_UI_MUTATION_LOCK.lock();
     try {
       if (pendingEngineGameSave != save || !save.saved) return;
+      boolean current = Lizzie.engineManager == this && save.ownsCurrentProduct();
+      // Who has the board next is decided here alone, by what is so now. A game with the user that
+      // is still being set up may fail or be stopped, and then the match goes on.
+      if (current
+          && save.module.successorPending()
+          && save.ownsCurrentHistory()
+          && Lizzie.frame.isUserGameStarting()) {
+        Timer again = new Timer(100, event -> finishSavedEngineGame(save));
+        again.setRepeats(false);
+        again.start();
+        return;
+      }
       pendingEngineGameSave = null;
-      if (Lizzie.engineManager != this || !save.ownsCurrentProduct()) return;
-      if (!save.ownsCurrentHistory()) save.module.stop();
+      if (!current) return;
+      // A game that goes on from the finished position has changed neither the record nor its
+      // revision before its first move.
+      if (!save.ownsCurrentHistory() || Lizzie.frame.hasUserGame()) save.module.stop();
     } finally {
       ENGINE_GAME_UI_MUTATION_LOCK.unlock();
     }

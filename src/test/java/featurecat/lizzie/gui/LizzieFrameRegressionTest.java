@@ -87,6 +87,33 @@ class LizzieFrameRegressionTest {
   private static final int BOARD_SIZE = 2;
   private static final int BOARD_AREA = BOARD_SIZE * BOARD_SIZE;
 
+  /** The board reader stops it on its own thread while the event thread may look at both. */
+  @Test
+  void aStartOfAnAnalysisGameThatIsStoppedNeverLooksLikeAGameThatGoesOn() throws Exception {
+    ModeWatchingFrame frame = allocate(ModeWatchingFrame.class);
+    frame.beginGame(true);
+    assertTrue(frame.hasUserGame());
+    frame.setPendingAnalysisGame(allocate(NewAnaGameDialog.class));
+    Method cancel = LizzieFrame.class.getDeclaredMethod("cancelPendingAnalysisGame");
+    cancel.setAccessible(true);
+
+    cancel.invoke(frame);
+
+    assertTrue(frame.startedStill, "the mode is to end while the start is still awaited");
+    assertFalse(frame.isUserGameStarting());
+    assertFalse(frame.hasUserGame());
+  }
+
+  private static final class ModeWatchingFrame extends LizzieFrame {
+    private boolean startedStill;
+
+    @Override
+    public void endGameByAnalysis() {
+      startedStill = isUserGameStarting();
+      super.endGameByAnalysis();
+    }
+  }
+
   @Test
   void toolbarTrialExitPublishesOnlyForOneCompletedTransition() throws Exception {
     WebBoardManager previousManager = Lizzie.webBoardManager;
