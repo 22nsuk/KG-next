@@ -171,26 +171,47 @@ class OnnxOptionsOfDirectLaunchesTest {
     runBareName(launch, true);
   }
 
+  @ParameterizedTest
+  @EnumSource(Launch.class)
+  @EnabledOnOs({OS.LINUX, OS.MAC})
+  void onlyBundledCudaGetsInt8OffOnPath(Launch launch) throws Exception {
+    Files.writeString(config, "cudaUseInt8 = true\n");
+    Path bundled = engineAt(root.resolve("engines/katago/linux-x64"), "nvidia");
+    String arguments = "-config " + quoted(config);
+    String expected = launch.subcommand + " -config " + config;
+    String disabled = expected + " -override-config cudaUseInt8=false";
+    assertEquals(disabled, received(launch, bundled, arguments));
+    assertEquals(disabled, runOnPath(launch, bundled, bundled.getParent().toString()));
+    assertEquals(disabled, runOnPath(launch, bundled, root.relativize(bundled.getParent()).toString()));
+    Path external = engineAt(root.resolve("external"), "nvidia");
+    assertEquals(expected, runOnPath(launch, external, external.getParent().toString()));
+  }
+
   /** The PATH holds a DirectML engine, and after it a plain one unless the first can run. */
   private void runBareName(Launch launch, boolean onnxEngineRuns) throws Exception {
     Path onnx = engine("directml");
     assertTrue(onnx.toFile().setExecutable(onnxEngineRuns));
     Path started = onnxEngineRuns ? onnx : engine(null);
+    String expected = launch.subcommand + " -config " + config;
+    if (onnxEngineRuns) {
+      expected += " -override-config onnxProvider=directml";
+    }
+    assertEquals(expected, runOnPath(launch, started, onnx.getParent() + ":" + started.getParent()));
+  }
+
+  private String runOnPath(Launch launch, Path started, String searchPath) throws Exception {
+    Files.deleteIfExists(started.resolveSibling("arguments.txt"));
     LoggingChildProcess.Result result =
         LoggingChildProcess.runWithTimeout(
             root,
             60_000,
             root,
-            env -> env.put("PATH", onnx.getParent() + ":" + started.getParent() + ":/usr/bin:/bin"),
+            env -> env.put("PATH", searchPath + ":/usr/bin:/bin"),
             BareNameProbe.class,
             launch.name(),
             config.toString());
     assertEquals(0, result.exitCode(), result.output());
-    String expected = launch.subcommand + " -config " + config;
-    if (onnxEngineRuns) {
-      expected += " -override-config onnxProvider=directml";
-    }
-    assertEquals(expected, Files.readString(started.resolveSibling("arguments.txt")).trim());
+    return Files.readString(started.resolveSibling("arguments.txt")).trim();
   }
 
   /** Runs in its own process, because the PATH of this one cannot change. */
@@ -220,7 +241,11 @@ class OnnxOptionsOfDirectLaunchesTest {
   }
 
   private Path engine(String backend) throws Exception {
-    Path folder = Files.createDirectories(root.resolve("engines/katago/" + backend));
+    return engineAt(root.resolve("engines/katago/" + backend), backend);
+  }
+
+  private Path engineAt(Path folder, String backend) throws Exception {
+    Files.createDirectories(folder);
     if (backend != null) {
       Files.writeString(folder.resolve("lizzieyzy-next-engine-backend.txt"), backend + "\n");
     }

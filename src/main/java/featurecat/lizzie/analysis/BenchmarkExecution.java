@@ -139,9 +139,13 @@ public final class BenchmarkExecution {
       }
       CommandLaunchHelper.LaunchSpec launch = CommandLaunchHelper.prepare(tokens);
       List<String> argv = launch.getCommandParts();
-      Path executable = KataGoRuntimeHelper.resolveCommandExecutable(argv);
-      boolean bundled = Config.isBundledKataGoCommand(engineCommand);
+      // Use the same installation for runtime checks, kernel options and the ONNX provider,
+      // including when a bare command names a bundled engine on PATH.
+      Path executable = KataGoEngineLocation.bootstrapExecutable(argv, launch.getWorkingDirectory());
+      boolean bundled = Config.isBundledKataGoExecutable(executable);
       if (bundled) {
+        // The bundled working directory can change what a relative PATH entry points to.
+        argv.set(0, executable.toString());
         // The CUDA kernel switches apply here as to every bundled launch. One choice serves the
         // command and its CUDA compatibility probe, so both use the same kernel; INT8 is decided
         // after the runtime check and before the command gets its keys.
@@ -172,10 +176,7 @@ public final class BenchmarkExecution {
       if (bundled) KataGoRuntimeHelper.configureBundledProcessBuilder(builder, executable);
       builder.command(
           KataGoRuntimeHelper.withMissingOnnxOptions(
-              argv,
-              KataGoEngineLocation.bootstrapExecutable(argv, builder.directory()),
-              builder.directory(),
-              this::isCancelled));
+              argv, executable, builder.directory(), this::isCancelled));
       created = builder.start();
       synchronized (lock) {
         process = created;
