@@ -11531,6 +11531,73 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  @ParameterizedTest
+  @CsvSource({
+    "step,", "step, B", "pause,", "pause, B", "place,", "place, B"
+  })
+  void changingBranchesWhileAnalysisStartsKeepsTheMovesInOrder(
+      String action, String secondary, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", secondary)) {
+      boolean pause = action.equals("pause");
+      Leelaz partner = beginWithTwoStones(game);
+      if (secondary != null) assertNotNull(partner);
+      Object reader = partner == null ? null : partner.engineIncarnationToken();
+      BoardHistoryList record =
+          SGFParser.parseSgf("(;SZ[19]KM[7.5];B[cc];W[dd];B[pm](;W[qk])(;W[pl]))", true);
+      BoardHistoryNode fork = record.getMainEnd().previous().orElseThrow();
+      record.setHead(fork);
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.setHistory(record));
+      sendTheBoardAgain();
+      // Seeing the last stone does not mean the engine has answered the confirmation yet.
+      RunningPair.restoreQueue().submit(() -> {}).get(15, TimeUnit.SECONDS);
+      assertFalse(Lizzie.board.isEngineAlignmentPending());
+      awaitBranchPosition(game, partner, reader, "{C17=B, D16=W, Q7=B}");
+
+      // Stop the replay of the common position just before its last stone.
+      CountDownLatch replay = new CountDownLatch(1);
+      CountDownLatch proceed = new CountDownLatch(1);
+      game.created.get("A")
+          .beforeCommand(
+              "play B Q7",
+              () -> {
+                replay.countDown();
+                awaitLatch(proceed);
+              });
+      int before = game.told("A", "kata-analyze").size();
+      try {
+        pressAnalyze();
+        awaitLatch(replay);
+        if (action.equals("place")) playNext(15, 11); // Q8
+        else SwingUtilities.invokeAndWait(
+            () -> Lizzie.board.moveToAnyPosition(fork.getVariations().get(1)));
+        if (pause) pressAnalyze();
+      } finally {
+        proceed.countDown();
+      }
+      awaitBranchPosition(game, partner, reader, "{C17=B, D16=W, Q7=B, Q8=W}");
+      if (pause) {
+        assertTrue(Lizzie.frame.isUserAnalysisPaused());
+        assertEquals(before, game.told("A", "kata-analyze").size());
+        pressAnalyze();
+      }
+      awaitAnalyses(game, "A", before + 1);
+      int atBranch = game.told("A", "kata-analyze").size();
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.moveToAnyPosition(fork.next().orElseThrow()));
+      awaitAnalyses(game, "A", atBranch + 1);
+      awaitBranchPosition(game, partner, reader, "{C17=B, D16=W, Q7=B, R9=W}");
+      assertFalse(Lizzie.board.isEngineAlignmentPending());
+    }
+  }
+
+  private static void awaitBranchPosition(
+      PairGame game, Leelaz partner, Object reader, String stones) throws Exception {
+    game.awaitEverywhere(stones);
+    if (partner == null) return;
+    assertSame(partner, Lizzie.leelaz.activeComparisonEngine(), game::toString);
+    assertTrue(partner.isCurrentLiveEngineIncarnation(reader), game::toString);
+    assertEquals(stones, game.known(partner), game::toString);
+  }
+
   /** What ends an automatic quick analysis sends the board as well, while a step still waits. */
   @ParameterizedTest
   @CsvSource({"back, B", "back,", "in, B", "in,"})
@@ -13963,9 +14030,9 @@ class EngineManagerLifecycleReservationTest {
 
   /** The secondary was chosen for a copy of the analysis, and ends before both are queued. */
   @ParameterizedTest
-  @CsvSource({"has just died", "dies"})
+  @CsvSource({"has just died, false", "dies, false", "has just died, true", "dies, true"})
   void anAnalysisGoesOutAloneWhenItsPartnerEndsBeforeItGetsTheCopy(
-      String how, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+      String how, boolean afterLoad, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
     try (PairGame game = new PairGame(root, "KataGo", "B")) {
       OrderedStartLeelaz gone = game.created.get("B");
       SwingUtilities.invokeAndWait(() -> Lizzie.frame.isPlayingAgainstLeelaz = false);
@@ -13984,7 +14051,16 @@ class EngineManagerLifecycleReservationTest {
             }
             ended.countDown();
           };
-      SwingUtilities.invokeAndWait(EngineManagerLifecycleReservationTest::theUserAnalyzes);
+      if (afterLoad) {
+        SwingUtilities.invokeAndWait(
+            () -> {
+              Lizzie.config.autoQuickAnalyzeOnLoad = false;
+              Lizzie.leelaz.notPondering();
+              assertTrue(Lizzie.frame.ensureAnalysisResumedAfterLoad());
+            });
+      } else {
+        SwingUtilities.invokeAndWait(EngineManagerLifecycleReservationTest::theUserAnalyzes);
+      }
       assertTrue(ended.await(15, TimeUnit.SECONDS), game::toString);
       awaitCondition(
           () -> !game.told("A", "kata-analyze").isEmpty(), () -> "no analysis, " + game, 8);
@@ -26941,8 +27017,7 @@ class EngineManagerLifecycleReservationTest {
       heldCommand = command;
     }
 
-    @Override
-    public void sendCommand(String command) {
+    private void beforeSending(String command) {
       if (command.equals(heldCommand)) {
         heldCommand = null;
         try {
@@ -26951,6 +27026,17 @@ class EngineManagerLifecycleReservationTest {
           throw new IllegalStateException(failure);
         }
       }
+    }
+
+    @Override
+    public void sendCommandNoLeelaz2(String command) {
+      beforeSending(command);
+      super.sendCommandNoLeelaz2(command);
+    }
+
+    @Override
+    public void sendCommand(String command) {
+      beforeSending(command);
       try {
         super.sendCommand(command);
       } catch (RuntimeException failure) {

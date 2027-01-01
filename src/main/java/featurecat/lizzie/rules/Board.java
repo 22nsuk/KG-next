@@ -479,7 +479,21 @@ public class Board {
             || ((Lizzie.frame.isPlayingAgainstLeelaz || Lizzie.frame.isGameByAnalysis())
                 && Lizzie.leelaz != null
                 && Lizzie.leelaz.isHeldAfterConfirmation());
-    return takesNothing && followsAnEarlierBoard();
+    return takesNothing ? followsAnEarlierBoard() : followsPositionReplay();
+  }
+
+  /**
+   * Starting analysis can resend the current board without owning a navigation restore. Leave the
+   * analysis queued behind that replay. Only if the user moves on must we send the new board in
+   * full, instead of inserting a play or undo among the moves being replayed.
+   */
+  private boolean followsPositionReplay() {
+    if (Lizzie.board != this || !shouldForwardHistoryNavigationToPrimaryEngine()
+        || isEngineFollowTrialActive()) return false;
+    BoardHistoryList record = history;
+    if (!Lizzie.leelaz.runAfterRestores(() -> sendLackedBoard(record))) return false;
+    engineLacksTheBoard(record);
+    return true;
   }
 
   /** Test seam: after history-overwrite mutation, before engine forwarding. */
@@ -3253,7 +3267,8 @@ public class Board {
         (Lizzie.frame.isPlayingAgainstLeelaz
                 || Lizzie.frame.isGameByAnalysis()
                 || EngineManager.isEndedEngineGameWindingUp())
-            && followsAnEarlierBoard();
+            ? followsAnEarlierBoard()
+            : followsPositionReplay();
     if (isEngineAlignmentPending()) {
       if (!follows && !engineGamePlaying() && !Lizzie.leelaz.isInputCommand
           && shouldRestoreAfterNavigation(false)) {
