@@ -1,6 +1,7 @@
 package featurecat.lizzie.analysis;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -10,6 +11,7 @@ import featurecat.lizzie.ConfigTestHelper;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.gtpconfig.GtpConfigurationProbe;
 import featurecat.lizzie.logging.LoggingChildProcess;
+import featurecat.lizzie.util.CommandLaunchHelper;
 import featurecat.lizzie.util.KataGoRuntimeHelper;
 import java.io.File;
 import java.io.IOException;
@@ -18,6 +20,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import org.json.JSONArray;
+import org.json.JSONObject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -195,6 +199,61 @@ class OnnxOptionsOfDirectLaunchesTest {
 
   @Test
   @EnabledOnOs({OS.LINUX, OS.MAC})
+  void mainGtpUsesTheExecutableOnPathEvenWithALocalNamesake() throws Exception {
+    Path bundled = engineAt(root.resolve("engines/katago/linux-x64"), "nvidia");
+    Path external = engineAt(root.resolve("external"), "nvidia");
+    engineAt(root, null);
+    String search = bundled.getParent() + ":" + external.getParent();
+    String active = mainArguments(bundled, search);
+    assertTrue(active.contains("cudaUseInt8=false"), active);
+    assertTrue(bundled.toFile().setExecutable(false));
+    String skipped = mainArguments(external, search);
+    assertFalse(skipped.contains("cudaUseInt8"), skipped);
+    assertTrue(bundled.toFile().setExecutable(true));
+    assertTrue(external.toFile().setExecutable(false));
+    String reversed = mainArguments(bundled, external.getParent() + ":" + bundled.getParent());
+    assertTrue(reversed.contains("cudaUseInt8=false"), reversed);
+  }
+
+  private String mainArguments(Path started, String search) throws Exception {
+    Path received = started.resolveSibling("arguments.txt");
+    Files.deleteIfExists(received);
+    LoggingChildProcess.Result result =
+        LoggingChildProcess.runWithTimeout(
+            root, 60_000, root, env -> env.put("PATH", search + ":/usr/bin:/bin"),
+            BareNameProbe.class, "MAIN", "katago gtp -config " + quoted(config), received.toString());
+    assertEquals(0, result.exitCode(), result.output());
+    return Files.readString(received);
+  }
+
+  @Test
+  @EnabledOnOs({OS.LINUX, OS.MAC})
+  void brokenInterpreterCannotSwitchBetweenBundledAndExternalEngines() throws Exception {
+    Path bundled = engineAt(root.resolve("engines/katago/linux-x64"), "nvidia");
+    Path external = engineAt(root.resolve("external"), "nvidia");
+    Path other = engineAt(root.resolve("other"), null);
+    Files.writeString(external, "#!/missing-katago-test-interpreter\n");
+    assertCannotSwitch(external, bundled);
+    assertEquals(
+        "gtp -config " + config,
+        runOnPath(Launch.CONFIGURATION_PROBE, other, external.getParent() + ":" + other.getParent()));
+    Files.writeString(bundled, "#!/missing-katago-test-interpreter\n");
+    assertCannotSwitch(bundled, other);
+  }
+
+  private void assertCannotSwitch(Path first, Path second) throws Exception {
+    Files.deleteIfExists(second.resolveSibling("arguments.txt"));
+    String search = first.getParent() + ":" + second.getParent();
+    LoggingChildProcess.Result result =
+        LoggingChildProcess.runWithTimeout(
+            root, 60_000, root, env -> env.put("PATH", search + ":/usr/bin:/bin"),
+            BareNameProbe.class, "BROKEN", first.toString());
+    assertEquals(0, result.exitCode(), result.output());
+    assertFalse(Files.exists(second.resolveSibling("arguments.txt")));
+  }
+
+  @Test
+  @EnabledOnOs({OS.LINUX, OS.MAC})
   void pathBenchmarkCanStillReadItsRelativeSgf() throws Exception {
     Path bundled = engineAt(root.resolve("engines/katago/linux-x64"), "nvidia");
     Files.writeString(root.resolve("positions.sgf"), "(;GM[1]SZ[19];B[dd])");
@@ -254,10 +313,47 @@ class OnnxOptionsOfDirectLaunchesTest {
   /** Runs in its own process, because the PATH of this one cannot change. */
   public static final class BareNameProbe {
     public static void main(String[] args) throws Exception {
-      Lizzie.config = ConfigTestHelper.createForTests(Path.of(args[0]).resolve("run"));
-      Launch launch = Launch.valueOf(args[1]);
-      launch.run(args[2]);
+      try {
+        run(args);
+      } catch (Throwable failure) {
+        failure.printStackTrace();
+        System.exit(1);
+      }
       System.exit(0);
+    }
+
+    private static void run(String[] args) throws Exception {
+      Lizzie.config = ConfigTestHelper.createForTests(Path.of(args[0]).resolve("run"));
+      if (args[1].equals("MAIN")) {
+        JSONObject entry = new JSONObject().put("name", "Test").put("command", args[2]);
+        Lizzie.config.leelazConfig =
+            new JSONObject().put("engine-settings-list", new JSONArray().put(entry));
+        Lizzie.config.uiConfig = new JSONObject();
+        Leelaz engine =
+            new Leelaz(args[2]) {
+              @Override
+              void beforeEngineGameBootstrapPresentationForTest(
+                  EngineManager.EngineGameOwnerTransaction transaction) {
+                suppressGlobalEnginePresentationForTest();
+              }
+            };
+        engine.startEngine(0);
+        Path received = Path.of(args[3]);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while ((!Files.exists(received) || Files.size(received) == 0)
+            && System.nanoTime() < deadline) Thread.sleep(10);
+        assertTrue(Files.size(received) > 0);
+      } else if (args[1].equals("BROKEN")) {
+        var launch = CommandLaunchHelper.prepare(List.of("katago", "gtp"));
+        assertEquals(Path.of(args[2]), KataGoRuntimeHelper.pinBundledExecutable(launch));
+        assertEquals(args[2], launch.getCommandParts().get(0));
+        Launch.CONFIGURATION_PROBE.run("katago gtp");
+        var result =
+            new Leelaz("katago benchmark").startBenchmark(0, true).completion().get(20, TimeUnit.SECONDS);
+        assertEquals(BenchmarkExecution.State.FAILED, result.state(), result.toString());
+      } else {
+        Launch.valueOf(args[1]).run(args[2]);
+      }
     }
   }
 

@@ -137,6 +137,8 @@ KG-next confirms the engine and model with one short benchmark run (the INT8 che
 
 Use the checkbox to control INT8. For bundled CUDA engines KG-next sends `cudaUseInt8=false` when the box is off, a check fails or the engine restarts after an INT8 error. This also keeps INT8 off for AI Coach and the GTP settings check in the engine manager. These launch settings take precedence over the engine default and the `.cfg` file. A value you type in the engine command takes priority on launch and bypasses the automatic checks and shutoff. The separate driver check always forces INT8 off. Leave INT8 out of contribution configs.
 
+On Linux and macOS, if you enter just the engine name and `PATH` includes an executable bundled engine, KG-next selects the first executable in search order, even when it is external. If that file cannot start (for example, a script has a missing interpreter), startup fails to prevent another engine from inheriting the selected settings. Fix that file or specify the full path to the engine you want.
+
 If a saved speed result was measured without an explicit INT8 setting, you may need to run the benchmark again.
 
 Where the numbers below come from: one PC with an RTX 4090 on driver 616.92, the default model `kata1-tf3-b11c768-s12652M-d6659M` on a 19x19 board, and the GPU at its default settings (2026-12-27). Other GPUs and models will differ. The test build has the same INT8 code as the bundled engine, but it is not the same executable file.

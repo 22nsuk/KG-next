@@ -116,7 +116,8 @@ public class HumanSlAnalysisRunner implements AutoCloseable {
 
     CommandLaunchHelper.LaunchSpec launchSpec = CommandLaunchHelper.prepare(commandParts);
     List<String> preparedCommands = launchSpec.getCommandParts();
-    Path engineExecutable = KataGoRuntimeHelper.resolveCommandExecutable(preparedCommands);
+    ProcessBuilder processBuilder = KataGoRuntimeHelper.prepareEngineProcessBuilder(launchSpec);
+    Path engineExecutable = KataGoRuntimeHelper.pinBundledExecutable(processBuilder);
     tensorRtRepairContext =
         KataGoRuntimeHelper.inspectHumanSlTensorRtStartupFailure(
             engineExecutable, preparedCommands, String.join(" ", preparedCommands));
@@ -143,7 +144,10 @@ public class HumanSlAnalysisRunner implements AutoCloseable {
       unavailableReason = usefulMessage(e, "HumanSL engine launch configuration is invalid.");
       return false;
     }
-    Path launchExecutable = KataGoRuntimeHelper.resolveCommandExecutable(launchCommands);
+    Path launchExecutable =
+        launchCommands.get(0).equals(preparedCommands.get(0))
+            ? engineExecutable
+            : KataGoRuntimeHelper.resolveCommandExecutable(launchCommands);
     if (Config.isBundledKataGoExecutable(launchExecutable)) {
       try {
         KataGoRuntimeHelper.ensureBundledRuntimeReady(
@@ -153,9 +157,8 @@ public class HumanSlAnalysisRunner implements AutoCloseable {
         return false;
       }
     }
-    ProcessBuilder processBuilder = new ProcessBuilder(launchCommands);
-    CommandLaunchHelper.configureProcessBuilder(processBuilder, launchSpec);
-    KataGoRuntimeHelper.configureBundledProcessBuilder(processBuilder, launchExecutable);
+    processBuilder.command(launchCommands);
+    KataGoRuntimeHelper.configureEngineEnvironment(processBuilder, launchSpec, launchExecutable);
     processBuilder.redirectErrorStream(true);
     clearStartupDiagnostics();
     reportStartupStage(StartupStage.STARTING, "");

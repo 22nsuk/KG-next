@@ -1542,8 +1542,8 @@ public class Leelaz {
     ProcessBuilder processBuilder = null;
     startupLaunch = launchSpec;
     if (isLocal) {
-      engineExecutable = KataGoRuntimeHelper.resolveCommandExecutable(commands);
-      processBuilder = KataGoRuntimeHelper.prepareEngineProcessBuilder(launchSpec, engineExecutable);
+      processBuilder = KataGoRuntimeHelper.prepareEngineProcessBuilder(launchSpec);
+      engineExecutable = KataGoRuntimeHelper.pinBundledExecutable(processBuilder);
       startupLaunch = CommandLaunchHelper.LaunchSpec.fromProcessBuilder(processBuilder);
     }
     if (!KataGoRuntimeHelper.isBenchmarkEngineSyncSuppressed()) {
@@ -1665,7 +1665,7 @@ public class Leelaz {
       if (bundledCommand) {
         startupToken = beginBundledStartup(engineExecutable);
       }
-      if (Config.isBundledKataGoCommand(engineCommand)) {
+      if (Config.isBundledKataGoExecutable(engineExecutable)) {
         try {
           if (nvidiaBundled) {
             updateBundledStartupStage(

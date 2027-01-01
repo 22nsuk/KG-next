@@ -1101,13 +1101,21 @@ public final class KataGoRuntimeHelper {
   }
 
   /**
-   * Choose the first executable for a direct launch. Pin a bundled installation in the prepared
-   * command before applying its options, so a later PATH entry cannot receive them.
+   * Select the engine for a local launch. When PATH includes a bundle, pin the first executable
+   * even if it is external. Failure to start it must not silently switch INT8 policy.
    */
   public static Path pinBundledExecutable(CommandLaunchHelper.LaunchSpec launch) {
-    List<String> command = launch.getCommandParts();
+    return pinBundledExecutable(launch.getCommandParts(), launch.getWorkingDirectory());
+  }
+
+  public static Path pinBundledExecutable(ProcessBuilder builder) {
+    return pinBundledExecutable(builder.command(), builder.directory());
+  }
+
+  private static Path pinBundledExecutable(List<String> command, File directory) {
     Path executable =
-        KataGoEngineLocation.resolveExecutable(command, launch.getWorkingDirectory(), false);
+        KataGoEngineLocation.resolveExecutable(
+            command, directory, Config::isBundledKataGoExecutable);
     if (Config.isBundledKataGoExecutable(executable)) {
       command.set(0, executable.toString());
     }
@@ -2365,6 +2373,12 @@ public final class KataGoRuntimeHelper {
   }
 
   /** Fix the child directory before bootstrap and keep this builder through process creation. */
+  public static ProcessBuilder prepareEngineProcessBuilder(CommandLaunchHelper.LaunchSpec launch) {
+    // Keep the configured working directory policy. Resolve relative PATH entries only once
+    // this directory is fixed, before deciding which installation's options to apply.
+    return prepareEngineProcessBuilder(launch, resolveCommandExecutable(launch.getCommandParts()));
+  }
+
   public static ProcessBuilder prepareEngineProcessBuilder(
       CommandLaunchHelper.LaunchSpec launch, Path enginePath) {
     ProcessBuilder builder = new ProcessBuilder(launch.getCommandParts());
