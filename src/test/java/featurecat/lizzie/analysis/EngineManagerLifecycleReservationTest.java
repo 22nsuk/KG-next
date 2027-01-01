@@ -11531,6 +11531,55 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  @ParameterizedTest
+  @CsvSource({"false,", "false, B", "true,", "true, B"})
+  void changingBranchesWhileAnalysisStartsKeepsTheMovesInOrder(
+      boolean pause, String secondary, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", secondary)) {
+      beginWithTwoStones(game);
+      BoardHistoryList record =
+          SGFParser.parseSgf("(;SZ[19]KM[7.5];B[cc];W[dd];B[pm](;W[qk])(;W[pl]))", true);
+      BoardHistoryNode fork = record.getMainEnd().previous().orElseThrow();
+      record.setHead(fork);
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.setHistory(record));
+      sendTheBoardAgain();
+      game.awaitEverywhere("{C17=B, D16=W, Q7=B}");
+
+      // Stop the replay of the common position just before its last stone.
+      CountDownLatch replay = new CountDownLatch(1);
+      CountDownLatch proceed = new CountDownLatch(1);
+      game.created.get("A")
+          .beforeCommand(
+              "play B Q7",
+              () -> {
+                replay.countDown();
+                awaitLatch(proceed);
+              });
+      int before = game.told("A", "kata-analyze").size();
+      try {
+        pressAnalyze();
+        awaitLatch(replay);
+        SwingUtilities.invokeAndWait(
+            () -> Lizzie.board.moveToAnyPosition(fork.getVariations().get(1)));
+        if (pause) pressAnalyze();
+      } finally {
+        proceed.countDown();
+      }
+      game.awaitEverywhere("{C17=B, D16=W, Q7=B, Q8=W}");
+      if (pause) {
+        assertTrue(Lizzie.frame.isUserAnalysisPaused());
+        assertEquals(before, game.told("A", "kata-analyze").size());
+        pressAnalyze();
+      }
+      awaitAnalyses(game, "A", before + 1);
+      int atBranch = game.told("A", "kata-analyze").size();
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.moveToAnyPosition(fork.next().orElseThrow()));
+      awaitAnalyses(game, "A", atBranch + 1);
+      game.awaitEverywhere("{C17=B, D16=W, Q7=B, R9=W}");
+      assertFalse(Lizzie.board.isEngineAlignmentPending());
+    }
+  }
+
   /** What ends an automatic quick analysis sends the board as well, while a step still waits. */
   @ParameterizedTest
   @CsvSource({"back, B", "back,", "in, B", "in,"})
@@ -26941,8 +26990,7 @@ class EngineManagerLifecycleReservationTest {
       heldCommand = command;
     }
 
-    @Override
-    public void sendCommand(String command) {
+    private void beforeSending(String command) {
       if (command.equals(heldCommand)) {
         heldCommand = null;
         try {
@@ -26951,6 +26999,17 @@ class EngineManagerLifecycleReservationTest {
           throw new IllegalStateException(failure);
         }
       }
+    }
+
+    @Override
+    public void sendCommandNoLeelaz2(String command) {
+      beforeSending(command);
+      super.sendCommandNoLeelaz2(command);
+    }
+
+    @Override
+    public void sendCommand(String command) {
+      beforeSending(command);
       try {
         super.sendCommand(command);
       } catch (RuntimeException failure) {

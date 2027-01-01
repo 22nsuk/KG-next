@@ -2596,10 +2596,24 @@ public class Board {
   }
 
   private boolean forwardCurrentPositionToPrimaryEngine() {
-    if (!isPrimaryEngineReady()) {
-      return false;
+    Leelaz engine = Lizzie.leelaz;
+    if (!isCapturedPrimaryReady(engine)) return false;
+    if (KataGoRuntimeHelper.isBenchmarkEngineSyncSuppressed()) return true;
+    Leelaz mirror = captureHistoryNavigationMirrorEngine(engine);
+    HistoryNavigationRestore restore;
+    synchronized (this) {
+      if (!isCapturedPrimaryReady(engine)) return false;
+      restore =
+          prepareEnginePositionRestore(
+              engine, mirror, null, false, false, false, null, null, false);
+      if (restore == null) return false;
+      // A step during the replay must send its whole position, not insert a play or undo
+      // among the moves being replayed. The analysis control can still be toggled meanwhile.
+      if (!isEngineAlignmentPending()) {
+        restore.ownNavigationAlignment().leaveAnalysisToTheUser();
+      }
     }
-    resendMoveToEngine(Lizzie.leelaz, false);
+    runHistoryNavigationRestore(restore);
     return true;
   }
 
