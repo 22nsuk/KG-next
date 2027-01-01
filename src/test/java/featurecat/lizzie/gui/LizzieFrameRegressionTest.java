@@ -87,6 +87,69 @@ class LizzieFrameRegressionTest {
   private static final int BOARD_SIZE = 2;
   private static final int BOARD_AREA = BOARD_SIZE * BOARD_SIZE;
 
+  @ParameterizedTest
+  @ValueSource(strings = {"cancel", "replace", "keep"})
+  void cancelledAnalysisGameCannotTakeTheBoardAfterTheSetupCheck(String action) throws Exception {
+    Board previousBoard = Lizzie.board;
+    Leelaz previousEngine = Lizzie.leelaz;
+    SetupCheckBoard board = allocate(SetupCheckBoard.class);
+    board.checking = new CountDownLatch(1);
+    board.release = new CountDownLatch(1);
+    try {
+      var history = new BoardHistoryList(BoardData.empty(19, 19));
+      setDeclaredField(Board.class, board, "history", history);
+      Lizzie.board = board;
+      Lizzie.leelaz = allocate(TrackingLeelaz.class);
+      var frame = allocate(LizzieFrame.class);
+      var dialog = allocate(NewAnaGameDialog.class);
+      var setup = featurecat.lizzie.analysis.GameSetup.of(Lizzie.leelaz);
+      frame.isAnaPlayingAgainstLeelaz = true;
+      frame.setPendingAnalysisGame(dialog);
+      AtomicInteger starts = new AtomicInteger();
+      frame.beginPendingAnalysisGame(dialog, setup, starts::incrementAndGet);
+      try {
+        assertTrue(board.checking.await(5, TimeUnit.SECONDS));
+        if (!action.equals("keep")) {
+          Method cancel = LizzieFrame.class.getDeclaredMethod("cancelPendingAnalysisGame");
+          cancel.setAccessible(true);
+          cancel.invoke(frame);
+          frame.isAnaPlayingAgainstLeelaz = false;
+          if (action.equals("replace")) {
+            frame.isAnaPlayingAgainstLeelaz = true;
+            frame.setPendingAnalysisGame(allocate(NewAnaGameDialog.class));
+          }
+        }
+      } finally {
+        board.release.countDown();
+      }
+      SwingUtilities.invokeAndWait(() -> {});
+      assertEquals(action.equals("keep") ? 1 : 0, starts.get());
+      assertEquals(action.equals("replace"), frame.isUserGameStarting());
+    } finally {
+      board.release.countDown();
+      Lizzie.board = previousBoard;
+      Lizzie.leelaz = previousEngine;
+    }
+  }
+
+  private static final class SetupCheckBoard extends Board {
+    private CountDownLatch checking;
+    private CountDownLatch release;
+
+    @Override
+    public BoardHistoryList getHistory() {
+      if (SwingUtilities.isEventDispatchThread()) {
+        checking.countDown();
+        try {
+          assertTrue(release.await(10, TimeUnit.SECONDS));
+        } catch (InterruptedException failure) {
+          throw new AssertionError(failure);
+        }
+      }
+      return super.getHistory();
+    }
+  }
+
   /** ReadBoard can stop a pending analysis game while the EDT decides who gets the board. */
   @ParameterizedTest
   @ValueSource(strings = {"before", "during", "after"})

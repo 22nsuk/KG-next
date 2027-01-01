@@ -2985,8 +2985,13 @@ public class LizzieFrame extends JFrame {
   void beginPendingAnalysisGame(NewAnaGameDialog game, GameSetup setup, Runnable begins) {
     SwingUtilities.invokeLater(
         () -> {
-          if (!mayStartAnalysisGame(game) || !setup.isUnchanged()) return;
-          pendingAnalysisGame = null;
+          if (pendingAnalysisGame != game || !setup.isUnchanged()) return;
+          // ReadBoard can cancel during the engine and board checks. Claim this exact start
+          // under the same monitor as cancellation, without holding it across engine calls.
+          synchronized (this) {
+            if (!mayStartAnalysisGame(game)) return;
+            pendingAnalysisGame = null;
+          }
           userGameStartEnded();
           begins.run();
         });
