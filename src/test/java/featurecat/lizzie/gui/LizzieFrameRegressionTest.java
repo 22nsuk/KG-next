@@ -87,6 +87,64 @@ class LizzieFrameRegressionTest {
   private static final int BOARD_SIZE = 2;
   private static final int BOARD_AREA = BOARD_SIZE * BOARD_SIZE;
 
+  /** ReadBoard can stop a pending analysis game while the EDT decides who gets the board. */
+  @ParameterizedTest
+  @ValueSource(strings = {"before", "during", "after"})
+  void endingGamePreparationOffTheEdtCannotLoseTheNextMatchGame(String when) throws Exception {
+    MatchFrame frame = allocate(MatchFrame.class);
+    frame.setPendingAnalysisGame(allocate(NewAnaGameDialog.class));
+    Method cancel = LizzieFrame.class.getDeclaredMethod("cancelPendingAnalysisGame");
+    cancel.setAccessible(true);
+    AtomicInteger calls = new AtomicInteger();
+    AtomicBoolean onEdt = new AtomicBoolean();
+    Runnable resume =
+        () -> {
+          onEdt.set(SwingUtilities.isEventDispatchThread());
+          calls.incrementAndGet();
+        };
+    if (when.equals("before")) cancel.invoke(frame);
+    if (when.equals("during")) {
+      frame.checked = new CountDownLatch(1);
+      frame.cancelled = new CountDownLatch(1);
+    }
+    FutureTask<Boolean> save = new FutureTask<>(() -> frame.deferMatchDuringGameStart(resume));
+    SwingUtilities.invokeLater(save);
+    if (when.equals("during")) {
+      try {
+        assertTrue(frame.checked.await(5, TimeUnit.SECONDS));
+        cancel.invoke(frame);
+      } finally {
+        frame.cancelled.countDown();
+      }
+    }
+    boolean deferred = save.get(10, TimeUnit.SECONDS);
+    if (when.equals("after")) cancel.invoke(frame);
+    if (!deferred) SwingUtilities.invokeAndWait(resume);
+    SwingUtilities.invokeAndWait(() -> {});
+    assertEquals(!when.equals("before"), deferred);
+    assertEquals(1, calls.get());
+    assertTrue(onEdt.get());
+  }
+
+  private static final class MatchFrame extends LizzieFrame {
+    private CountDownLatch checked;
+    private CountDownLatch cancelled;
+
+    @Override
+    boolean isUserGameStarting() {
+      boolean starting = super.isUserGameStarting();
+      if (starting && checked != null && SwingUtilities.isEventDispatchThread()) {
+        checked.countDown();
+        try {
+          assertTrue(cancelled.await(5, TimeUnit.SECONDS));
+        } catch (InterruptedException failure) {
+          throw new AssertionError(failure);
+        }
+      }
+      return starting;
+    }
+  }
+
   @Test
   void toolbarTrialExitPublishesOnlyForOneCompletedTransition() throws Exception {
     WebBoardManager previousManager = Lizzie.webBoardManager;

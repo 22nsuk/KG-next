@@ -3020,10 +3020,15 @@ public class LizzieFrame extends JFrame {
   }
 
   private void userGameStartEnded() {
-    if (resumeMatch != null && !isUserGameStarting()) {
-      SwingUtilities.invokeLater(resumeMatch);
-      resumeMatch = null;
-    }
+    // ReadBoard may cancel on its reader thread while the EDT is registering the continuation.
+    // Read and consume it on the EDT too, after any next stage of preparation has been installed.
+    SwingUtilities.invokeLater(
+        () -> {
+          if (resumeMatch == null || isUserGameStarting()) return;
+          Runnable resume = resumeMatch;
+          resumeMatch = null;
+          resume.run();
+        });
     OnlineDialog.userGameStartEnded();
   }
 
