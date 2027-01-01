@@ -2017,9 +2017,11 @@ public class EngineManager {
       if (pendingEngineGameSave != save || !save.saved) return;
       boolean current = Lizzie.engineManager == this && save.ownsCurrentProduct();
       // The file is safe. Keep the exact save until we know which game gets the board.
-      if (current && save.module.successorPending()
+      if (current
+          && save.module.successorPending()
+          && save.ownsCurrentHistory()
           && Lizzie.frame != null
-          && Lizzie.frame.deferNextEngineGameUntilSwitchEnds(() -> finishSavedEngineGame(save))) {
+          && Lizzie.frame.deferMatchDuringGameStart(() -> finishSavedEngineGame(save))) {
         return;
       }
       pendingEngineGameSave = null;

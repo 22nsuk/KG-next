@@ -2987,7 +2987,7 @@ public class LizzieFrame extends JFrame {
         () -> {
           if (!mayStartAnalysisGame(game) || !setup.isUnchanged()) return;
           pendingAnalysisGame = null;
-          OnlineDialog.userGameStartEnded();
+          userGameStartEnded();
           begins.run();
         });
   }
@@ -3007,6 +3007,23 @@ public class LizzieFrame extends JFrame {
     if (pendingAnalysisGame == null) return;
     pendingAnalysisGame = null;
     allowPlaceStone = true;
+    userGameStartEnded();
+  }
+
+  private transient Runnable resumeMatch;
+
+  /** The single saved match waits on the EDT for the whole start, including engine settings. */
+  public boolean deferMatchDuringGameStart(Runnable resume) {
+    if (!isUserGameStarting()) return false;
+    resumeMatch = resume;
+    return true;
+  }
+
+  private void userGameStartEnded() {
+    if (resumeMatch != null && !isUserGameStarting()) {
+      SwingUtilities.invokeLater(resumeMatch);
+      resumeMatch = null;
+    }
     OnlineDialog.userGameStartEnded();
   }
 
@@ -3055,12 +3072,10 @@ public class LizzieFrame extends JFrame {
   boolean cancelPendingHumanGame() {
     if (!isHumanGameStartPending()) return false;
     pendingHumanGame = null;
-    GameAfterSwitch waiting = gameAfterSwitch;
     gameAfterSwitch = null;
-    if (waiting != null) waiting.resumeMatchIfWaiting();
     pendingHandicap = null;
     allowPlaceStone = true;
-    OnlineDialog.userGameStartEnded();
+    userGameStartEnded();
     return true;
   }
 
@@ -3125,7 +3140,7 @@ public class LizzieFrame extends JFrame {
     @Override
     public void begins() {
       pendingHandicap = null;
-      OnlineDialog.userGameStartEnded();
+      userGameStartEnded();
       begins.run();
     }
 
@@ -3152,14 +3167,6 @@ public class LizzieFrame extends JFrame {
     else new GameAfterSwitch(engine, requested.token(), start).await();
   }
 
-  /** On the EDT, let the requested game take the board or give it back before the match resumes. */
-  public boolean deferNextEngineGameUntilSwitchEnds(Runnable resume) {
-    GameAfterSwitch waiting = gameAfterSwitch;
-    if (waiting == null) return false;
-    waiting.resumeMatch = resume;
-    return true;
-  }
-
   /** The start of a game that waits for the switch that was asked for it, and for no other. */
   private final class GameAfterSwitch {
     private final Leelaz engine;
@@ -3167,7 +3174,6 @@ public class LizzieFrame extends JFrame {
     private final Runnable start;
     private final EngineManager manager = Lizzie.engineManager;
     private final BoardHistoryList game = Lizzie.board.getHistory();
-    private Runnable resumeMatch;
 
     private GameAfterSwitch(Leelaz engine, long switchToken, Runnable start) {
       this.engine = engine;
@@ -3177,14 +3183,10 @@ public class LizzieFrame extends JFrame {
 
     private void await() {
       gameAfterSwitch = this;
-      // Reserve the mode. Only beginGame after a successful switch takes over the board.
-      isPlayingAgainstLeelaz = true;
+      // No other mode may take the engine meanwhile.
+      beginGame(false);
       allowPlaceStone = false;
       check();
-    }
-
-    private void resumeMatchIfWaiting() {
-      if (resumeMatch != null) SwingUtilities.invokeLater(resumeMatch);
     }
 
     private void check() {
@@ -3221,8 +3223,7 @@ public class LizzieFrame extends JFrame {
         start.run();
       } finally {
         reservation.close();
-        resumeMatchIfWaiting();
-        OnlineDialog.userGameStartEnded();
+        userGameStartEnded();
       }
     }
   }
@@ -3368,13 +3369,13 @@ public class LizzieFrame extends JFrame {
         return;
       }
       if (handicap != 0) {
-        startWithHandicap(engine, handicap, firstMove);
+        startWithHandicap(engine, handicap, () -> startPreparedGame(firstMove));
         return;
       }
       pendingHumanGame = null;
-      OnlineDialog.userGameStartEnded();
+      userGameStartEnded();
       if (!newGame) allowPlaceStone = true;
-      firstMove.run();
+      startPreparedGame(firstMove);
     }
   }
 
@@ -6405,10 +6406,15 @@ public class LizzieFrame extends JFrame {
         && Leelaz.isGameWaitingForEngine()) endGameWithoutTheBoard();
   }
 
-  /** Every game against the engine begins here. The moves that were made before are not its own. */
-  void beginGame(boolean byAnalysis) {
+  /** Only a game ready for its first move takes the board from the match. */
+  void startPreparedGame(Runnable firstMove) {
     // Continuing the finished position can leave both the history and its revision unchanged.
     if (Lizzie.engineGame != null) Lizzie.engineGame.cancelPendingSuccessor();
+    firstMove.run();
+  }
+
+  /** Reserve the mode while preparing the game. Earlier moves are not its own. */
+  void beginGame(boolean byAnalysis) {
     Leelaz.leaveMoveOfEarlierGame();
     gameHasMoves = false;
     if (Lizzie.board != null) Lizzie.board.beginLineOfTheGame();
@@ -14480,7 +14486,7 @@ public class LizzieFrame extends JFrame {
       beginGame(true);
       toolbar.isAutoPlay = true;
       Lizzie.leelaz.anaGameResignCount = 0;
-      Lizzie.leelaz.startSearchOfAnalysisGame();
+      startPreparedGame(Lizzie.leelaz::startSearchOfAnalysisGame);
     }
     LizzieFrame.menu.toggleDoubleMenuGameStatus();
     if (fromShortCut)

@@ -9729,6 +9729,96 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  private static void finishFirstGameBeforeSaving(PairGame game, CountDownLatch release)
+      throws Exception {
+    game.pair.manager.saveWriter =
+        (path, text, sgf) -> {
+          try {
+            assertTrue(release.await(30, TimeUnit.SECONDS));
+          } catch (InterruptedException stopped) {
+            throw new IOException(stopped);
+          }
+        };
+    game.startsAnEngineGame(true, start -> start.autosave(true).batch(true).batchLimit(2));
+    var retired = EngineManager.activeEngineGameTransactionForTest().retirementCompleted;
+    game.enginesPlay(List.of("C17", "Q16", "D16", "pass", "pass"), 0, () -> null);
+    retired.get(15, TimeUnit.SECONDS);
+    assertTrue(Lizzie.engineGame.successorPending());
+  }
+
+  private static void saveDuringGameStart(PairGame game, CountDownLatch release) throws Exception {
+    var saved = game.pair.manager.retryEngineGameSave();
+    release.countDown();
+    assertTrue(saved.get(15, TimeUnit.SECONDS));
+    SwingUtilities.invokeAndWait(() -> {});
+    assertTrue(Lizzie.engineGame.current().betweenGames(), "the user game is still pending");
+  }
+
+  @ParameterizedTest
+  @CsvSource({"refused, false", "cancelled, false", "cancelled, true", "ready, false", "ready, true"})
+  void onlyAPreparedTimedGameTakesTheBoardFromTheMatch(
+      String outcome, boolean savesFirst, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    CountDownLatch release = new CountDownLatch(1);
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      finishFirstGameBeforeSaving(game, release);
+      takesRules(root, "B");
+      Files.writeString(
+          GameGtpFixture.commands(game.directory, "B"),
+          "kata-get-param\nkata-set-param\nkata-time_settings\nknown_command\n",
+          java.nio.file.StandardOpenOption.APPEND);
+      game.pair.choose("B", true);
+      Leelaz engine = Lizzie.leelaz;
+      Lizzie.config.genmoveGameNoTime = false;
+      Lizzie.config.maxGameThinkingTimeSeconds = 7;
+      boolean refused = outcome.equals("refused");
+      if (refused) {
+        SwingUtilities.invokeAndWait(
+            () -> engine.sendSearchLimitCommand("kata-set-param maxTime 7"));
+        awaitCondition(
+            () -> !game.told("B", "kata-set-param maxTime 7").isEmpty(), game::toString, 15);
+        // The same process now refuses the command that would restore the old limit.
+        takesRules(root, "B");
+      }
+      var position = Lizzie.board.getHistory().getCurrentHistoryNode();
+      Path hold = Files.writeString(GameGtpFixture.hold(game.directory, "B"), "kata-get-param");
+      try {
+        SwingUtilities.invokeAndWait(
+            () -> Lizzie.frame.continueAiPlaying(true, false, isUserNext(false), false));
+        if (!refused) {
+          awaitCondition(
+              () -> game.lastTold(engine).startsWith("kata-get-param "), game::toString, 15);
+          assertTrue(Lizzie.frame.isHumanGameStartPending());
+        }
+        if (savesFirst) saveDuringGameStart(game, release);
+        if (outcome.equals("cancelled")) game.presses("stopGame");
+      } finally {
+        Files.deleteIfExists(hold);
+      }
+      awaitCondition(() -> !Lizzie.frame.isHumanGameStartPending(), game::toString, 15);
+      SwingUtilities.invokeAndWait(() -> {});
+      if (outcome.equals("ready")) {
+        release.countDown();
+        game.awaitNoEngineGame();
+        assertTrue(Lizzie.frame.isPlayingAgainstLeelaz);
+        assertSame(position, Lizzie.board.getHistory().getCurrentHistoryNode());
+        assertEquals(1, Lizzie.engineGame.lastSummary().gameOrdinal());
+      } else {
+        assertFalse(Lizzie.frame.isPlayingAgainstLeelaz);
+        if (refused) assertTrue(engine.hasPendingSearchLimitRestore());
+        if (!savesFirst) {
+          assertSame(position, Lizzie.board.getHistory().getCurrentHistoryNode());
+          assertTrue(Lizzie.engineGame.successorPending());
+        }
+        release.countDown();
+        awaitCondition(() -> Lizzie.engineGame.current().playing(), game::toString, 15);
+        assertEquals(2, Lizzie.engineGame.lastSummary().gameOrdinal());
+      }
+    } finally {
+      release.countDown();
+    }
+  }
+
   @ParameterizedTest
   @CsvSource({"fails, false", "fails, true", "succeeds, false", "succeeds, true", "stopped, true"})
   void onlyASuccessfulSwitchToANewGameTakesTheBoardFromTheMatch(
@@ -9737,19 +9827,7 @@ class EngineManagerLifecycleReservationTest {
     boolean succeeds = outcome.equals("succeeds");
     CountDownLatch release = new CountDownLatch(1);
     try (PairGame game = new PairGame(root, "KataGo", null)) {
-      game.pair.manager.saveWriter =
-          (path, text, sgf) -> {
-            try {
-              assertTrue(release.await(30, TimeUnit.SECONDS));
-            } catch (InterruptedException stopped) {
-              throw new IOException(stopped);
-            }
-          };
-      game.startsAnEngineGame(true, start -> start.autosave(true).batch(true).batchLimit(2));
-      var retired = EngineManager.activeEngineGameTransactionForTest().retirementCompleted;
-      game.enginesPlay(List.of("C17", "Q16", "D16", "pass", "pass"), 0, () -> null);
-      retired.get(15, TimeUnit.SECONDS);
-      assertTrue(Lizzie.engineGame.successorPending());
+      finishFirstGameBeforeSaving(game, release);
       var position = Lizzie.board.getHistory().getCurrentHistoryNode();
       Leelaz chosen = game.created.get("B");
       Path hold = Files.writeString(GameGtpFixture.hold(game.directory, "B"), "name");
@@ -9762,11 +9840,7 @@ class EngineManagerLifecycleReservationTest {
         awaitCondition(() -> game.lastTold(chosen).equals("name"), game::toString, 15);
         assertTrue(Lizzie.frame.isHumanGameStartPending());
         if (savesFirst) {
-          var saved = game.pair.manager.retryEngineGameSave();
-          release.countDown();
-          assertTrue(saved.get(15, TimeUnit.SECONDS));
-          SwingUtilities.invokeAndWait(() -> {});
-          assertTrue(Lizzie.engineGame.current().betweenGames(), "the switch is still pending");
+          saveDuringGameStart(game, release);
           if (outcome.equals("stopped")) SwingUtilities.invokeAndWait(Lizzie.engineGame::stop);
         }
         if (!succeeds) processOf(chosen).destroyForcibly().waitFor();
