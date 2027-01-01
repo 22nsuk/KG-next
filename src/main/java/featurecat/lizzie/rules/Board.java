@@ -2964,16 +2964,29 @@ public class Board {
     ORDINARY, READ_BOARD_GMA, SUGGESTION, ENGINE_REPLY
   }
 
-  /** Both colors in a suggested line come from the record. Neither asks for an engine reply. */
-  public void placeSuggestion(String move) {
-    Stone color = history.isBlacksTurn() ? Stone.BLACK : Stone.WHITE;
-    if (move != null && move.trim().equalsIgnoreCase("pass")) {
-      pass(color, false, false, false, MoveSource.SUGGESTION);
-      return;
+  /** Append only the playable prefix. Neither color in a suggestion asks for an engine reply. */
+  public boolean appendSuggestion(List<String> moves) {
+    BoardHistoryNode start = history.getCurrentHistoryNode();
+    for (String move : moves) {
+      BoardHistoryNode before = history.getCurrentHistoryNode();
+      Stone color = history.isBlacksTurn() ? Stone.BLACK : Stone.WHITE;
+      if (move != null && move.trim().equalsIgnoreCase("pass")) {
+        // Some engines refuse the game-ending pass. Recording it would undo one move too many.
+        BoardHistoryNode last = before;
+        while (last.isRedundantPlayerSnapshot() || last.isUnplayedPlaceholder()) {
+          last = last.previous().orElseThrow();
+        }
+        if (isKnownPass(last.getData())) break;
+        pass(color, false, false, false, MoveSource.SUGGESTION);
+      } else {
+        Optional<int[]> point = asCoordinates(move);
+        if (point.isEmpty()) break; // Resignation or malformed input ends the preview.
+        int[] at = point.get();
+        place(at[0], at[1], color, false, false, false, MoveSource.SUGGESTION);
+      }
+      if (history.getCurrentHistoryNode() == before) break;
     }
-    asCoordinates(move).ifPresent(at -> {
-      place(at[0], at[1], color, false, false, false, MoveSource.SUGGESTION);
-    });
+    return history.getCurrentHistoryNode() != start;
   }
 
   public void placeFromReadBoardGma(int x, int y, Stone color) {

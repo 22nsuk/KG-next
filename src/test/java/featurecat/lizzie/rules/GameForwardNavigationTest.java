@@ -199,11 +199,39 @@ class GameForwardNavigationTest {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"B[]", "B[];PL[W]"})
+  void aPassAtTheLeafAlsoCountsWhenAddingASuggestion(String leaf) throws Exception {
+    try (RulesLayerTestHarness env =
+        game("(;SZ[5];B[aa];W[bb](;B[cc];W[ca];B[ac])(;" + leaf + "))", 5)) {
+      Lizzie.board.goToMoveNumber(2);
+      Lizzie.board.moveToAnyPosition(env.current().getVariations().get(1));
+      while (forward(1)) {}
+      BoardHistoryNode before = env.current();
+      Lizzie.frame.addSuggestionAsBranch(suggests("pass", "E4"));
+      assertTrue(before.next().isEmpty());
+      assertEquals(before, env.current());
+    }
+  }
+
   /** At a leaf, adding a suggestion advances the board. Every later undo needs a matching play. */
   @ParameterizedTest
-  @CsvSource({"true, 1", "true, 2", "false, 1", "false, 2", "false, 3", "true, 3"})
-  void addingAtALeafKeepsTheEngineAtTheDisplayedPosition(boolean engineTurn, int length)
-      throws Exception {
+  @CsvSource({
+    "true,  E4,         eb,         W E4",
+    "false, E4,         eb,         W E4",
+    "true,  E4 D2,      eb dd,      W E4|B D2",
+    "false, E4 D2,      eb dd,      W E4|B D2",
+    "true,  E4 pass D2, eb pass dd, W E4|B pass|W D2",
+    "false, E4 pass D2, eb pass dd, W E4|B pass|W D2",
+    "true,  E4 pass pass,    eb pass, W E4|B pass",
+    "false, E4 pass PASS D2, eb pass, W E4|B pass",
+    "true,  E4 resign pass,  eb,      W E4",
+    "false, E4 ReSiGn D2,    eb,      W E4",
+    "true,  E4 Z9 pass,      eb,      W E4",
+    "false, E4 E4 pass,      eb,      W E4"
+  })
+  void addingAtALeafKeepsTheEngineAtTheDisplayedPosition(
+      boolean engineTurn, String moves, String recorded, String plays) throws Exception {
     try (RulesLayerTestHarness env =
         game("(;SZ[5];B[aa];W[bb](;B[cc];W[ca];B[ac])(;B[ce]))", 5)) {
       Lizzie.board.goToMoveNumber(2);
@@ -240,19 +268,11 @@ class GameForwardNavigationTest {
             }
           });
       EngineManager.isEmpty = false;
-      String[] moves = length == 3 ? new String[] {"E4", "pass", "D2"}
-          : length == 2 ? new String[] {"E4", "D2"} : new String[] {"E4"};
-      Lizzie.frame.addSuggestionAsBranch(suggests(moves));
-      assertEquals(switch (length) {
-        case 1 -> "aa bb ce eb";
-        case 2 -> "aa bb ce eb dd";
-        default -> "aa bb ce eb pass dd";
-      }, line());
-      assertEquals(switch (length) {
-        case 1 -> List.of("W E4");
-        case 2 -> List.of("W E4", "B D2");
-        default -> List.of("W E4", "B pass", "W D2");
-      }, commands);
+      Lizzie.frame.addSuggestionAsBranch(suggests(moves.split(" ")));
+      assertEquals("aa bb ce " + recorded, line());
+      List<String> expected = List.of(plays.split("[|]"));
+      assertEquals(expected, commands);
+      int length = expected.size();
       Lizzie.board.moveToAnyPosition(common);
       assertEquals("aa bb", line());
       assertEquals(java.util.Collections.nCopies(length + 1, "undo"),

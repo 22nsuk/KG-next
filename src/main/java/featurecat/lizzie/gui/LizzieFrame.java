@@ -10673,15 +10673,15 @@ public class LizzieFrame extends JFrame {
   }
 
   public boolean playCurrentVariation(BoardRenderer owner) {
-    return playVariation(owner.applicationSelection(), placeVariation);
+    return playVariation(owner.applicationSelection(), false);
   }
 
   boolean playMiddleVariation(BoardRenderer owner) {
-    return playVariation(owner.takeMiddlePreview(), placeVariation);
+    return playVariation(owner.takeMiddlePreview(), false);
   }
 
   private boolean playVariation(
-      Optional<VariationPreviewState.Selection> selected, Consumer<String> place) {
+      Optional<VariationPreviewState.Selection> selected, boolean asGameBranch) {
     if (selected.isEmpty()) return false;
     VariationPreviewState.Selection snapshot = selected.get();
     List<String> variation = snapshot.input().variation;
@@ -10690,9 +10690,9 @@ public class LizzieFrame extends JFrame {
         Lizzie.config.showSuggestionVariations && displayedLength > 0
             ? Math.min(variation.size(), displayedLength)
             : variation.size();
-    for (int i = 0; i < length; i++) {
-      place.accept(variation.get(i));
-    }
+    List<String> moves = variation.subList(0, length);
+    if (asGameBranch) return Lizzie.board.appendSuggestion(moves);
+    moves.forEach(placeVariation);
     return true;
   }
 
@@ -12779,9 +12779,9 @@ public class LizzieFrame extends JFrame {
   public void addSuggestionAsBranch(BoardRenderer owner) {
     if (!Lizzie.board.getHistory().getCurrentHistoryNode().isMainTrunk()
         && !Lizzie.board.getHistory().getCurrentHistoryNode().next().isPresent()) {
-      Consumer<String> append =
-          isPlayingAgainstLeelaz ? Lizzie.board::placeSuggestion : placeVariation;
-      if (playVariation(owner.applicationSelection(), append)) Lizzie.board.unmarkLineOfTheGame();
+      if (playVariation(owner.applicationSelection(), isPlayingAgainstLeelaz)) {
+        Lizzie.board.unmarkLineOfTheGame();
+      }
     } else owner.addSuggestionAsBranch();
     if (Lizzie.leelaz.isPondering()) Lizzie.leelaz.ponder();
   }

@@ -11531,6 +11531,35 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  @Test
+  void returningFromASuggestionDoesNotUndoARefusedPass(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      beginWithTwoStones(game);
+      BoardHistoryList record =
+          SGFParser.parseSgf("(;SZ[19]KM[7.5];B[cc];W[dd](;B[pm])(;B[pl]))", true);
+      BoardHistoryNode fork = record.getMainEnd().previous().orElseThrow();
+      record.setHead(fork.getVariations().get(1));
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.setHistory(record));
+      sendTheBoardAgain();
+      RunningPair.restoreQueue().submit(() -> {}).get(15, TimeUnit.SECONDS);
+      game.awaitEverywhere("{C17=B, D16=W, Q8=B}");
+      Files.createFile(GameGtpFixture.refusedPass(game.directory, "A"));
+      SwingUtilities.invokeAndWait(
+          () -> {
+            Lizzie.frame.isPlayingAgainstLeelaz = true;
+            Lizzie.frame.addSuggestionAsBranch(
+                new featurecat.lizzie.gui.SelectedSuggestionRenderer(
+                    List.of("E4", "pass", "pass"), new int[] {4, 15}));
+          });
+      game.awaitEverywhere("{C17=B, D16=W, E4=W, Q8=B}");
+      awaitCondition(() -> movesOf(game, "A").equals("PASS E4 Q8 D16 C17"), game::toString, 15);
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.moveToAnyPosition(fork));
+      game.awaitEverywhere("{C17=B, D16=W}");
+      assertEquals("D16 C17", movesOf(game, "A"));
+    }
+  }
+
   @ParameterizedTest
   @CsvSource({
     "step,", "step, B", "pause,", "pause, B", "place,", "place, B"
