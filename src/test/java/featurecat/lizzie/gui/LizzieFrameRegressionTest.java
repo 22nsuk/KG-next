@@ -87,124 +87,29 @@ class LizzieFrameRegressionTest {
   private static final int BOARD_SIZE = 2;
   private static final int BOARD_AREA = BOARD_SIZE * BOARD_SIZE;
 
-  @ParameterizedTest
-  @ValueSource(strings = {"cancel", "replace", "keep"})
-  void cancelledAnalysisGameCannotTakeTheBoardAfterTheSetupCheck(String action) throws Exception {
-    Board previousBoard = Lizzie.board;
-    Leelaz previousEngine = Lizzie.leelaz;
-    SetupCheckBoard board = allocate(SetupCheckBoard.class);
-    board.checking = new CountDownLatch(1);
-    board.release = new CountDownLatch(1);
-    try {
-      var history = new BoardHistoryList(BoardData.empty(19, 19));
-      setDeclaredField(Board.class, board, "history", history);
-      Lizzie.board = board;
-      Lizzie.leelaz = allocate(TrackingLeelaz.class);
-      var frame = allocate(LizzieFrame.class);
-      var dialog = allocate(NewAnaGameDialog.class);
-      var setup = featurecat.lizzie.analysis.GameSetup.of(Lizzie.leelaz);
-      frame.isAnaPlayingAgainstLeelaz = true;
-      frame.setPendingAnalysisGame(dialog);
-      AtomicInteger starts = new AtomicInteger();
-      frame.beginPendingAnalysisGame(dialog, setup, starts::incrementAndGet);
-      try {
-        assertTrue(board.checking.await(5, TimeUnit.SECONDS));
-        if (!action.equals("keep")) {
-          Method cancel = LizzieFrame.class.getDeclaredMethod("cancelPendingAnalysisGame");
-          cancel.setAccessible(true);
-          cancel.invoke(frame);
-          frame.isAnaPlayingAgainstLeelaz = false;
-          if (action.equals("replace")) {
-            frame.isAnaPlayingAgainstLeelaz = true;
-            frame.setPendingAnalysisGame(allocate(NewAnaGameDialog.class));
-          }
-        }
-      } finally {
-        board.release.countDown();
-      }
-      SwingUtilities.invokeAndWait(() -> {});
-      assertEquals(action.equals("keep") ? 1 : 0, starts.get());
-      assertEquals(action.equals("replace"), frame.isUserGameStarting());
-    } finally {
-      board.release.countDown();
-      Lizzie.board = previousBoard;
-      Lizzie.leelaz = previousEngine;
-    }
-  }
-
-  private static final class SetupCheckBoard extends Board {
-    private CountDownLatch checking;
-    private CountDownLatch release;
-
-    @Override
-    public BoardHistoryList getHistory() {
-      if (SwingUtilities.isEventDispatchThread()) {
-        checking.countDown();
-        try {
-          assertTrue(release.await(10, TimeUnit.SECONDS));
-        } catch (InterruptedException failure) {
-          throw new AssertionError(failure);
-        }
-      }
-      return super.getHistory();
-    }
-  }
-
-  /** ReadBoard can stop a pending analysis game while the EDT decides who gets the board. */
-  @ParameterizedTest
-  @ValueSource(strings = {"before", "during", "after"})
-  void endingGamePreparationOffTheEdtCannotLoseTheNextMatchGame(String when) throws Exception {
-    MatchFrame frame = allocate(MatchFrame.class);
+  /** The board reader stops it on its own thread while the event thread may look at both. */
+  @Test
+  void aStartOfAnAnalysisGameThatIsStoppedNeverLooksLikeAGameThatGoesOn() throws Exception {
+    ModeWatchingFrame frame = allocate(ModeWatchingFrame.class);
+    frame.isAnaPlayingAgainstLeelaz = true;
     frame.setPendingAnalysisGame(allocate(NewAnaGameDialog.class));
     Method cancel = LizzieFrame.class.getDeclaredMethod("cancelPendingAnalysisGame");
     cancel.setAccessible(true);
-    AtomicInteger calls = new AtomicInteger();
-    AtomicBoolean onEdt = new AtomicBoolean();
-    Runnable resume =
-        () -> {
-          onEdt.set(SwingUtilities.isEventDispatchThread());
-          calls.incrementAndGet();
-        };
-    if (when.equals("before")) cancel.invoke(frame);
-    if (when.equals("during")) {
-      frame.checked = new CountDownLatch(1);
-      frame.cancelled = new CountDownLatch(1);
-    }
-    FutureTask<Boolean> save = new FutureTask<>(() -> frame.deferMatchDuringGameStart(resume));
-    SwingUtilities.invokeLater(save);
-    if (when.equals("during")) {
-      try {
-        assertTrue(frame.checked.await(5, TimeUnit.SECONDS));
-        cancel.invoke(frame);
-      } finally {
-        frame.cancelled.countDown();
-      }
-    }
-    boolean deferred = save.get(10, TimeUnit.SECONDS);
-    if (when.equals("after")) cancel.invoke(frame);
-    if (!deferred) SwingUtilities.invokeAndWait(resume);
-    SwingUtilities.invokeAndWait(() -> {});
-    assertEquals(!when.equals("before"), deferred);
-    assertEquals(1, calls.get());
-    assertTrue(onEdt.get());
+
+    cancel.invoke(frame);
+
+    assertTrue(frame.startedStill, "the mode is to end while the start is still awaited");
+    assertFalse(frame.isUserGameStarting());
+    assertFalse(frame.hasUserGame());
   }
 
-  private static final class MatchFrame extends LizzieFrame {
-    private CountDownLatch checked;
-    private CountDownLatch cancelled;
+  private static final class ModeWatchingFrame extends LizzieFrame {
+    private boolean startedStill;
 
     @Override
-    boolean isUserGameStarting() {
-      boolean starting = super.isUserGameStarting();
-      if (starting && checked != null && SwingUtilities.isEventDispatchThread()) {
-        checked.countDown();
-        try {
-          assertTrue(cancelled.await(5, TimeUnit.SECONDS));
-        } catch (InterruptedException failure) {
-          throw new AssertionError(failure);
-        }
-      }
-      return starting;
+    public void endGameByAnalysis() {
+      startedStill = isUserGameStarting();
+      super.endGameByAnalysis();
     }
   }
 

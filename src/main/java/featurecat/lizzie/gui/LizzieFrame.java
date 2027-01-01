@@ -303,8 +303,8 @@ public class LizzieFrame extends JFrame {
   private int curSuggestionMoveOrderByNumber = -1;
   public boolean showControls = false;
   private long showControlTime;
-  public boolean isPlayingAgainstLeelaz = false;
-  public boolean isAnaPlayingAgainstLeelaz = false;
+  public volatile boolean isPlayingAgainstLeelaz = false;
+  public volatile boolean isAnaPlayingAgainstLeelaz = false;
   public HumanSlGameController humanSlGame = null;
   private HumanSlTrainingSession humanSlTrainingSession = new HumanSlTrainingSession();
   private HumanSlTrainingBar humanSlTrainingBar;
@@ -2985,14 +2985,9 @@ public class LizzieFrame extends JFrame {
   void beginPendingAnalysisGame(NewAnaGameDialog game, GameSetup setup, Runnable begins) {
     SwingUtilities.invokeLater(
         () -> {
-          if (pendingAnalysisGame != game || !setup.isUnchanged()) return;
-          // ReadBoard can cancel during the engine and board checks. Claim this exact start
-          // under the same monitor as cancellation, without holding it across engine calls.
-          synchronized (this) {
-            if (!mayStartAnalysisGame(game)) return;
-            pendingAnalysisGame = null;
-          }
-          userGameStartEnded();
+          if (!mayStartAnalysisGame(game) || !setup.isUnchanged()) return;
+          pendingAnalysisGame = null;
+          OnlineDialog.userGameStartEnded();
           begins.run();
         });
   }
@@ -3010,36 +3005,22 @@ public class LizzieFrame extends JFrame {
 
   private synchronized void cancelPendingAnalysisGame() {
     if (pendingAnalysisGame == null) return;
+    // ReadBoard stops a game on its own thread. The mode ends first, so that a start that was
+    // stopped never looks like a game that goes on.
+    endGameByAnalysis();
     pendingAnalysisGame = null;
     allowPlaceStone = true;
-    userGameStartEnded();
-  }
-
-  private transient Runnable resumeMatch;
-
-  /** The single saved match waits on the EDT for the whole start, including engine settings. */
-  public boolean deferMatchDuringGameStart(Runnable resume) {
-    if (!isUserGameStarting()) return false;
-    resumeMatch = resume;
-    return true;
-  }
-
-  private void userGameStartEnded() {
-    // ReadBoard may cancel on its reader thread while the EDT is registering the continuation.
-    // Read and consume it on the EDT too, after any next stage of preparation has been installed.
-    SwingUtilities.invokeLater(
-        () -> {
-          if (resumeMatch == null || isUserGameStarting()) return;
-          Runnable resume = resumeMatch;
-          resumeMatch = null;
-          resume.run();
-        });
     OnlineDialog.userGameStartEnded();
   }
 
   /** Whether a game against the user has been asked for that has not started yet. */
-  boolean isUserGameStarting() {
+  public boolean isUserGameStarting() {
     return isHumanGameStartPending() || pendingAnalysisGame != null;
+  }
+
+  /** Whether there is a game against the user, also one that {@link #isUserGameStarting()}. */
+  public boolean hasUserGame() {
+    return isPlayingAgainstLeelaz || isAnaPlayingAgainstLeelaz;
   }
 
   /** Not the moves for another program, whose board recognition decides when to analyze. */
@@ -3085,7 +3066,7 @@ public class LizzieFrame extends JFrame {
     gameAfterSwitch = null;
     pendingHandicap = null;
     allowPlaceStone = true;
-    userGameStartEnded();
+    OnlineDialog.userGameStartEnded();
     return true;
   }
 
@@ -3150,7 +3131,7 @@ public class LizzieFrame extends JFrame {
     @Override
     public void begins() {
       pendingHandicap = null;
-      userGameStartEnded();
+      OnlineDialog.userGameStartEnded();
       begins.run();
     }
 
@@ -3233,7 +3214,7 @@ public class LizzieFrame extends JFrame {
         start.run();
       } finally {
         reservation.close();
-        userGameStartEnded();
+        OnlineDialog.userGameStartEnded();
       }
     }
   }
@@ -3379,13 +3360,13 @@ public class LizzieFrame extends JFrame {
         return;
       }
       if (handicap != 0) {
-        startWithHandicap(engine, handicap, () -> startPreparedGame(firstMove));
+        startWithHandicap(engine, handicap, firstMove);
         return;
       }
       pendingHumanGame = null;
-      userGameStartEnded();
+      OnlineDialog.userGameStartEnded();
       if (!newGame) allowPlaceStone = true;
-      startPreparedGame(firstMove);
+      firstMove.run();
     }
   }
 
@@ -6416,14 +6397,7 @@ public class LizzieFrame extends JFrame {
         && Leelaz.isGameWaitingForEngine()) endGameWithoutTheBoard();
   }
 
-  /** Only a game ready for its first move takes the board from the match. */
-  void startPreparedGame(Runnable firstMove) {
-    // Continuing the finished position can leave both the history and its revision unchanged.
-    if (Lizzie.engineGame != null) Lizzie.engineGame.cancelPendingSuccessor();
-    firstMove.run();
-  }
-
-  /** Reserve the mode while preparing the game. Earlier moves are not its own. */
+  /** Every game against the engine begins here. The moves that were made before are not its own. */
   void beginGame(boolean byAnalysis) {
     Leelaz.leaveMoveOfEarlierGame();
     gameHasMoves = false;
@@ -14496,7 +14470,7 @@ public class LizzieFrame extends JFrame {
       beginGame(true);
       toolbar.isAutoPlay = true;
       Lizzie.leelaz.anaGameResignCount = 0;
-      startPreparedGame(Lizzie.leelaz::startSearchOfAnalysisGame);
+      Lizzie.leelaz.startSearchOfAnalysisGame();
     }
     LizzieFrame.menu.toggleDoubleMenuGameStatus();
     if (fromShortCut)

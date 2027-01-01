@@ -763,19 +763,14 @@ class EngineGameModuleContractTest {
     assertEquals(batch ? 1 : 0, savedFiles(".txt").size());
   }
 
-  @ParameterizedTest
-  @ValueSource(booleans = {true, false})
-  void stoppingFailedBatchKeepsSaveRetryButNeverStartsTheSuccessor(boolean takeOver) throws Exception {
+  @Test
+  void stoppingFailedBatchKeepsSaveRetryButNeverStartsTheSuccessor() throws Exception {
     EngineGameTransaction transaction = playWithRealSave(true, 2, false);
     Files.writeString(manager.outputDirectory, "blocked output");
     completeForSave(new GameOutcome.Resign(EngineGameSide.BLACK));
     BatchSummary completed = Lizzie.engineGame.lastSummary();
 
-    SwingUtilities.invokeAndWait(
-        () -> {
-          if (takeOver) Lizzie.engineGame.cancelPendingSuccessor();
-          else Lizzie.engineGame.stop();
-        });
+    SwingUtilities.invokeAndWait(() -> Lizzie.engineGame.stop());
 
     assertTrue(manager.hasPendingEngineGameSave());
     assertTrue(Lizzie.engineGame.current().saveFailed());

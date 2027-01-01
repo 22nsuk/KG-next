@@ -963,7 +963,7 @@ public class NewAnaGameDialog extends JDialog {
               Runnable begins =
                   () -> {
                     Lizzie.frame.allowPlaceStone = true;
-                    Lizzie.frame.startPreparedGame(Lizzie.leelaz::startSearchOfAnalysisGame);
+                    Lizzie.leelaz.startSearchOfAnalysisGame();
                   };
               if (asksForHandicap && !player.isZen) {
                 Lizzie.frame.startWithHandicap(player, handicap, begins);

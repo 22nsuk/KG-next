@@ -31,7 +31,7 @@ public final class EngineGameDesktop {
   static boolean ownsGameButtons() {
     if (!batchActive()) return false;
     return Lizzie.engineGame.current().startingOrPlaying()
-        || !(Lizzie.frame.isPlayingAgainstLeelaz || Lizzie.frame.isAnaPlayingAgainstLeelaz);
+        || !Lizzie.frame.hasUserGame();
   }
 
   /** Whether the user cannot switch the analysis on or off, as the engine game has the engines. */

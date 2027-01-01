@@ -9754,8 +9754,21 @@ class EngineManagerLifecycleReservationTest {
     assertTrue(Lizzie.engineGame.current().betweenGames(), "the user game is still pending");
   }
 
+  /** The board reader ends a game on its own thread. Here that is the one of the test. */
+  private static void theBoardReaderGets(String line) throws Exception {
+    assertFalse(SwingUtilities.isEventDispatchThread());
+    ReadBoard reader = allocate(ReadBoard.class);
+    setField(reader, "conflictTracker", new SyncConflictTracker());
+    setField(reader, "historyJumpTracker", new SyncHistoryJumpTracker());
+    setField(reader, "localNavigationTracker", new SyncLocalNavigationTracker());
+    reader.parseLine(line);
+  }
+
   @ParameterizedTest
-  @CsvSource({"refused, false", "cancelled, false", "cancelled, true", "ready, false", "ready, true"})
+  @CsvSource({
+    "refused, false", "cancelled, false", "cancelled, true", "noponder, false", "noponder, true",
+    "ready, false", "ready, true"
+  })
   void onlyAPreparedTimedGameTakesTheBoardFromTheMatch(
       String outcome, boolean savesFirst, @org.junit.jupiter.api.io.TempDir Path root)
       throws Exception {
@@ -9792,6 +9805,7 @@ class EngineManagerLifecycleReservationTest {
         }
         if (savesFirst) saveDuringGameStart(game, release);
         if (outcome.equals("cancelled")) game.presses("stopGame");
+        if (outcome.equals("noponder")) theBoardReaderGets("noponder");
       } finally {
         Files.deleteIfExists(hold);
       }
@@ -9885,10 +9899,12 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** Without a move the game leaves the record as it was, whether it goes on or has ended. */
   @ParameterizedTest
-  @ValueSource(booleans = {true, false})
-  void continuingTheFinishedPositionCancelsOnlyTheNextEngineGame(
-      boolean genmove, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+  @CsvSource({"true, goes on", "true, noponder", "false, goes on", "false, stopsync"})
+  void onlyAGameThatGoesOnFromTheFinishedPositionKeepsTheBoardFromTheMatch(
+      boolean genmove, String then, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    boolean goesOn = then.equals("goes on");
     BottomToolbar previousToolbar = LizzieFrame.toolbar;
     CountDownLatch release = new CountDownLatch(1);
     CountDownLatch saved = new CountDownLatch(1);
@@ -9919,11 +9935,20 @@ class EngineManagerLifecycleReservationTest {
         awaitCondition(
             () -> isAGamePlayed() && !Lizzie.frame.isHumanGameStartPending(), game::toString, 15);
         assertTrue(Lizzie.engineGame.current().betweenGames());
-        assertFalse(Lizzie.engineGame.successorPending(), "a new board would replace the human game");
+        if (!goesOn) {
+          theBoardReaderGets(then);
+          assertFalse(isAGamePlayed());
+          assertSame(position, Lizzie.board.getHistory().getCurrentHistoryNode());
+        }
       } finally {
         release.countDown();
       }
       assertTrue(saved.await(15, TimeUnit.SECONDS));
+      if (!goesOn) {
+        awaitCondition(() -> Lizzie.engineGame.current().playing(), game::toString, 15);
+        assertEquals(2, Lizzie.engineGame.lastSummary().gameOrdinal());
+        return;
+      }
       game.awaitNoEngineGame();
       assertEquals(1, Lizzie.engineGame.lastSummary().gameOrdinal());
       assertSame(position, Lizzie.board.getHistory().getCurrentHistoryNode());

@@ -375,13 +375,6 @@ public final class EngineGameModule implements EngineGameControl, EngineGameStat
     }
   }
 
-  /** Leave the completed game and its save intact when the user takes over the board. */
-  public void cancelPendingSuccessor() {
-    synchronized (lock) {
-      pendingSuccessor = false;
-    }
-  }
-
   public boolean successorPending() {
     synchronized (lock) {
       return pendingSuccessor;
