@@ -24,7 +24,7 @@ import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-class MeasuredKataGoTuningTest {
+public class MeasuredKataGoTuningTest {
   @TempDir Path directory;
   private static final MeasuredKataGoTuning.Verification VERIFIED = (entry, command, report) -> {};
 
@@ -407,6 +407,11 @@ class MeasuredKataGoTuningTest {
           "analysis-engine-ssh-info", new JSONObject().put("useJavaSSH", enabled));
   }
 
+  /** Use the same accepted measurements for the real child-process launch check. */
+  public static Path liveReport(Path directory, JSONObject fingerprint) throws IOException {
+    return Environment.writeReport(directory, Scene.LIVE, fingerprint);
+  }
+
   private final class Environment implements AutoCloseable {
     final Config previous = Lizzie.config;
     final EngineData entry = new EngineData();
@@ -439,6 +444,11 @@ class MeasuredKataGoTuningTest {
               .put("driverVersion", "test driver")
               .put("memoryMiB", 10000)
               .put("commandSemantics", new JSONObject());
+      return writeReport(directory, scene, fingerprint);
+    }
+
+    private static Path writeReport(Path directory, Scene scene, JSONObject fingerprint)
+        throws IOException {
       JSONObject baseline = new JSONObject().put("nnMaxBatchSize", 16);
       JSONObject candidate = new JSONObject().put("nnMaxBatchSize", 32);
       if (scene == Scene.LIVE) {

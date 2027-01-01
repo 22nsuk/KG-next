@@ -529,8 +529,8 @@ public class AnalysisEngine {
     ProcessBuilder processBuilder = null;
     CommandLaunchHelper.LaunchSpec observedLaunch = launchSpec;
     if (isLocal) {
-      engineExecutable = KataGoRuntimeHelper.resolveCommandExecutable(commands);
-      processBuilder = KataGoRuntimeHelper.prepareEngineProcessBuilder(launchSpec, engineExecutable);
+      processBuilder = KataGoRuntimeHelper.prepareEngineProcessBuilder(launchSpec);
+      engineExecutable = KataGoRuntimeHelper.pinBundledExecutable(processBuilder);
       observedLaunch = CommandLaunchHelper.LaunchSpec.fromProcessBuilder(processBuilder);
     }
     startupDiagnosticAttempt = null;
@@ -612,7 +612,7 @@ public class AnalysisEngine {
       }
       // One CUDA kernel choice for this start: its CUDA check, INT8 decision and command.
       CudaKernelOptions.Choice kernelChoice = CudaKernelOptions.Choice.current();
-      if (Config.isBundledKataGoCommand(engineCommand)) {
+      if (Config.isBundledKataGoExecutable(engineExecutable)) {
         try {
           kernelChoice =
               factory.prepareRuntime(this, engineExecutable, kernelChoice, startup::trackProcess);

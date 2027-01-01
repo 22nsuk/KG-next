@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.Predicate;
 
 /** Engine installation lookup shared by launch and logging, independent of the runtime catalog. */
 public final class KataGoEngineLocation {
@@ -40,6 +41,12 @@ public final class KataGoEngineLocation {
   }
 
   public static Path bootstrapExecutable(List<String> commands, File workingDirectory) {
+    // Diagnostics cannot tell which PATH candidate a process actually started.
+    return resolveExecutable(commands, workingDirectory, null);
+  }
+
+  static Path resolveExecutable(
+      List<String> commands, File workingDirectory, Predicate<Path> bundled) {
     if (commands == null || commands.isEmpty()) {
       return null;
     }
@@ -57,13 +64,16 @@ public final class KataGoEngineLocation {
     if (!OsPlatform.isWindows()) {
       Path childDirectory = workingDirectory == null ? Path.of("") : workingDirectory.toPath();
       try {
-        return unixBootstrapExecutable(token, direct, childDirectory);
+        return unixExecutable(commands, direct, childDirectory, bundled);
       } catch (IOException | InvalidPathException | SecurityException unavailable) {
         return null;
       }
     }
     Path selected = windowsBootstrapExecutable(direct);
     if (selected == null) return null;
+    // An explicit path already selects its installation. Keep its Windows spelling (including
+    // short parent names) for saved-entry matching, launch and any sibling CUDA companion.
+    if (bundled != null && selected.equals(direct)) return direct;
     try {
       // Classify the installed filename (including Win32 aliases), keeping its installation directory.
       return selected.toRealPath(LinkOption.NOFOLLOW_LINKS);
@@ -121,8 +131,10 @@ public final class KataGoEngineLocation {
     return absolute.getParent().toRealPath().resolve(absolute.getFileName());
   }
 
-  private static Path unixBootstrapExecutable(String token, Path program, Path childDirectory)
+  private static Path unixExecutable(
+      List<String> commands, Path program, Path childDirectory, Predicate<Path> bundled)
       throws IOException {
+    String token = commands.get(0);
     // Path drops trailing slashes. exec receives the verbatim operand, which must name a file.
     if (token.endsWith("/") || program.endsWith(".") || program.endsWith("..")) return null;
     if (token.indexOf('/') >= 0) {
@@ -139,6 +151,16 @@ public final class KataGoEngineLocation {
       Path candidate = childDirectory.resolve(entry).resolve(program);
       if (!isExecutableFile(candidate)) continue;
       Path executable = unixInstallationPath(candidate);
+      if (bundled != null) {
+        if (installation == null) installation = executable;
+        // exec can skip even a +x script (e.g. its interpreter is missing). If a bundle is
+        // anywhere in the search, never let a different engine inherit the selected policy.
+        if (bundled.test(executable)) {
+          commands.set(0, installation.toString());
+          return installation;
+        }
+        continue;
+      }
       // Unix can skip an executable at launch. Only attribute markers to a unique installation.
       if (installation == null) {
         installation = executable;

@@ -74,16 +74,35 @@ public final class EngineThreadPolicy {
     }
   }
 
+  /** The source available to this process, including when restoring after a runtime override. */
+  public static Source sourceForLaunch(EngineData entry, JSONObject environment) {
+    return source(entry) == Source.BENCHMARK && matchesLaunchTarget(entry, environment)
+        ? Source.BENCHMARK
+        : Source.CFG;
+  }
+
   /** Zero means CFG, remote-managed, or an explicit launch override; never consults global values. */
-  public static int threadsForLaunch(EngineData entry, List<String> command) {
+  public static int threadsForLaunch(EngineData entry, List<String> command, JSONObject environment) {
     if (entry == null
         || isRemoteManaged(entry.commands, entry.useJavaSSH)
         || !isLocalKataGoCommand(entry.commands, false)
         || KataGoRuntimeHelper.hasEffectiveNumSearchThreadsOverride(command)
-        || source(entry) == Source.CFG) return 0;
+        || sourceForLaunch(entry, environment) == Source.CFG) return 0;
     int threads = recommendedThreads(entry);
     if (threads <= 0) throw new IllegalStateException(message("invalidRecommendation"));
     return threads;
+  }
+
+  /** A fresh benchmark may describe the installation on disk, not the running process. */
+  public static int threadsForNextLaunch(EngineData entry) {
+    if (source(entry) != Source.BENCHMARK) return 0;
+    JSONObject next = null;
+    try {
+      next = environment(KataGoAutoSetupHelper.inspectSavedEngine(entry));
+    } catch (IOException | RuntimeException unavailable) {
+      // Use the same unknown-environment rule as a real start, without probing the GPU.
+    }
+    return threadsForLaunch(entry, Utils.splitCommand(decodedCommand(entry.commands)), next);
   }
 
   /** For a check that is not tied to a launch: the INT8 part comes from stored results only. */
@@ -113,7 +132,7 @@ public final class EngineThreadPolicy {
       }
     }
     if (!additionalConfigs.isEmpty()) environment.put("additionalConfigs", additionalConfigs);
-    // Only a non-default switch is recorded, so results saved before the switch existed match.
+    // Record the actual overrides. An omitted INT8 key can now mean a different precision.
     Map<String, String> cudaKernelOptions =
         kernelChoice.launchOverrides(
             snapshot.enginePath,
@@ -131,6 +150,30 @@ public final class EngineThreadPolicy {
         .put("path", path.toAbsolutePath().normalize().toString())
         .put("size", Files.size(path))
         .put("modified", Files.getLastModifiedTime(path).toMillis());
+  }
+
+  /** A chosen search count survives ordinary config edits, but not a different engine or precision. */
+  public static boolean matchesLaunchTarget(EngineData entry, JSONObject current) {
+    JSONObject saved =
+        entry.threadPolicy == null ? null : entry.threadPolicy.optJSONObject("environment");
+    if (saved == null) {
+      // A legacy count without metadata cannot identify a PATH installation.
+      List<String> tokens = Utils.splitCommand(decodedCommand(entry.commands));
+      return !tokens.isEmpty()
+          && (tokens.get(0).contains("/") || tokens.get(0).contains("\\"))
+          && (current == null || !current.has("cudaKernelOptions"));
+    }
+    if (current == null) return false;
+    JSONObject engine = saved.optJSONObject("engine");
+    if (engine == null
+        || !engine.similar(current.optJSONObject("engine"))
+        || !saved.optString("workingDirectory").equals(current.optString("workingDirectory"))
+        || !saved.optString("command").equals(current.optString("command"))) {
+      return false;
+    }
+    JSONObject previousOptions = saved.optJSONObject("cudaKernelOptions");
+    JSONObject launchOptions = current.optJSONObject("cudaKernelOptions");
+    return previousOptions == null ? launchOptions == null : previousOptions.similar(launchOptions);
   }
 
   /** For a status line that is not tied to a launch: never runs a probe or a GPU query. */

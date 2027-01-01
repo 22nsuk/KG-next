@@ -23,8 +23,8 @@ import org.json.JSONArray;
  * on, since {@code cudaUseFusedFFN=true} stops engines without CUTLASS and GPUs below compute
  * capability 8.0 from starting. The other is the experimental INT8 opt-in: KG-next adds {@code
  * cudaUseInt8=true} only after {@link KataGoRuntimeHelper#resolveCudaKernelChoice} has checked the
- * platform, driver, GPUs and a probe of the engine and model (see {@link CudaInt8Support}). With
- * the default settings this class adds nothing, so launch commands stay byte-for-byte unchanged.
+ * platform, driver, GPUs and a probe of the engine and model (see {@link CudaInt8Support}).
+ * Otherwise it explicitly disables INT8, since newer bundled engines default to enabling it.
  */
 public final class CudaKernelOptions {
   /** {@code config.txt} {@code ui} key; {@code true} means the fused FFN kernel is turned off. */
@@ -142,11 +142,9 @@ public final class CudaKernelOptions {
      * Returns the overrides KG-next adds when launching {@code executable} with {@code command}
      * for {@code purpose}.
      *
-     * <p>Empty when the switches are at their defaults, when the executable is not a bundled CUDA
-     * build (TensorRT, OpenCL, Metal and user-supplied engines are left alone), or when the command
-     * already sets a key itself: a value the user typed into the engine command always wins. INT8
-     * goes in only when its decision is {@link Int8Decision#ACTIVE}, and the CUDA graphs key only
-     * together with INT8.
+     * <p>Only bundled CUDA builds get overrides. A key typed into the command always wins.
+     * Pin INT8 off even for an unresolved launch, a failed probe or the AI Coach companion.
+     * Only an active opt-in gets true and the optional CUDA graphs override.
      */
     public Map<String, String> launchOverrides(
         Path executable, List<String> command, LaunchPurpose purpose) {
@@ -157,23 +155,25 @@ public final class CudaKernelOptions {
       if (fusedFfnDisabled && typedValue(command, FUSED_FFN_OVERRIDE).isEmpty()) {
         overrides.put(FUSED_FFN_OVERRIDE, "false");
       }
-      if (injectsInt8(executable, command, purpose)) {
-        overrides.put(INT8_OVERRIDE, "true");
-        if (int8GraphsOff && typedValue(command, GRAPHS_OVERRIDE).isEmpty()) {
+      if (!int8TypedInCommand(command)) {
+        boolean enabled = enablesInt8(executable, command, purpose);
+        overrides.put(INT8_OVERRIDE, Boolean.toString(enabled));
+        if (enabled && int8GraphsOff && typedValue(command, GRAPHS_OVERRIDE).isEmpty()) {
           overrides.put(GRAPHS_OVERRIDE, "false");
         }
       }
       return overrides.isEmpty() ? Map.of() : Collections.unmodifiableMap(overrides);
     }
 
-    /** Returns whether a launch of {@code command} for {@code purpose} gets KG-next's INT8 key. */
+    /** Only KG-next's own true override arms INT8 failure detection and recovery. */
     public boolean injectsInt8(Path executable, List<String> command, LaunchPurpose purpose) {
-      if (!int8Requested
-          || !isInt8Purpose(purpose)
-          || !appliesTo(executable)
-          || typedValue(command, INT8_OVERRIDE).isPresent()) {
-        return false;
-      }
+      return appliesTo(executable)
+          && !int8TypedInCommand(command)
+          && enablesInt8(executable, command, purpose);
+    }
+
+    private boolean enablesInt8(Path executable, List<String> command, LaunchPurpose purpose) {
+      if (!int8Requested || !isInt8Purpose(purpose)) return false;
       Int8Decision decision =
           int8 == Int8Decision.CACHED
               ? KataGoRuntimeHelper.cachedCudaInt8Decision(executable, command, this, purpose)
@@ -259,7 +259,7 @@ public final class CudaKernelOptions {
     return !normalized.equals("nvidia-tensorrt") && !normalized.equals("nvidia50-trt");
   }
 
-  /** Returns whether INT8 can apply to a launch for {@code purpose}; AI Coach is left out. */
+  /** AI Coach and the GTP configuration probe never opt in to INT8. */
   public static boolean isInt8Purpose(LaunchPurpose purpose) {
     return purpose == LaunchPurpose.MAIN_GTP
         || purpose == LaunchPurpose.ANALYSIS

@@ -88,14 +88,13 @@ are resolved from the saved local command, never from a report-provided path.
 The setup page's CUDA kernel switch is one of those launch policies. Turning the
 CUTLASS fused FFN kernel off adds `cudaUseFusedFFN=false` to bundled CUDA launches,
 so a report measured with the other setting no longer matches and must be measured
-again. The default setting adds nothing and leaves existing fingerprints unchanged.
-The experimental INT8 switch is another: a launch for which INT8 is decided adds
-`cudaUseInt8=true`, and `cudaUseCudaGraphs=false` when its graphs box is off. Turning
-either on or off, or a change in that decision, therefore also invalidates a report
-measured the other way. With INT8 off nothing is added. A launch with INT8 on whose
-decision is not stored yet (before its first INT8 check) does not apply an overlay,
-because the check that compares the report cannot know whether that launch will
-add the key; a later start applies it if it still matches.
+again. The default FFN setting adds no FFN override.
+Bundled CUDA launches also record `cudaUseInt8=false` unless the INT8 check passes
+and the user opted in. In that case KG-next adds `cudaUseInt8=true` and, if requested,
+`cudaUseCudaGraphs=false`. An explicit command value still takes precedence.
+An older report with no INT8 key may describe a different precision and must be
+measured again if its fingerprint differs. Until an opt-in decision is available,
+KG-next defers the overlay check. A later start applies it if the report matches.
 
 Accepted parameters are added as a scene-specific launch overlay. The saved
 command remains unchanged. Whole-game overlays do not affect quick analysis or

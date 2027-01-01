@@ -3,7 +3,6 @@ package featurecat.lizzie.analysis;
 import featurecat.lizzie.Config;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.util.CommandLaunchHelper;
-import featurecat.lizzie.util.KataGoEngineLocation;
 import featurecat.lizzie.util.KataGoRuntimeHelper;
 import featurecat.lizzie.util.Utils;
 import featurecat.lizzie.util.katago.CudaInt8Support;
@@ -138,10 +137,9 @@ public final class BenchmarkExecution {
         return;
       }
       CommandLaunchHelper.LaunchSpec launch = CommandLaunchHelper.prepare(tokens);
+      Path executable = KataGoRuntimeHelper.pinBundledExecutable(launch);
       List<String> argv = launch.getCommandParts();
-      Path executable = KataGoRuntimeHelper.resolveCommandExecutable(argv);
-      boolean bundled = Config.isBundledKataGoCommand(engineCommand);
-      if (bundled) {
+      if (Config.isBundledKataGoExecutable(executable)) {
         // The CUDA kernel switches apply here as to every bundled launch. One choice serves the
         // command and its CUDA compatibility probe, so both use the same kernel; INT8 is decided
         // after the runtime check and before the command gets its keys.
@@ -167,15 +165,15 @@ public final class BenchmarkExecution {
       synchronized (lock) {
         if (cancelled) return;
       }
-      ProcessBuilder builder = new ProcessBuilder(argv);
-      CommandLaunchHelper.configureProcessBuilder(builder, launch);
-      if (bundled) KataGoRuntimeHelper.configureBundledProcessBuilder(builder, executable);
+      // Only explicitly bundled commands historically ran in the app directory. PATH commands
+      // must keep their launch directory for relative inputs such as -sgf positions.sgf.
+      ProcessBuilder builder =
+          KataGoRuntimeHelper.prepareEngineProcessBuilder(
+              launch, Config.isBundledKataGoCommand(engineCommand) ? executable : null);
+      KataGoRuntimeHelper.configureEngineEnvironment(builder, launch, executable);
       builder.command(
           KataGoRuntimeHelper.withMissingOnnxOptions(
-              argv,
-              KataGoEngineLocation.bootstrapExecutable(argv, builder.directory()),
-              builder.directory(),
-              this::isCancelled));
+              argv, executable, builder.directory(), this::isCancelled));
       created = builder.start();
       synchronized (lock) {
         process = created;

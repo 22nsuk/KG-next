@@ -23,6 +23,125 @@ import org.junit.jupiter.api.io.TempDir;
 class LeelazKataGoThreadSettingsTest {
   @TempDir Path root;
 
+  static void installQuietUi() throws Exception {
+    var field = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+    field.setAccessible(true);
+    var allocator = (sun.misc.Unsafe) field.get(null);
+    Lizzie.gtpConsole = (QuietConsole) allocator.allocateInstance(QuietConsole.class);
+    Lizzie.frame = (QuietFrame) allocator.allocateInstance(QuietFrame.class);
+  }
+
+  @Test
+  @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.LINUX)
+  void restorePreviewFollowsTheNextLaunchAfterAnEngineChange() throws Exception {
+    Path executable = Files.writeString(root.resolve("katago"),
+        """
+        #!/bin/sh
+        while read -r id command; do
+          case "$command" in
+            "kata-set-param numSearchThreads 7") printf '=%s\\n\\n' "$id" ;;
+          esac
+        done
+        """);
+    assertTrue(executable.toFile().setExecutable(true));
+    Path cfg = Files.writeString(root.resolve("gtp.cfg"), "numSearchThreads=3");
+    Path model = Files.writeString(root.resolve("model.bin.gz"), "fixture");
+    String command = executable + " gtp -config " + cfg + " -model " + model;
+    try (Environment env = new Environment(command)) {
+      EngineData entry = saveEntry(command, EngineThreadPolicy.Source.BENCHMARK, 8);
+      var snapshot = KataGoAutoSetupHelper.inspectSavedEngine(entry);
+      entry.threadPolicy.put("environment", EngineThreadPolicy.environment(snapshot));
+      Utils.saveEngineSettings(new java.util.ArrayList<>(List.of(entry)));
+      env.engine.savedEntryId = entry.id;
+      Lizzie.setPrimaryEngine(env.engine);
+      env.engine.startEngine(0);
+      env.engine.started = env.engine.isLoaded = env.engine.isKatago = true;
+      var runtime = env.engine.captureRuntimeSearchThreads();
+      assertEquals(7, runtime.apply(7).get(3, java.util.concurrent.TimeUnit.SECONDS));
+      var initial = runtime.prepareRestore();
+      assertEquals(8, initial.recommendedThreads());
+
+      var originalTime = Files.getLastModifiedTime(executable);
+      var changedTime = java.nio.file.attribute.FileTime.fromMillis(originalTime.toMillis() - 10_000);
+      Files.setLastModifiedTime(executable, changedTime);
+      assertRestoreNeedsNewConfirmation(initial, runtime);
+      var stale = runtime.prepareRestore();
+      assertEquals(Leelaz.RuntimeThreadSource.CFG, stale.source());
+      assertNull(stale.recommendedThreads());
+
+      Files.setLastModifiedTime(executable, originalTime);
+      assertRestoreNeedsNewConfirmation(stale, runtime);
+      Files.setLastModifiedTime(executable, changedTime);
+      entry.threadPolicy.put("environment", EngineThreadPolicy.environment(snapshot));
+      entry.threadPolicy.put("katago-benchmark-threads", 10);
+      Utils.saveEngineSettings(new java.util.ArrayList<>(List.of(entry)));
+      var refreshed = runtime.prepareRestore();
+      assertEquals(Leelaz.RuntimeThreadSource.BENCHMARK, refreshed.source());
+      assertEquals(10, refreshed.recommendedThreads());
+      assertEquals(7, runtime.lastConfirmedValue());
+    }
+  }
+
+  private static void assertRestoreNeedsNewConfirmation(
+      Leelaz.RuntimeThreadSourceRestore preview, Leelaz.RuntimeSearchThreads runtime) {
+    var failure = assertThrows(java.util.concurrent.ExecutionException.class,
+        () -> preview.execute(next -> java.util.concurrent.CompletableFuture.completedFuture(null))
+            .get(3, java.util.concurrent.TimeUnit.SECONDS));
+    assertEquals(Lizzie.resourceBundle.getString("SetKataEngines.threadStale"),
+        failure.getCause().getMessage());
+    assertTrue(runtime.isCurrent());
+    assertEquals(Leelaz.RuntimeThreadOverrideState.ON, runtime.overrideState());
+    assertEquals(7, runtime.lastConfirmedValue());
+  }
+
+  @Test
+  @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.LINUX)
+  void measurementAfterAnEngineChangeRequestsARestartForTheNextLaunch() throws Exception {
+    Path executable = Files.writeString(root.resolve("katago"),
+        """
+        #!/bin/sh
+        if [ "$1" = benchmark ]; then
+          echo 'numSearchThreads = 8: (baseline) (recommended)'
+        else
+          cat >/dev/null
+        fi
+        """);
+    assertTrue(executable.toFile().setExecutable(true));
+    Path cfg = Files.writeString(root.resolve("gtp.cfg"), "numSearchThreads=3");
+    Path model = Files.writeString(root.resolve("model.bin.gz"), "fixture");
+    String command = executable + " gtp -config " + cfg + " -model " + model;
+    try (Environment env = new Environment(command)) {
+      var requests = new java.util.concurrent.atomic.AtomicInteger();
+      Leelaz running = new Leelaz(command) {
+        @Override public AutomaticRestartAttempt beginAutomaticEngineRestartAttempt() {
+          requests.incrementAndGet();
+          return null; // Another operation owns the engine.
+        }
+      };
+      try {
+        EngineData entry = saveEntry(command, EngineThreadPolicy.Source.CFG, 0);
+        running.savedEntryId = entry.id;
+        running.startEngine(0);
+        running.started = running.isLoaded = running.isKatago = true;
+        Files.setLastModifiedTime(executable, java.nio.file.attribute.FileTime.fromMillis(
+            Files.getLastModifiedTime(executable).toMillis() - 10_000));
+        var target = KataGoRuntimeHelper.captureBenchmarkTarget(
+            KataGoAutoSetupHelper.inspectSavedEngine(entry), false);
+        KataGoRuntimeHelper.runBenchmarkAndApply(target, null, null);
+        EngineData selected = EngineThreadPolicy.saveSource(entry.id, EngineThreadPolicy.Source.BENCHMARK);
+        assertFalse(running.matchesThreadStartupEnvironment(
+            selected.threadPolicy.getJSONObject("environment")));
+        assertTrue(running.isThreadPolicyPending(selected));
+        assertFalse(running.applySavedThreadPolicy(selected));
+        assertEquals(1, requests.get());
+        assertTrue(running.isThreadPolicyPending(selected));
+      } finally {
+        running.isNormalEnd = true;
+        running.forceQuit();
+      }
+    }
+  }
+
   @Test
   @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.LINUX)
   void explicitLocalThreadOverrideSurvivesActualProcessInitialization() throws Exception {
@@ -217,13 +336,7 @@ class LeelazKataGoThreadSettingsTest {
       Lizzie.config.uiConfig = new org.json.JSONObject();
       Lizzie.config.leelazConfig = new org.json.JSONObject();
       Lizzie.config.config = new org.json.JSONObject();
-      java.lang.reflect.Field unsafeField = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
-      unsafeField.setAccessible(true);
-      Lizzie.gtpConsole =
-          (QuietConsole)
-              ((sun.misc.Unsafe) unsafeField.get(null)).allocateInstance(QuietConsole.class);
-      Lizzie.frame =
-          (QuietFrame) ((sun.misc.Unsafe) unsafeField.get(null)).allocateInstance(QuietFrame.class);
+      installQuietUi();
       Lizzie.config.firstLoadKataGo = false;
       Lizzie.config.autoLoadKataEngineWRN = true;
       Lizzie.config.autoLoadTxtKataEngineWRN = "0.2";

@@ -1063,6 +1063,7 @@ class EngineGameModuleContractTest {
     assertFalse(manager.hasPendingEngineGameSave());
     assertEquals(0, manager.successorStarts);
     assertInstanceOf(EngineGameSnapshot.Idle.class, Lizzie.engineGame.current());
+    ExactSnapshotRestoreProtocolFixture.awaitRestoreWorker();
     assertReplacementUnchanged.run();
     assertSame(record, original.getGameInfo().engineGameRecord());
     assertTotals(summary);
@@ -1808,14 +1809,24 @@ class EngineGameModuleContractTest {
 
 
   @Test
-  void previousHistoryKeepsPreviousRecordAfterNextGameStarts() {
+  void previousHistoryKeepsPreviousRecordAfterNextGameStarts() throws Exception {
+    manager.outputDirectory = directory.resolve("EngineGames");
+    manager.manualActivation = true;
     playAccepted(genmoveBatchSpec(2, true));
+    activateOwner(Lizzie.engineGame.transaction());
+    manager.manualActivation = false;
+    EngineManager.EngineGameOwnerTransaction firstOwner =
+        EngineManager.activeEngineGameTransactionForTest();
+    assertNotNull(firstOwner);
     GameInfo firstInfo = Lizzie.board.getHistory().getGameInfo();
-    completeCurrent(new GameOutcome.Resign(EngineGameSide.BLACK));
+    completeForSave(new GameOutcome.Resign(EngineGameSide.BLACK));
     EngineGameRecord firstRecord = firstInfo.engineGameRecord();
     assertNotNull(firstRecord);
     assertEquals(FIRST, firstRecord.context().black().identity());
 
+    // Installing the next game during retirement would send it to the previous game's
+    // recording-only engine and leave the shared board restore worker waiting for a reply.
+    firstOwner.retirementCompleted.get(5, TimeUnit.SECONDS);
     BoardHistoryList nextHistory = new BoardHistoryList(BoardData.empty(19, 19));
     Lizzie.board.setHistory(nextHistory);
     Lizzie.engineGame.onOwnerRetired();
@@ -2270,6 +2281,15 @@ class EngineGameModuleContractTest {
     manager.manualActivation = true;
     manager.runWorkersInline = true;
     manager.runRetirementContinuations = true;
+    // Save completion, failure and retry can each hand the board to either participant.
+    // Keep the shared restore worker free even if a previous game still has a reply in flight.
+    // Analysis games install their own readers in SavedGameParameters.
+    if (genmove) {
+      for (OccupancyLeelaz engine : List.of(black, white)) {
+        ExactSnapshotRestoreProtocolFixture.install(
+            engine, command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+      }
+    }
     LizzieFrame.isSavingRaw = false;
     Lizzie.board.movelistwr = new ArrayList<>();
     BoardHistoryList history =
@@ -2957,6 +2977,10 @@ class EngineGameModuleContractTest {
       try {
         releaseRestoreReadback();
         session.restoreAndWait(5000);
+        // Parameter readback queues the board restore. Keep both readers alive through its
+        // final numbered response, even when the test itself did not need to wait for it.
+        awaitUntil(() -> !Lizzie.board.isEngineAlignmentPending());
+        ExactSnapshotRestoreProtocolFixture.awaitRestoreWorker();
       } finally {
         try (blackTransport; whiteTransport) {}
       }

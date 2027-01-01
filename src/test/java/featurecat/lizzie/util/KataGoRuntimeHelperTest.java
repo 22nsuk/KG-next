@@ -1032,8 +1032,7 @@ public class KataGoRuntimeHelperTest {
             KataGoRuntimeHelper.cudaCompatibilityProbeMarker(fixture.engine),
             KataGoRuntimeHelper.buildCudaCompatibilityProbeSignature(
                 fixture.engine,
-                inputs.modelPath,
-                inputs.configPath,
+                inputs,
                 System.getProperty("lizzie.opencl.nvidiaDriverVersion")));
       }
       KataGoRuntimeHelper.ensureBundledRuntimeReady(
@@ -4085,11 +4084,10 @@ public class KataGoRuntimeHelperTest {
           List<String> defaultProbe =
               KataGoRuntimeHelper.buildCudaCompatibilityProbeCommand(engine, defaults);
           assertFalse(String.join(" ", defaultProbe).contains("cudaUseFusedFFN"));
-          // Probe results saved before the switch existed stay valid.
-          assertEquals(
-              KataGoRuntimeHelper.buildCudaCompatibilityProbeSignature(
-                  engine, model, config, "560.76"),
-              defaultSignature);
+          // A previous check with implicit precision cannot certify a default-on engine.
+          String baseSignature =
+              KataGoRuntimeHelper.buildCudaCompatibilityProbeSignature(engine, model, config, "560.76");
+          assertEquals(baseSignature + "|overrides=[\"cudaUseInt8=false\"]", defaultSignature);
 
           Lizzie.config.katagoCudaFusedFfnDisabled = true;
           KataGoRuntimeHelper.CudaCompatibilityProbeInputs off =
@@ -4103,7 +4101,7 @@ public class KataGoRuntimeHelperTest {
           assertEquals("1", overrides.get("numSearchThreads"));
           assertEquals("false", overrides.get("logToStderr"));
           assertEquals(
-              defaultSignature + "|overrides=[\"cudaUseFusedFFN=false\"]",
+              baseSignature + "|overrides=[\"cudaUseFusedFFN=false,cudaUseInt8=false\"]",
               KataGoRuntimeHelper.buildCudaCompatibilityProbeSignature(engine, off, "560.76"));
         });
   }
@@ -4130,7 +4128,7 @@ public class KataGoRuntimeHelperTest {
                   .contains("cudaUseFusedFFN"));
           assertEquals(
               KataGoRuntimeHelper.buildCudaCompatibilityProbeSignature(
-                  engine, model, config, "560.76"),
+                  engine, model, config, "560.76") + "|overrides=[\"cudaUseInt8=false\"]",
               KataGoRuntimeHelper.buildCudaCompatibilityProbeSignature(engine, kept, "560.76"));
 
           // And the other way round.
@@ -4216,7 +4214,7 @@ public class KataGoRuntimeHelperTest {
                 typed, KataGoCommandSpec.parse(probe).effectiveOverrides().get("cudaUseFusedFFN"));
             assertTrue(
                 KataGoRuntimeHelper.buildCudaCompatibilityProbeSignature(engine, inputs, "560.76")
-                    .endsWith("|overrides=[\"cudaUseFusedFFN=" + typed + "\"]"));
+                    .endsWith("|overrides=[\"cudaUseFusedFFN=" + typed + ",cudaUseInt8=false\"]"));
           }
         });
   }
@@ -4271,18 +4269,75 @@ public class KataGoRuntimeHelperTest {
                       engine,
                       KataGoRuntimeHelper.resolveCudaCompatibilityProbeInputs(engine, fp16),
                       "560.76")));
-          // A command without cudaUseInt8 gets no INT8 key from the check, whatever its decision.
+          // Even a default-on engine must run the driver check without INT8.
           KataGoRuntimeHelper.CudaCompatibilityProbeInputs plain =
               KataGoRuntimeHelper.resolveCudaCompatibilityProbeInputs(
                   engine,
                   fp16,
                   new CudaKernelOptions.Choice(
                       false, true, false, CudaKernelOptions.Int8Decision.ACTIVE));
-          assertFalse(
-              String.join(
-                      " ", KataGoRuntimeHelper.buildCudaCompatibilityProbeCommand(engine, plain))
-                  .contains("cudaUseInt8"));
+          assertEquals(
+              "false",
+              KataGoCommandSpec.parse(
+                      KataGoRuntimeHelper.buildCudaCompatibilityProbeCommand(engine, plain))
+                  .effectiveOverrides().get("cudaUseInt8"));
         });
+  }
+
+  @Test
+  void cuda13DriverCheckStaysOffWithoutBlockingTheInt8ProbeOrBenchmark() throws Exception {
+    org.junit.jupiter.api.Assumptions.assumeTrue(Files.isExecutable(Path.of("/bin/sh")));
+    assertEquals(0, new ProcessBuilder("/bin/true").start().waitFor());
+    Path root = TestTempFolders.create("katago-cuda13-int8-benchmark");
+    Path engine = touch(root.resolve("engines/katago/windows-x64-nvidia-cuda13/katago.exe"));
+    touchRequiredCuda13_2Dlls(engine.getParent());
+    Path runs = root.resolve("runs.txt");
+    Files.writeString(
+        engine,
+        """
+        #!/bin/sh
+        echo "$*" >> '%s'
+        case "$*" in
+          *cudaUseInt8=true*)
+            echo 'Cuda backend: using INT8 for transformer blocks, calibrated'
+            echo 'Cuda backend thread 0: using CUDA graphs for forward passes at batch sizes up to 64'
+            ;;
+        esac
+        echo 'numSearchThreads = 1: 1 / 1 positions, visits/s = 10.0 nnEvals/s = 10.0 nnBatches/s = 10.0 avgBatchSize = 1.0 (1.0 secs)'
+        echo 'numSearchThreads = 1: 10.0 visits/s (recommended)'
+        """.formatted(runs));
+    assertTrue(engine.toFile().setExecutable(true));
+    Path config = Files.writeString(root.resolve("gtp.cfg"), "cudaUseInt8 = true\n");
+    SetupSnapshot snapshot =
+        setupSnapshot(root, root, engine, config, touch(root.resolve("analysis.cfg")),
+            touch(root.resolve("weights.bin.gz")));
+    String driver = "lizzie.opencl.nvidiaDriverVersion";
+    String gpus = featurecat.lizzie.util.katago.CudaInt8Support.COMPUTE_CAPABILITIES_PROPERTY;
+    String previousDriver = System.getProperty(driver);
+    String previousGpus = System.getProperty(gpus);
+    try {
+      System.setProperty(driver, "616.92");
+      System.setProperty(gpus, "8.9");
+      withOsName(
+          WINDOWS_OS_NAME,
+          () -> withConfig(root, () -> {
+            Lizzie.config.katagoCudaInt8Experimental = true;
+            KataGoRuntimeHelper.runBenchmark(snapshot, null, null);
+            Lizzie.config.katagoCudaInt8Experimental = false;
+            KataGoRuntimeHelper.runBenchmark(snapshot, null, null);
+          }));
+    } finally {
+      restoreProperty(driver, previousDriver);
+      restoreProperty(gpus, previousGpus);
+    }
+    List<String> commands = Files.readAllLines(runs);
+    // Driver check, INT8 check, enabled run, disabled run (driver result reused).
+    assertEquals(4, commands.size(), commands.toString());
+    for (int i = 0; i < commands.size(); i++) {
+      String command = commands.get(i);
+      assertTrue(command.contains("cudaUseInt8=" + (i == 1 || i == 2)), command);
+      assertEquals(command.indexOf("cudaUseInt8="), command.lastIndexOf("cudaUseInt8="), command);
+    }
   }
 
   @Test

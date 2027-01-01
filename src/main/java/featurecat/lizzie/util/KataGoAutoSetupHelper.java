@@ -875,24 +875,32 @@ public final class KataGoAutoSetupHelper {
     String command = HiddenEngineCommand.decode(entry.commands);
     List<String> tokens = Utils.splitCommand(command);
     if (tokens == null || tokens.isEmpty()) return null;
-    List<String> normalized = new ArrayList<>();
-    for (String token : tokens) {
+    ProcessBuilder builder =
+        KataGoRuntimeHelper.prepareEngineProcessBuilder(CommandLaunchHelper.prepare(tokens));
+    Path executable = KataGoRuntimeHelper.pinBundledExecutable(builder);
+    return inspectLocalLaunch(entry, builder, executable);
+  }
+
+  /** Capture the exact engine, directory and input arguments chosen before launch overrides. */
+  public static SetupSnapshot inspectLocalLaunch(
+      EngineData entry, ProcessBuilder builder, Path enginePath) {
+    if (!EngineThreadPolicy.isLocalKataGoCommand(entry.commands, entry.useJavaSSH)) {
+      return null;
+    }
+    List<String> arguments = new ArrayList<>();
+    for (String token : builder.command()) {
       int equals = token.indexOf('=');
       if (token.startsWith("-") && equals > 0) {
-        normalized.add(token.substring(0, equals));
-        normalized.add(token.substring(equals + 1));
+        arguments.add(token.substring(0, equals));
+        arguments.add(token.substring(equals + 1));
       } else {
-        normalized.add(token);
+        arguments.add(token);
       }
     }
-    CommandLaunchHelper.LaunchSpec launch = CommandLaunchHelper.prepare(normalized);
-    List<String> arguments = launch.getCommandParts();
     Path workingDir =
-        launch.getWorkingDirectory() == null
-            ? currentWorkingDir()
-            : launch.getWorkingDirectory().toPath().toAbsolutePath().normalize();
+        (builder.directory() == null ? Path.of("") : builder.directory().toPath())
+            .toAbsolutePath().normalize();
     Path appRoot = findAppRoot().orElse(workingDir);
-    Path enginePath = resolveExecutablePath(arguments.get(0), workingDir, workingDir);
     Path gtpConfig = null;
     Path model = null;
     for (int i = 2; i + 1 < arguments.size(); i++) {
@@ -909,6 +917,8 @@ public final class KataGoAutoSetupHelper {
         if (model != null) arguments.set(i, model.toString());
       }
     }
+    // An unavailable executable still has a catalog entry and selectable weights. Leave the
+    // engine missing so validation cannot benchmark a same-named file outside PATH.
     if (enginePath != null) arguments.set(0, enginePath.toString());
     LocalKataGoDiscoveryResult result =
         new LocalKataGoDiscoveryResult(
@@ -928,10 +938,7 @@ public final class KataGoAutoSetupHelper {
             List.of());
     result.savedEntryId = entry.id;
     result.launchArguments = List.copyOf(arguments);
-    result.executionDirectory =
-        Config.isBundledKataGoExecutable(enginePath) && Lizzie.config != null
-            ? Lizzie.config.getRuntimeWorkDirectory().toPath().toAbsolutePath().normalize()
-            : workingDir;
+    result.executionDirectory = workingDir;
     return result.toSnapshot();
   }
 

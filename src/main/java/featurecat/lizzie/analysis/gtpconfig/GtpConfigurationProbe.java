@@ -7,15 +7,16 @@ import featurecat.lizzie.logging.EngineObservation;
 import featurecat.lizzie.logging.ObservationText;
 import featurecat.lizzie.util.CommandLaunchHelper;
 import featurecat.lizzie.util.HiddenEngineCommand;
-import featurecat.lizzie.util.KataGoEngineLocation;
 import featurecat.lizzie.util.KataGoRuntimeHelper;
 import featurecat.lizzie.util.Utils;
+import featurecat.lizzie.util.katago.CudaKernelOptions;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.concurrent.Callable;
@@ -432,14 +433,19 @@ public final class GtpConfigurationProbe {
       if (launchSpec.getCommandParts().isEmpty()) {
         throw new IOException("Engine command is empty");
       }
+      Path executable = KataGoRuntimeHelper.pinBundledExecutable(launchSpec);
       ProcessBuilder builder = new ProcessBuilder(launchSpec.getCommandParts());
       CommandLaunchHelper.configureProcessBuilder(builder, launchSpec);
+      // KataGo loads the model before answering known_command. This probe never validates INT8.
+      builder.command(
+          CudaKernelOptions.Choice.current()
+              .withLaunchOverrides(
+                  builder.command(),
+                  executable,
+                  KataGoRuntimeHelper.LaunchPurpose.CONFIGURATION_PROBE));
       builder.command(
           KataGoRuntimeHelper.withMissingOnnxOptions(
-              builder.command(),
-              KataGoEngineLocation.bootstrapExecutable(builder.command(), builder.directory()),
-              builder.directory(),
-              () -> false));
+              builder.command(), executable, builder.directory(), () -> false));
       Process process;
       try {
         process = builder.start();

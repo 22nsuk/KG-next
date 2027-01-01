@@ -29,7 +29,9 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class CudaKernelOptionsTest {
-  private static final Map<String, String> FUSED_OFF = Map.of("cudaUseFusedFFN", "false");
+  private static final Map<String, String> INT8_OFF = Map.of("cudaUseInt8", "false");
+  private static final Map<String, String> FUSED_OFF =
+      Map.of("cudaUseFusedFFN", "false", "cudaUseInt8", "false");
   private static final CudaKernelOptions.Choice OFF = new CudaKernelOptions.Choice(true);
   private static final CudaKernelOptions.Choice ON = new CudaKernelOptions.Choice(false);
 
@@ -56,7 +58,7 @@ class CudaKernelOptionsTest {
 
     assertTrue(CudaKernelOptions.appliesTo(engine));
     assertEquals(FUSED_OFF, OFF.launchOverrides(engine, gtp(engine), MAIN_GTP));
-    assertEquals(Map.of(), ON.launchOverrides(engine, gtp(engine), MAIN_GTP));
+    assertEquals(INT8_OFF, ON.launchOverrides(engine, gtp(engine), MAIN_GTP));
   }
 
   @Test
@@ -112,8 +114,10 @@ class CudaKernelOptionsTest {
     useSetting(true);
     List<String> command = typed(engine, userOverride);
 
-    assertEquals(Map.of(), CudaKernelOptions.Choice.current().launchOverrides(engine, command, MAIN_GTP));
-    assertSame(command, CudaKernelOptions.Choice.current().withLaunchOverrides(command, engine, MAIN_GTP));
+    assertEquals(INT8_OFF, CudaKernelOptions.Choice.current().launchOverrides(engine, command, MAIN_GTP));
+    List<String> launch = OFF.withLaunchOverrides(command, engine, MAIN_GTP);
+    assertEquals(userOverride, launch.get(launch.size() - 1));
+    assertEquals("maxVisits=10,cudaUseInt8=false", launch.get(launch.size() - 3));
   }
 
   @ParameterizedTest
@@ -154,7 +158,7 @@ class CudaKernelOptionsTest {
 
     assertEquals(original, command);
     List<String> expected = new ArrayList<>(original);
-    expected.set(expected.indexOf("koRule=SIMPLE"), "koRule=SIMPLE,cudaUseFusedFFN=false");
+    expected.set(expected.indexOf("koRule=SIMPLE"), "koRule=SIMPLE,cudaUseFusedFFN=false,cudaUseInt8=false");
     assertEquals(expected, launch);
   }
 
@@ -162,7 +166,7 @@ class CudaKernelOptionsTest {
   void switchStartsAGroupOnlyWhenTheCommandHasNone() throws Exception {
     Path engine = engine("windows-x64-nvidia", "katago.exe");
     List<String> none = new ArrayList<>(gtp(engine));
-    none.addAll(List.of("-override-config", "cudaUseFusedFFN=false"));
+    none.addAll(List.of("-override-config", "cudaUseFusedFFN=false,cudaUseInt8=false"));
     List<String> longForm = new ArrayList<>(gtp(engine));
     longForm.addAll(List.of("--override-config", "maxVisits=10"));
     List<String> blank = new ArrayList<>(gtp(engine));
@@ -170,21 +174,23 @@ class CudaKernelOptionsTest {
 
     assertEquals(none, OFF.withLaunchOverrides(gtp(engine), engine, MAIN_GTP));
     assertEquals(
-        "maxVisits=10,cudaUseFusedFFN=false",
+        "maxVisits=10,cudaUseFusedFFN=false,cudaUseInt8=false",
         OFF.withLaunchOverrides(longForm, engine, MAIN_GTP).get(longForm.size() - 1));
     List<String> filled = OFF.withLaunchOverrides(blank, engine, MAIN_GTP);
-    assertEquals("cudaUseFusedFFN=false", filled.get(gtp(engine).size() + 1));
+    assertEquals("cudaUseFusedFFN=false,cudaUseInt8=false", filled.get(gtp(engine).size() + 1));
     assertEquals(blank.subList(blank.size() - 2, blank.size()), filled.subList(6, 8));
   }
 
   @Test
-  void defaultSettingKeepsTheSameCommand() throws Exception {
+  void defaultSettingOverridesAnEngineThatDefaultsToInt8() throws Exception {
     Path engine = engine("windows-x64-nvidia", "katago.exe");
     List<String> command = gtp(engine);
 
-    assertSame(command, CudaKernelOptions.Choice.current().withLaunchOverrides(command, engine, MAIN_GTP));
+    assertEquals(INT8_OFF, CudaKernelOptions.Choice.current().launchOverrides(engine, command, MAIN_GTP));
     useSetting(false);
-    assertSame(command, CudaKernelOptions.Choice.current().withLaunchOverrides(command, engine, MAIN_GTP));
+    List<String> launch = CudaKernelOptions.Choice.current().withLaunchOverrides(command, engine, MAIN_GTP);
+    assertEquals(INT8_OFF, KataGoCommandSpec.parse(launch).effectiveOverrides());
+    assertEquals(launch, ON.withLaunchOverrides(launch, engine, MAIN_GTP));
     assertEquals(null, CudaKernelOptions.Choice.current().withLaunchOverrides(null, engine, MAIN_GTP));
   }
 
@@ -242,12 +248,13 @@ class CudaKernelOptionsTest {
     Map<String, String> expected =
         decision == Int8Decision.ACTIVE
             ? Map.of("cudaUseCudaGraphs", "false", "cudaUseInt8", "true")
-            : Map.of();
+            : INT8_OFF;
     assertEquals(expected, choice.launchOverrides(engine, command, MAIN_GTP));
     assertEquals(decision == Int8Decision.ACTIVE, choice.injectsInt8(engine, command, MAIN_GTP));
-    if (decision != Int8Decision.ACTIVE) {
-      assertSame(command, choice.withLaunchOverrides(command, engine, MAIN_GTP));
-    }
+    assertEquals(
+        expected,
+        KataGoCommandSpec.parse(choice.withLaunchOverrides(command, engine, MAIN_GTP))
+            .effectiveOverrides());
   }
 
   @Test
@@ -255,15 +262,16 @@ class CudaKernelOptionsTest {
     Path engine = engine("windows-x64-nvidia", "katago.exe");
     CudaKernelOptions.Choice active = int8Choice(false, false, Int8Decision.ACTIVE);
     for (LaunchPurpose purpose : LaunchPurpose.values()) {
-      boolean expected = purpose != LaunchPurpose.HUMAN_SL;
+      boolean expected =
+          purpose != LaunchPurpose.HUMAN_SL && purpose != LaunchPurpose.CONFIGURATION_PROBE;
       assertEquals(expected, CudaKernelOptions.isInt8Purpose(purpose), purpose.name());
       assertEquals(
-          expected ? Map.of("cudaUseInt8", "true") : Map.of(),
+          expected ? Map.of("cudaUseInt8", "true") : INT8_OFF,
           active.launchOverrides(engine, gtp(engine), purpose),
           purpose.name());
     }
     assertFalse(CudaKernelOptions.isInt8Purpose(null));
-    assertEquals(Map.of(), active.launchOverrides(engine, gtp(engine), null));
+    assertEquals(INT8_OFF, active.launchOverrides(engine, gtp(engine), null));
   }
 
   @Test
@@ -275,7 +283,7 @@ class CudaKernelOptionsTest {
         new CudaKernelOptions.Choice(false, false, true, Int8Decision.ACTIVE);
     CudaKernelOptions.Choice active = int8Choice(false, true, Int8Decision.ACTIVE);
 
-    assertEquals(Map.of(), notRequested.launchOverrides(engine, gtp(engine), MAIN_GTP));
+    assertEquals(INT8_OFF, notRequested.launchOverrides(engine, gtp(engine), MAIN_GTP));
     assertEquals(Map.of(), active.launchOverrides(tensorRt, gtp(tensorRt), MAIN_GTP));
     assertEquals(Map.of(), active.launchOverrides(openCl, gtp(openCl), MAIN_GTP));
   }
@@ -292,6 +300,9 @@ class CudaKernelOptionsTest {
     assertFalse(active.injectsInt8(engine, command, MAIN_GTP));
     assertEquals(Map.of(), active.launchOverrides(engine, command, MAIN_GTP));
     assertSame(command, active.withLaunchOverrides(command, engine, MAIN_GTP));
+    assertSame(command, ON.withLaunchOverrides(command, engine, MAIN_GTP));
+    assertSame(command, active.withInt8(Int8Decision.OFF_FAILED)
+        .withLaunchOverrides(command, engine, MAIN_GTP));
   }
 
   @Test
@@ -301,7 +312,7 @@ class CudaKernelOptionsTest {
     CudaKernelOptions.Choice blocked = int8Choice(true, true, Int8Decision.OFF_DRIVER);
 
     assertEquals(
-        Map.of("cudaUseFusedFFN", "false"), blocked.launchOverrides(engine, gtp(engine), MAIN_GTP));
+        FUSED_OFF, blocked.launchOverrides(engine, gtp(engine), MAIN_GTP));
     // Box off and cudaUseCudaGraphs=true typed: the typed value wins, so no graphs key goes in.
     assertEquals(
         Map.of("cudaUseFusedFFN", "false", "cudaUseInt8", "true"),

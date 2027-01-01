@@ -108,7 +108,8 @@ public final class KataGoRuntimeHelper {
     MAIN_GTP,
     ANALYSIS,
     HUMAN_SL,
-    BENCHMARK
+    BENCHMARK,
+    CONFIGURATION_PROBE
   }
 
   private static final String USER_AGENT =
@@ -1097,6 +1098,28 @@ public final class KataGoRuntimeHelper {
     return commands == null || commands.isEmpty()
         ? null
         : KataGoEngineLocation.configuredExecutable(commands.get(0));
+  }
+
+  /**
+   * Select the engine for a local launch. When PATH includes a bundle, pin the first executable
+   * even if it is external. Failure to start it must not silently switch INT8 policy.
+   */
+  public static Path pinBundledExecutable(CommandLaunchHelper.LaunchSpec launch) {
+    return pinBundledExecutable(launch.getCommandParts(), launch.getWorkingDirectory());
+  }
+
+  public static Path pinBundledExecutable(ProcessBuilder builder) {
+    return pinBundledExecutable(builder.command(), builder.directory());
+  }
+
+  private static Path pinBundledExecutable(List<String> command, File directory) {
+    Path executable =
+        KataGoEngineLocation.resolveExecutable(
+            command, directory, Config::isBundledKataGoExecutable);
+    if (Config.isBundledKataGoExecutable(executable)) {
+      command.set(0, executable.toString());
+    }
+    return executable;
   }
 
   public static boolean isNvidiaBundledPath(Path enginePath) {
@@ -2188,8 +2211,8 @@ public final class KataGoRuntimeHelper {
 
   /**
    * A one-thread benchmark of the launch's model and config files with its override groups as the
-   * launch passes them, and then the probe's own keys. {@code withoutInt8} turns a typed {@code
-   * cudaUseInt8} off for the driver check.
+   * launch passes them, and then the probe's own keys. The driver check forces INT8 off even
+   * if the engine defaults to it or a config file or the user's command enables it.
    *
    * <p>The launch's settings decide the network the probe runs; the probe decides what it plays.
    * {@code benchmark} reads the game and the search from the same config as {@code gtp} but
@@ -2251,7 +2274,7 @@ public final class KataGoRuntimeHelper {
     for (String key : HUMAN_MODEL_SEARCH_KEYS) {
       forced.put(key, "");
     }
-    if (withoutInt8 && probe.overrideValue("cudaUseInt8").isPresent()) {
+    if (withoutInt8) {
       forced.put("cudaUseInt8", "false");
     }
     return probe.withForcedOverrides(forced);
@@ -2350,6 +2373,12 @@ public final class KataGoRuntimeHelper {
   }
 
   /** Fix the child directory before bootstrap and keep this builder through process creation. */
+  public static ProcessBuilder prepareEngineProcessBuilder(CommandLaunchHelper.LaunchSpec launch) {
+    // Keep the configured working directory policy. Resolve relative PATH entries only once
+    // this directory is fixed, before deciding which installation's options to apply.
+    return prepareEngineProcessBuilder(launch, resolveCommandExecutable(launch.getCommandParts()));
+  }
+
   public static ProcessBuilder prepareEngineProcessBuilder(
       CommandLaunchHelper.LaunchSpec launch, Path enginePath) {
     ProcessBuilder builder = new ProcessBuilder(launch.getCommandParts());
@@ -2556,12 +2585,33 @@ public final class KataGoRuntimeHelper {
       Path enginePath,
       EngineData entry,
       CudaKernelOptions.Choice kernelChoice) {
+    JSONObject environment = null;
+    if (EngineThreadPolicy.recommendedThreads(entry) > 0) {
+      try {
+        var snapshot = KataGoAutoSetupHelper.inspectSavedEngine(entry);
+        if (snapshot != null && java.util.Objects.equals(enginePath, snapshot.enginePath)) {
+          environment = EngineThreadPolicy.environment(snapshot, kernelChoice);
+        }
+      } catch (IOException | RuntimeException unavailable) {
+        // Independent live profiles still have their own fingerprint check.
+      }
+    }
+    return applyEntryLaunchPolicy(command, enginePath, entry, kernelChoice, environment);
+  }
+
+  /** Keep the actual launch environment through the official and independent live decisions. */
+  public static List<String> applyEntryLaunchPolicy(
+      List<String> command,
+      Path enginePath,
+      EngineData entry,
+      CudaKernelOptions.Choice kernelChoice,
+      JSONObject environment) {
     if (entry == null || EngineThreadPolicy.isRemoteManaged(entry.commands, entry.useJavaSSH))
       return command;
-    int threads = EngineThreadPolicy.threadsForLaunch(entry, command);
+    int threads = EngineThreadPolicy.threadsForLaunch(entry, command, environment);
     List<String> launch = applyStoredAppleTuningProfile(command, enginePath, entry);
     if (!isAppleSiliconHost())
-      launch = applyStoredOfficialBenchmarkGpuSettings(launch, enginePath, entry, kernelChoice);
+      launch = applyStoredOfficialBenchmarkGpuSettings(launch, enginePath, entry, environment);
     launch =
         threads > 0
             ? KataGoCommandSpec.parse(launch)
@@ -2574,7 +2624,7 @@ public final class KataGoRuntimeHelper {
       List<String> command,
       Path enginePath,
       EngineData entry,
-      CudaKernelOptions.Choice kernelChoice) {
+      JSONObject environment) {
     if (command == null
         || enginePath == null
         || Lizzie.config == null
@@ -2587,7 +2637,9 @@ public final class KataGoRuntimeHelper {
       return command;
     }
     try {
-      if (!EngineThreadPolicy.environmentStatus(entry, kernelChoice).isEmpty()) return command;
+      JSONObject previous =
+          entry.threadPolicy == null ? null : entry.threadPolicy.optJSONObject("environment");
+      if (previous == null || !previous.similar(environment)) return command;
       BenchmarkResult stored = getStoredBenchmarkResult(entry);
       if (stored == null || (stored.nnServerThreadsPerModel <= 0 && stored.maxBatchSize <= 0)) {
         return command;
@@ -3932,8 +3984,7 @@ public final class KataGoRuntimeHelper {
     try {
       validateBenchmarkSnapshot(snapshot);
       CudaKernelOptions.Choice resolved =
-          checkBenchmarkRuntime(
-              snapshot, buildBenchmarkCommand(snapshot, kernelChoice), kernelChoice, session);
+          checkBenchmarkRuntime(snapshot, benchmarkArguments(snapshot), kernelChoice, session);
       recorder.record(resolved);
       List<String> command = buildBenchmarkCommand(snapshot, resolved);
       String output =
@@ -4060,9 +4111,8 @@ public final class KataGoRuntimeHelper {
   }
 
   /**
-   * The CUDA runtime check and then the INT8 decision for a benchmark, before its command is
-   * built: the INT8 key belongs in that command. {@code uncheckedCommand} is the command built with
-   * the unresolved choice, which carries no INT8 key; the compatibility probe tests its kernels.
+   * Check the benchmark's own arguments before applying KG-next's launch overrides. Otherwise
+   * our provisional cudaUseInt8=false would look like a user override and block the INT8 probe.
    */
   private static CudaKernelOptions.Choice checkBenchmarkRuntime(
       SetupSnapshot snapshot,
@@ -4346,6 +4396,15 @@ public final class KataGoRuntimeHelper {
 
   static List<String> buildBenchmarkCommand(
       SetupSnapshot snapshot, CudaKernelOptions.Choice kernelChoice) {
+    return prepareBundledLaunchCommand(
+        benchmarkArguments(snapshot),
+        snapshot.enginePath,
+        LaunchPurpose.BENCHMARK,
+        snapshot.commandVisibility(),
+        kernelChoice);
+  }
+
+  private static List<String> benchmarkArguments(SetupSnapshot snapshot) {
     int benchmarkTime = resolveBenchmarkTimeSeconds();
     List<String> command = benchmarkInputArguments(snapshot);
     command.add("-s");
@@ -4360,19 +4419,12 @@ public final class KataGoRuntimeHelper {
             .withInheritedOverrides(
                 KataGoCommandSpec.parse(snapshotSourceCommand(snapshot)),
                 KataGoRuntimeHelper::isOfficialBenchmarkInheritedOverride);
-    command =
-        KataGoCommandSpec.parse(command)
-            .withForcedOverrides(
-                Map.of(
-                    "logToStderr", "false",
-                    "logAllGTPCommunication", "false",
-                    "logSearchInfo", "false"));
-    return prepareBundledLaunchCommand(
-        command,
-        snapshot.enginePath,
-        LaunchPurpose.BENCHMARK,
-        snapshot.commandVisibility(),
-        kernelChoice);
+    return KataGoCommandSpec.parse(command)
+        .withForcedOverrides(
+            Map.of(
+                "logToStderr", "false",
+                "logAllGTPCommunication", "false",
+                "logSearchInfo", "false"));
   }
 
   /**
@@ -4407,6 +4459,20 @@ public final class KataGoRuntimeHelper {
       int positions,
       int visits,
       CudaKernelOptions.Choice kernelChoice) {
+    return prepareBundledLaunchCommand(
+        layeredBenchmarkArguments(snapshot, candidate, explicitThreads, positions, visits),
+        snapshot.enginePath,
+        LaunchPurpose.BENCHMARK,
+        snapshot.commandVisibility(),
+        kernelChoice);
+  }
+
+  private static List<String> layeredBenchmarkArguments(
+      SetupSnapshot snapshot,
+      KataGoTuningCandidate candidate,
+      int explicitThreads,
+      int positions,
+      int visits) {
     if (snapshot == null || candidate == null) {
       throw new IllegalArgumentException("snapshot and candidate are required");
     }
@@ -4441,13 +4507,7 @@ public final class KataGoRuntimeHelper {
     forcedOverrides.put("logToStderr", "false");
     forcedOverrides.put("logAllGTPCommunication", "false");
     forcedOverrides.put("logSearchInfo", "false");
-    command = KataGoCommandSpec.parse(command).withForcedOverrides(forcedOverrides);
-    return prepareBundledLaunchCommand(
-        command,
-        snapshot.enginePath,
-        LaunchPurpose.BENCHMARK,
-        snapshot.commandVisibility(),
-        kernelChoice);
+    return KataGoCommandSpec.parse(command).withForcedOverrides(forcedOverrides);
   }
 
   /**
@@ -4547,8 +4607,7 @@ public final class KataGoRuntimeHelper {
       kernelChoice =
           checkBenchmarkRuntime(
               snapshot,
-              buildLayeredBenchmarkCommand(
-                  snapshot, candidate, explicitThreads, positions, visits, kernelChoice),
+              layeredBenchmarkArguments(snapshot, candidate, explicitThreads, positions, visits),
               kernelChoice,
               session);
       List<String> command =
@@ -4876,7 +4935,7 @@ public final class KataGoRuntimeHelper {
     CudaKernelOptions.Choice requested = CudaKernelOptions.Choice.current();
     CudaKernelOptions.Choice kernelChoice =
         checkBenchmarkRuntime(
-            snapshot, buildBenchmarkCommand(snapshot, requested), requested, activeSession);
+            snapshot, benchmarkArguments(snapshot), requested, activeSession);
     String output =
         runBenchmarkProcess(
             snapshot,

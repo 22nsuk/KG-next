@@ -1542,8 +1542,8 @@ public class Leelaz {
     ProcessBuilder processBuilder = null;
     startupLaunch = launchSpec;
     if (isLocal) {
-      engineExecutable = KataGoRuntimeHelper.resolveCommandExecutable(commands);
-      processBuilder = KataGoRuntimeHelper.prepareEngineProcessBuilder(launchSpec, engineExecutable);
+      processBuilder = KataGoRuntimeHelper.prepareEngineProcessBuilder(launchSpec);
+      engineExecutable = KataGoRuntimeHelper.pinBundledExecutable(processBuilder);
       startupLaunch = CommandLaunchHelper.LaunchSpec.fromProcessBuilder(processBuilder);
     }
     if (!KataGoRuntimeHelper.isBenchmarkEngineSyncSuppressed()) {
@@ -1569,7 +1569,6 @@ public class Leelaz {
     threadPolicyAtStart = EngineThreadPolicy.findSavedEntry(savedEntryId);
     if (threadPolicyAtStart != null && !engineCommand.equals(threadPolicyAtStart.commands))
       threadPolicyAtStart = null;
-    int selectedThreads = EngineThreadPolicy.threadsForLaunch(threadPolicyAtStart, commands);
     // One CUDA kernel choice for this start: its CUDA check, INT8 decision, recorded environment
     // and command. A local start records the environment after the INT8 decision.
     CudaKernelOptions.Choice kernelChoice = CudaKernelOptions.Choice.current();
@@ -1577,7 +1576,6 @@ public class Leelaz {
     cudaInt8InjectedProcess = null;
     cudaInt8Failure.set(null);
     cudaInt8RecoveryAttempted.set(false);
-    if (remoteCompute || !isLocal) recordThreadStartupEnvironment(kernelChoice);
     pda = 0;
     // Get weight name
     //	Pattern wPattern = Pattern.compile("(?s).*?(--weights |-w |-model )([^'\" ]+)(?s).*");
@@ -1665,7 +1663,7 @@ public class Leelaz {
       if (bundledCommand) {
         startupToken = beginBundledStartup(engineExecutable);
       }
-      if (Config.isBundledKataGoCommand(engineCommand)) {
+      if (Config.isBundledKataGoExecutable(engineExecutable)) {
         try {
           if (nvidiaBundled) {
             updateBundledStartupStage(
@@ -1726,7 +1724,9 @@ public class Leelaz {
               kernelChoice.withInt8(CudaKernelOptions.Int8Decision.OFF_UNCONFIRMED);
         }
       }
-      recordThreadStartupEnvironment(kernelChoice);
+      recordThreadStartupEnvironment(kernelChoice, processBuilder, engineExecutable);
+      int selectedThreads =
+          EngineThreadPolicy.threadsForLaunch(threadPolicyAtStart, commands, threadStartupEnvironment);
       if (bundledCommand) {
         updateBundledStartupStage(
             engineExecutable,
@@ -1747,7 +1747,11 @@ public class Leelaz {
               kernelChoice);
       launchCommands =
           KataGoRuntimeHelper.applyEntryLaunchPolicy(
-              launchCommands, engineExecutable, threadPolicyAtStart, kernelChoice);
+              launchCommands,
+              engineExecutable,
+              threadPolicyAtStart,
+              kernelChoice,
+              threadStartupEnvironment);
       rememberKataGoThreadLaunchOverride(launchCommands);
       appliedSearchThreads = selectedThreads;
       openClFp32CompatibilityActive =
@@ -12025,15 +12029,17 @@ public class Leelaz {
   }
 
   /** Records the saved benchmark's environment with the kernel choice this start runs with. */
-  private void recordThreadStartupEnvironment(CudaKernelOptions.Choice kernelChoice) {
+  private void recordThreadStartupEnvironment(
+      CudaKernelOptions.Choice kernelChoice, ProcessBuilder builder, Path executable) {
     threadStartupEnvironment = null;
     if (threadPolicyAtStart == null) return;
     try {
       threadStartupEnvironment =
           EngineThreadPolicy.environment(
-              KataGoAutoSetupHelper.inspectSavedEngine(threadPolicyAtStart), kernelChoice);
+              KataGoAutoSetupHelper.inspectLocalLaunch(threadPolicyAtStart, builder, executable),
+              kernelChoice);
     } catch (IOException | RuntimeException unavailable) {
-      /* Metadata cannot disable a valid recommendation. */
+      // An unknown environment cannot match a measurement of a specific installation.
     }
   }
 
@@ -24302,15 +24308,13 @@ public class Leelaz {
         || EngineThreadPolicy.isRemoteManaged(entry.commands, entry.useJavaSSH))) {
       throw new IllegalStateException("Saved KataGo engine entry changed or was removed");
     }
-    RuntimeThreadSource source = KataGoRuntimeHelper.hasEffectiveNumSearchThreadsOverride(Utils.splitCommand(command))
-        ? RuntimeThreadSource.COMMAND
-        : entry != null && EngineThreadPolicy.source(entry) == EngineThreadPolicy.Source.BENCHMARK
-            ? RuntimeThreadSource.BENCHMARK : RuntimeThreadSource.CFG;
-    Integer recommendation = source == RuntimeThreadSource.BENCHMARK
-        ? EngineThreadPolicy.recommendedThreads(entry) : null;
-    if (source == RuntimeThreadSource.BENCHMARK && recommendation <= 0) {
-      throw new IllegalStateException("Saved KataGo benchmark recommendation is invalid");
-    }
+    // Restoring a temporary override restarts the engine. Preview the same saved policy
+    // as that launch, even if the executable changed while this process was running.
+    boolean explicit = KataGoRuntimeHelper.hasEffectiveNumSearchThreadsOverride(Utils.splitCommand(command));
+    int threads = explicit ? 0 : EngineThreadPolicy.threadsForNextLaunch(entry);
+    RuntimeThreadSource source = explicit ? RuntimeThreadSource.COMMAND
+        : threads > 0 ? RuntimeThreadSource.BENCHMARK : RuntimeThreadSource.CFG;
+    Integer recommendation = threads > 0 ? threads : null;
     return new RuntimeThreadSourceSnapshot(id, command,
         entry == null || entry.threadPolicy == null ? null : entry.threadPolicy.toString(), source, recommendation);
   }
@@ -24349,6 +24353,13 @@ public class Leelaz {
             || !snapshot.stillCurrent() || EngineThreadPolicy.isRemoteManaged(Leelaz.this)
             || KataGoRuntimeHelper.isBenchmarkEngineSyncSuppressed()) {
           throw new IllegalStateException("KataGo source restore target changed or is unavailable");
+        }
+        // The executable can change while the confirmation is open without changing the
+        // saved policy. Recheck the displayed choice outside the engine locks before restart.
+        RuntimeThreadSourceSnapshot current = captureRuntimeThreadSourceSnapshot();
+        if (snapshot.source != current.source
+            || !Objects.equals(snapshot.recommendation, current.recommendation)) {
+          throw new IllegalStateException(Lizzie.resourceBundle.getString("SetKataEngines.threadStale"));
         }
         attempt = beginAutomaticEngineRestartAttempt();
         if (attempt == null) throw new IllegalStateException("KataGo engine is occupied");
@@ -28603,6 +28614,12 @@ public class Leelaz {
     return threadStartupEnvironment != null && threadStartupEnvironment.similar(environment);
   }
 
+  private boolean needsThreadPolicyReload(EngineData entry) {
+    int desired = EngineThreadPolicy.threadsForNextLaunch(entry);
+    return desired != appliedSearchThreads
+        || (desired > 0 && !EngineThreadPolicy.matchesLaunchTarget(entry, threadStartupEnvironment));
+  }
+
   /** Applies a saved policy only through this instance's existing safe restart owner. */
   public boolean applySavedThreadPolicy(EngineData entry) {
     if (entry != null) entry = EngineThreadPolicy.findSavedEntry(entry.id);
@@ -28613,13 +28630,11 @@ public class Leelaz {
         || EngineThreadPolicy.isRemoteManaged(entry.commands, entry.useJavaSSH)
         || !isKatago
         || !isLoaded()) return false;
-    int desired;
     try {
-      desired = EngineThreadPolicy.threadsForLaunch(entry, Utils.splitCommand(engineCommand));
+      if (!needsThreadPolicyReload(entry) && !threadPolicyReloadPending) return true;
     } catch (IllegalStateException invalid) {
       return false;
     }
-    if (desired == appliedSearchThreads && !threadPolicyReloadPending) return true;
     threadPolicyReloadPending = true;
     if (KataGoRuntimeHelper.isBenchmarkEngineSyncSuppressed()) return false;
     AutomaticRestartAttempt attempt = beginAutomaticEngineRestartAttempt();
@@ -28648,8 +28663,7 @@ public class Leelaz {
     try {
       return threadPolicyReloadPending
           || !entry.commands.equals(engineCommand)
-          || appliedSearchThreads
-              != EngineThreadPolicy.threadsForLaunch(entry, Utils.splitCommand(engineCommand));
+          || needsThreadPolicyReload(entry);
     } catch (IllegalStateException invalid) {
       return true;
     }
@@ -28680,7 +28694,8 @@ public class Leelaz {
       setPda(Lizzie.config.autoLoadTxtKataEnginePDA);
     }
     if (!EngineThreadPolicy.isRemoteManaged(this) && !launchCommandSetsKataGoThreads) {
-      int threads = EngineThreadPolicy.threadsForLaunch(threadPolicyAtStart, commands);
+      int threads =
+          EngineThreadPolicy.threadsForLaunch(threadPolicyAtStart, commands, threadStartupEnvironment);
       if (threads > 0) sendCommandNoLeelaz2("kata-set-param numSearchThreads " + threads);
     }
     if (Lizzie.config.autoLoadKataEngineWRN) {

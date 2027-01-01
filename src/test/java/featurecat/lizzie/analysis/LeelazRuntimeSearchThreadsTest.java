@@ -14,6 +14,8 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class LeelazRuntimeSearchThreadsTest {
   @TempDir Path root;
@@ -279,13 +281,14 @@ class LeelazRuntimeSearchThreadsTest {
     }
   }
 
-  @Test
-  void restoreUsesCurrentSavedSourceAndRejectsChangesAfterConfirmation() throws Exception {
-    try (Environment env = new Environment()) {
+  @ParameterizedTest
+  @ValueSource(strings = {"./katago gtp", "katago gtp"})
+  void restoreUsesCurrentSavedSourceAndRejectsChangesAfterConfirmation(String command) throws Exception {
+    try (Environment env = new Environment(command)) {
       org.json.JSONObject policy = new org.json.JSONObject()
           .put("source", "BENCHMARK").put("katago-benchmark-threads", 6);
       org.json.JSONObject entry = new org.json.JSONObject()
-          .put("id", "runtime-source").put("command", "katago gtp").put("threadPolicy", policy);
+          .put("id", "runtime-source").put("command", command).put("threadPolicy", policy);
       Lizzie.config.uiConfig.put("engine-thread-policy-migrated", true);
       Lizzie.config.leelazConfig.put("engine-settings-list", new org.json.JSONArray().put(entry));
       env.engine.savedEntryId = "runtime-source";
@@ -295,8 +298,14 @@ class LeelazRuntimeSearchThreadsTest {
       assertEquals(10, set.get(2, TimeUnit.SECONDS));
       policy.put("katago-benchmark-threads", 8);
       var restore = target.prepareRestore();
-      assertEquals(Leelaz.RuntimeThreadSource.BENCHMARK, restore.source());
-      assertEquals(8, restore.recommendedThreads());
+      if (command.startsWith("./")) {
+        assertEquals(Leelaz.RuntimeThreadSource.BENCHMARK, restore.source());
+        assertEquals(8, restore.recommendedThreads());
+      } else {
+        // A legacy recommendation without an environment cannot identify a PATH engine.
+        assertEquals(Leelaz.RuntimeThreadSource.CFG, restore.source());
+        assertNull(restore.recommendedThreads());
+      }
       policy.put("source", "CFG");
       assertThrows(ExecutionException.class,
           () -> restore.execute(successor -> CompletableFuture.completedFuture(null)).get(2, TimeUnit.SECONDS));
