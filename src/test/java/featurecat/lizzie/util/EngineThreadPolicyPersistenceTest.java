@@ -970,7 +970,15 @@ class EngineThreadPolicyPersistenceTest {
               .put("katago-benchmark-visits-per-second", 450.0)
               .put("environment", on);
       assertEquals("", EngineThreadPolicy.environmentStatus(entry, int8On));
+      assertTrue(EngineThreadPolicy.matchesLaunchTarget(entry, on));
+      assertFalse(EngineThreadPolicy.matchesLaunchTarget(entry, null));
+      assertFalse(
+          EngineThreadPolicy.matchesLaunchTarget(
+              entry, new JSONObject(on.toString()).put("workingDirectory", "elsewhere")));
       for (var other : List.of(plain, int8GraphsOff, blocked)) {
+        assertFalse(
+            EngineThreadPolicy.matchesLaunchTarget(
+                entry, EngineThreadPolicy.environment(snapshot, other)));
         assertEquals(
             EngineThreadPolicy.message("environmentChanged"),
             EngineThreadPolicy.environmentStatus(entry, other),

@@ -10,14 +10,19 @@ import featurecat.lizzie.Config;
 import featurecat.lizzie.ConfigTestHelper;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.gtpconfig.GtpConfigurationProbe;
+import featurecat.lizzie.gui.EngineData;
 import featurecat.lizzie.logging.LoggingChildProcess;
 import featurecat.lizzie.util.CommandLaunchHelper;
+import featurecat.lizzie.util.EngineThreadPolicy;
+import featurecat.lizzie.util.KataGoAutoSetupHelper;
 import featurecat.lizzie.util.KataGoRuntimeHelper;
+import featurecat.lizzie.util.Utils;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import org.json.JSONArray;
@@ -30,6 +35,7 @@ import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Check the ONNX and CUDA options of the two direct launches. The engine is a script that records
@@ -226,6 +232,53 @@ class OnnxOptionsOfDirectLaunchesTest {
     return Files.readString(received);
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  @EnabledOnOs(OS.LINUX)
+  void officialMeasurementAndMainGtpMustUseTheSameInstallation(boolean switchEngine)
+      throws Exception {
+    Path bundled = engineAt(root.resolve("engines/katago/linux-x64"), "nvidia");
+    Path external = engineAt(root.resolve("external"), null);
+    assertTrue(external.toFile().setExecutable(false));
+    Files.writeString(config, "cudaUseInt8=true\nnumSearchThreads=3\n");
+    Path model = Files.writeString(root.resolve("model.bin.gz"), "fixture");
+    try (var input = getClass().getResourceAsStream("/featurecat/lizzie/util/benchmark-extra-settings.txt")) {
+      Files.copy(input, bundled.resolveSibling("measurement"));
+    }
+    Files.writeString(
+        bundled,
+        """
+        #!/bin/sh
+        dir=$(dirname "$0")
+        echo "$PWD $*" > "$dir/$1.txt"
+        if [ "$1" = benchmark ]; then cat "$dir/measurement"; fi
+        """);
+    Files.createLink(root.resolve("katago"), bundled);
+    Files.createLink(root.resolve("measurement"), bundled.resolveSibling("measurement"));
+    Path received = switchEngine ? external.resolveSibling("arguments.txt") : bundled.resolveSibling("gtp.txt");
+    var result =
+        LoggingChildProcess.runWithTimeout(
+            root, 60_000, root,
+            env -> env.put("PATH", external.getParent() + ":" + bundled.getParent() + ":/usr/bin:/bin"),
+            BareNameProbe.class,
+            "MEASURE",
+            "katago gtp -config " + quoted(config) + " -model " + quoted(model),
+            received.toString(),
+            Boolean.toString(switchEngine),
+            external.toString());
+    assertEquals(0, result.exitCode(), result.output());
+    String measurement = Files.readString(bundled.resolveSibling("benchmark.txt"));
+    assertTrue(measurement.contains("cudaUseInt8=false"), measurement);
+    String actual = Files.readString(received);
+    assertEquals(!switchEngine, actual.contains("cudaUseInt8=false"), actual);
+    assertEquals(!switchEngine, actual.contains("numSearchThreads=10"), actual);
+    assertEquals(!switchEngine, actual.contains("numNNServerThreadsPerModel=2"), actual);
+    assertEquals(!switchEngine, actual.contains("nnMaxBatchSize=5"), actual);
+    if (!switchEngine) {
+      assertEquals(measurement.split(" benchmark ")[0], actual.split(" gtp ")[0]);
+    }
+  }
+
   @Test
   @EnabledOnOs({OS.LINUX, OS.MAC})
   void brokenInterpreterCannotSwitchBetweenBundledAndExternalEngines() throws Exception {
@@ -324,7 +377,7 @@ class OnnxOptionsOfDirectLaunchesTest {
 
     private static void run(String[] args) throws Exception {
       Lizzie.config = ConfigTestHelper.createForTests(Path.of(args[0]).resolve("run"));
-      if (args[1].equals("MAIN")) {
+      if (args[1].equals("MAIN") || args[1].equals("MEASURE")) {
         JSONObject entry = new JSONObject().put("name", "Test").put("command", args[2]);
         Lizzie.config.leelazConfig =
             new JSONObject().put("engine-settings-list", new JSONArray().put(entry));
@@ -337,7 +390,29 @@ class OnnxOptionsOfDirectLaunchesTest {
                 suppressGlobalEnginePresentationForTest();
               }
             };
+        JSONObject measured = null;
+        boolean changed = false;
+        if (args[1].equals("MEASURE")) {
+          Lizzie.config.config = new JSONObject();
+          EngineData saved = new EngineData();
+          saved.name = "Test";
+          saved.commands = args[2];
+          saved.width = saved.height = 19;
+          Utils.saveEngineSettings(new ArrayList<>(List.of(saved)));
+          engine.savedEntryId = saved.id;
+          var snapshot = KataGoAutoSetupHelper.inspectSavedEngine(saved);
+          var target = KataGoRuntimeHelper.captureBenchmarkTarget(snapshot, false);
+          KataGoRuntimeHelper.runBenchmarkAndApply(target, null, null);
+          saved = EngineThreadPolicy.saveSource(saved.id, EngineThreadPolicy.Source.BENCHMARK);
+          measured = saved.threadPolicy.getJSONObject("environment");
+          changed = Boolean.parseBoolean(args[4]);
+          if (changed) assertTrue(Path.of(args[5]).toFile().setExecutable(true));
+          assertEquals(changed, !EngineThreadPolicy.environmentStatus(saved).isEmpty());
+        }
         engine.startEngine(0);
+        if (measured != null) {
+          assertEquals(!changed, engine.matchesThreadStartupEnvironment(measured));
+        }
         Path received = Path.of(args[3]);
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while ((!Files.exists(received) || Files.size(received) == 0)

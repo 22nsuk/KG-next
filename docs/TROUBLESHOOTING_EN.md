@@ -139,7 +139,7 @@ Use the checkbox to control INT8. For bundled CUDA engines KG-next sends `cudaUs
 
 On Linux and macOS, if you enter just the engine name and `PATH` includes an executable bundled engine, KG-next selects the first executable in search order, even when it is external. If that file cannot start (for example, a script has a missing interpreter), startup fails to prevent another engine from inheriting the selected settings. Fix that file or specify the full path to the engine you want.
 
-If a saved speed result was measured without an explicit INT8 setting, you may need to run the benchmark again.
+If the selected engine, its working directory or its CUDA settings change, run the benchmark again. KG-next compares the saved measurement with the engine it starts before applying the recommended thread counts and batch size. A change in `PATH` can select a different engine even when the command looks the same.
 
 Where the numbers below come from: one PC with an RTX 4090 on driver 616.92, the default model `kata1-tf3-b11c768-s12652M-d6659M` on a 19x19 board, and the GPU at its default settings (2026-12-27). Other GPUs and models will differ. The test build has the same INT8 code as the bundled engine, but it is not the same executable file.
 

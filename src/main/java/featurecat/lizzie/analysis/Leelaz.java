@@ -1569,7 +1569,6 @@ public class Leelaz {
     threadPolicyAtStart = EngineThreadPolicy.findSavedEntry(savedEntryId);
     if (threadPolicyAtStart != null && !engineCommand.equals(threadPolicyAtStart.commands))
       threadPolicyAtStart = null;
-    int selectedThreads = EngineThreadPolicy.threadsForLaunch(threadPolicyAtStart, commands);
     // One CUDA kernel choice for this start: its CUDA check, INT8 decision, recorded environment
     // and command. A local start records the environment after the INT8 decision.
     CudaKernelOptions.Choice kernelChoice = CudaKernelOptions.Choice.current();
@@ -1577,7 +1576,6 @@ public class Leelaz {
     cudaInt8InjectedProcess = null;
     cudaInt8Failure.set(null);
     cudaInt8RecoveryAttempted.set(false);
-    if (remoteCompute || !isLocal) recordThreadStartupEnvironment(kernelChoice);
     pda = 0;
     // Get weight name
     //	Pattern wPattern = Pattern.compile("(?s).*?(--weights |-w |-model )([^'\" ]+)(?s).*");
@@ -1726,7 +1724,8 @@ public class Leelaz {
               kernelChoice.withInt8(CudaKernelOptions.Int8Decision.OFF_UNCONFIRMED);
         }
       }
-      recordThreadStartupEnvironment(kernelChoice);
+      recordThreadStartupEnvironment(kernelChoice, processBuilder, engineExecutable);
+      int selectedThreads = EngineThreadPolicy.threadsForLaunch(threadPolicyAtStart, commands);
       if (bundledCommand) {
         updateBundledStartupStage(
             engineExecutable,
@@ -12025,15 +12024,22 @@ public class Leelaz {
   }
 
   /** Records the saved benchmark's environment with the kernel choice this start runs with. */
-  private void recordThreadStartupEnvironment(CudaKernelOptions.Choice kernelChoice) {
+  private void recordThreadStartupEnvironment(
+      CudaKernelOptions.Choice kernelChoice, ProcessBuilder builder, Path executable) {
     threadStartupEnvironment = null;
     if (threadPolicyAtStart == null) return;
     try {
       threadStartupEnvironment =
           EngineThreadPolicy.environment(
-              KataGoAutoSetupHelper.inspectSavedEngine(threadPolicyAtStart), kernelChoice);
+              KataGoAutoSetupHelper.inspectLocalLaunch(threadPolicyAtStart, builder, executable),
+              kernelChoice);
     } catch (IOException | RuntimeException unavailable) {
-      /* Metadata cannot disable a valid recommendation. */
+      // An unknown environment cannot match a measurement of a specific installation.
+    }
+    if (EngineThreadPolicy.recommendedThreads(threadPolicyAtStart) > 0
+        && !EngineThreadPolicy.matchesLaunchTarget(threadPolicyAtStart, threadStartupEnvironment)) {
+      // Also suppress the later kata-set-param fallback for this process.
+      threadPolicyAtStart = null;
     }
   }
 
@@ -24306,6 +24312,11 @@ public class Leelaz {
         ? RuntimeThreadSource.COMMAND
         : entry != null && EngineThreadPolicy.source(entry) == EngineThreadPolicy.Source.BENCHMARK
             ? RuntimeThreadSource.BENCHMARK : RuntimeThreadSource.CFG;
+    if (source == RuntimeThreadSource.BENCHMARK
+        && entry.threadPolicy.has("environment")
+        && !EngineThreadPolicy.matchesLaunchTarget(entry, threadStartupEnvironment)) {
+      source = RuntimeThreadSource.CFG;
+    }
     Integer recommendation = source == RuntimeThreadSource.BENCHMARK
         ? EngineThreadPolicy.recommendedThreads(entry) : null;
     if (source == RuntimeThreadSource.BENCHMARK && recommendation <= 0) {

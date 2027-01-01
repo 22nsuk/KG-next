@@ -133,6 +133,30 @@ public final class EngineThreadPolicy {
         .put("modified", Files.getLastModifiedTime(path).toMillis());
   }
 
+  /** A chosen search count survives ordinary config edits, but not a different engine or precision. */
+  public static boolean matchesLaunchTarget(EngineData entry, JSONObject current) {
+    JSONObject saved =
+        entry.threadPolicy == null ? null : entry.threadPolicy.optJSONObject("environment");
+    if (saved == null) {
+      // A legacy count without metadata cannot identify a PATH installation.
+      List<String> tokens = Utils.splitCommand(decodedCommand(entry.commands));
+      return !tokens.isEmpty()
+          && (tokens.get(0).contains("/") || tokens.get(0).contains("\\"))
+          && (current == null || !current.has("cudaKernelOptions"));
+    }
+    if (current == null) return false;
+    JSONObject engine = saved.optJSONObject("engine");
+    if (engine == null
+        || !engine.similar(current.optJSONObject("engine"))
+        || !saved.optString("workingDirectory").equals(current.optString("workingDirectory"))
+        || !saved.optString("command").equals(current.optString("command"))) {
+      return false;
+    }
+    JSONObject previousOptions = saved.optJSONObject("cudaKernelOptions");
+    JSONObject launchOptions = current.optJSONObject("cudaKernelOptions");
+    return previousOptions == null ? launchOptions == null : previousOptions.similar(launchOptions);
+  }
+
   /** For a status line that is not tied to a launch: never runs a probe or a GPU query. */
   public static String environmentStatus(EngineData entry) {
     return environmentStatus(entry, CudaKernelOptions.Choice.currentCached());
