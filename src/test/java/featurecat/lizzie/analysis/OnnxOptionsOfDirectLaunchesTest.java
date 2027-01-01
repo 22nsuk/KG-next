@@ -214,6 +214,16 @@ class OnnxOptionsOfDirectLaunchesTest {
     Path bundled = engineAt(root.resolve("engines/katago/linux-x64"), "nvidia");
     Path external = engineAt(root.resolve("external"), "nvidia");
     engineAt(root, null);
+    // Exercise a child that records argv only after the bootstrap has used the frame.
+    for (Path engine : List.of(bundled, external)) {
+      Files.writeString(engine, """
+          #!/bin/sh
+          while read -r line; do
+            case "$line" in *komi*) echo "$*" > "$(dirname "$0")/arguments.txt"; exit 0;; esac
+          done
+          exit 1
+          """);
+    }
     String search = bundled.getParent() + ":" + external.getParent();
     String active = mainArguments(bundled, search);
     assertTrue(active.contains("cudaUseInt8=false"), active);
@@ -407,18 +417,13 @@ class OnnxOptionsOfDirectLaunchesTest {
     private static void run(String[] args) throws Exception {
       Lizzie.config = ConfigTestHelper.createForTests(Path.of(args[0]).resolve("run"));
       if (args[1].equals("MAIN") || args[1].equals("MEASURE") || args[1].equals("LIVE")) {
+        // The asynchronous bootstrap can send komi before the script records its arguments.
+        LeelazKataGoThreadSettingsTest.installQuietUi();
         JSONObject entry = new JSONObject().put("name", "Test").put("command", args[2]);
         Lizzie.config.leelazConfig =
             new JSONObject().put("engine-settings-list", new JSONArray().put(entry));
         Lizzie.config.uiConfig = new JSONObject();
-        Leelaz engine =
-            new Leelaz(args[2]) {
-              @Override
-              void beforeEngineGameBootstrapPresentationForTest(
-                  EngineManager.EngineGameOwnerTransaction transaction) {
-                suppressGlobalEnginePresentationForTest();
-              }
-            };
+        Leelaz engine = new Leelaz(args[2]);
         JSONObject measured = null;
         boolean changed = false;
         if (!args[1].equals("MAIN")) {

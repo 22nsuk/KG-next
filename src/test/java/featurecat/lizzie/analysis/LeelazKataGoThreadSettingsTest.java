@@ -23,6 +23,14 @@ import org.junit.jupiter.api.io.TempDir;
 class LeelazKataGoThreadSettingsTest {
   @TempDir Path root;
 
+  static void installQuietUi() throws Exception {
+    var field = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+    field.setAccessible(true);
+    var allocator = (sun.misc.Unsafe) field.get(null);
+    Lizzie.gtpConsole = (QuietConsole) allocator.allocateInstance(QuietConsole.class);
+    Lizzie.frame = (QuietFrame) allocator.allocateInstance(QuietFrame.class);
+  }
+
   @Test
   @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.LINUX)
   void explicitLocalThreadOverrideSurvivesActualProcessInitialization() throws Exception {
@@ -217,13 +225,7 @@ class LeelazKataGoThreadSettingsTest {
       Lizzie.config.uiConfig = new org.json.JSONObject();
       Lizzie.config.leelazConfig = new org.json.JSONObject();
       Lizzie.config.config = new org.json.JSONObject();
-      java.lang.reflect.Field unsafeField = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
-      unsafeField.setAccessible(true);
-      Lizzie.gtpConsole =
-          (QuietConsole)
-              ((sun.misc.Unsafe) unsafeField.get(null)).allocateInstance(QuietConsole.class);
-      Lizzie.frame =
-          (QuietFrame) ((sun.misc.Unsafe) unsafeField.get(null)).allocateInstance(QuietFrame.class);
+      installQuietUi();
       Lizzie.config.firstLoadKataGo = false;
       Lizzie.config.autoLoadKataEngineWRN = true;
       Lizzie.config.autoLoadTxtKataEngineWRN = "0.2";
