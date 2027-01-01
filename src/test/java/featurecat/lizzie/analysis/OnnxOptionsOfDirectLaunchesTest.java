@@ -13,6 +13,7 @@ import featurecat.lizzie.logging.LoggingChildProcess;
 import featurecat.lizzie.util.KataGoRuntimeHelper;
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -119,7 +120,7 @@ class OnnxOptionsOfDirectLaunchesTest {
 
   @Test
   void configurationProbeDisablesUncheckedInt8ButKeepsExplicitOverrides() throws Exception {
-    Files.writeString(config, "cudaUseInt8 = true\n");
+    config = Files.writeString(root.resolve("기력 설정.cfg"), "cudaUseInt8 = true\n");
     String arguments = "-config " + quoted(config);
     for (boolean requested : List.of(false, true)) {
       Lizzie.config.katagoCudaInt8Experimental = requested;
@@ -182,7 +183,8 @@ class OnnxOptionsOfDirectLaunchesTest {
     String disabled = expected + " -override-config cudaUseInt8=false";
     assertEquals(disabled, received(launch, bundled, arguments));
     assertEquals(disabled, runOnPath(launch, bundled, bundled.getParent().toString()));
-    assertEquals(disabled, runOnPath(launch, bundled, root.relativize(bundled.getParent()).toString()));
+    assertEquals(
+        disabled, runOnPath(launch, bundled, root.relativize(bundled.getParent()).toString()));
     Path external = engineAt(root.resolve("external"), "nvidia");
     assertEquals(expected, runOnPath(launch, external, external.getParent().toString()));
   }
@@ -196,7 +198,8 @@ class OnnxOptionsOfDirectLaunchesTest {
     if (onnxEngineRuns) {
       expected += " -override-config onnxProvider=directml";
     }
-    assertEquals(expected, runOnPath(launch, started, onnx.getParent() + ":" + started.getParent()));
+    assertEquals(
+        expected, runOnPath(launch, started, onnx.getParent() + ":" + started.getParent()));
   }
 
   private String runOnPath(Launch launch, Path started, String searchPath) throws Exception {
@@ -237,7 +240,11 @@ class OnnxOptionsOfDirectLaunchesTest {
 
   private static String received(Launch launch, Path engine, String arguments) throws Exception {
     launch.run(quoted(engine) + " " + launch.subcommand + " " + arguments);
-    return Files.readString(engine.resolveSibling("arguments.txt")).trim().replace("\"", "");
+    return Files.readString(
+            engine.resolveSibling("arguments.txt"),
+            WINDOWS ? StandardCharsets.UTF_16LE : StandardCharsets.UTF_8)
+        .trim()
+        .replace("\"", "");
   }
 
   private Path engine(String backend) throws Exception {
@@ -253,7 +260,8 @@ class OnnxOptionsOfDirectLaunchesTest {
         Files.writeString(
             folder.resolve(WINDOWS ? "katago.bat" : "katago"),
             WINDOWS
-                ? "@echo %*>\"%~dp0arguments.txt\"\r\n"
+                // cmd /u writes UTF-16LE, independent of the console code page.
+                ? "@cmd.exe /d /u /c echo %*>\"%~dp0arguments.txt\"\r\n"
                 : "#!/bin/sh\necho \"$*\" > \"$(dirname \"$0\")/arguments.txt\"\n");
     assertTrue(engine.toFile().setExecutable(true));
     return engine;
