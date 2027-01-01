@@ -9730,6 +9730,88 @@ class EngineManagerLifecycleReservationTest {
   }
 
   @ParameterizedTest
+  @CsvSource({"fails, false", "fails, true", "succeeds, false", "succeeds, true", "stopped, true"})
+  void onlyASuccessfulSwitchToANewGameTakesTheBoardFromTheMatch(
+      String outcome, boolean savesFirst, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    boolean succeeds = outcome.equals("succeeds");
+    CountDownLatch release = new CountDownLatch(1);
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      game.pair.manager.saveWriter =
+          (path, text, sgf) -> {
+            try {
+              assertTrue(release.await(30, TimeUnit.SECONDS));
+            } catch (InterruptedException stopped) {
+              throw new IOException(stopped);
+            }
+          };
+      game.startsAnEngineGame(true, start -> start.autosave(true).batch(true).batchLimit(2));
+      var retired = EngineManager.activeEngineGameTransactionForTest().retirementCompleted;
+      game.enginesPlay(List.of("C17", "Q16", "D16", "pass", "pass"), 0, () -> null);
+      retired.get(15, TimeUnit.SECONDS);
+      assertTrue(Lizzie.engineGame.successorPending());
+      var position = Lizzie.board.getHistory().getCurrentHistoryNode();
+      Leelaz chosen = game.created.get("B");
+      Path hold = Files.writeString(GameGtpFixture.hold(game.directory, "B"), "name");
+      Lizzie.config.genmoveGameNoTime = true;
+      OpenNewGameDialog window = OpenNewGameDialog.with(chosen);
+      window.isOpened();
+      window.changesTo(1);
+      window.isClosed(false);
+      try {
+        awaitCondition(() -> game.lastTold(chosen).equals("name"), game::toString, 15);
+        assertTrue(Lizzie.frame.isHumanGameStartPending());
+        if (savesFirst) {
+          var saved = game.pair.manager.retryEngineGameSave();
+          release.countDown();
+          assertTrue(saved.get(15, TimeUnit.SECONDS));
+          SwingUtilities.invokeAndWait(() -> {});
+          assertTrue(Lizzie.engineGame.current().betweenGames(), "the switch is still pending");
+          if (outcome.equals("stopped")) SwingUtilities.invokeAndWait(Lizzie.engineGame::stop);
+        }
+        if (!succeeds) processOf(chosen).destroyForcibly().waitFor();
+      } finally {
+        Files.deleteIfExists(hold);
+      }
+      awaitCondition(
+          () ->
+              succeeds
+                  ? Lizzie.frame.allowPlaceStone && !Lizzie.frame.isHumanGameStartPending()
+                  : ((PairGameFrame) Lizzie.frame).gamesNotStarted > 0,
+          game::toString,
+          15);
+      SwingUtilities.invokeAndWait(() -> {});
+      assertEquals(succeeds, Lizzie.frame.isPlayingAgainstLeelaz);
+      if (!succeeds) {
+        assertEquals(EngineManager.EngineSwitchUiPhase.FAILED, phase(game, true));
+        if (!savesFirst) {
+          assertSame(position, Lizzie.board.getHistory().getCurrentHistoryNode());
+          assertTrue(Lizzie.engineGame.successorPending());
+        }
+        release.countDown();
+        if (outcome.equals("stopped")) {
+          game.awaitNoEngineGame();
+          assertEquals(1, Lizzie.engineGame.lastSummary().gameOrdinal());
+          return;
+        }
+        awaitCondition(() -> Lizzie.engineGame.current().playing(), game::toString, 15);
+        assertEquals(2, Lizzie.engineGame.lastSummary().gameOrdinal());
+      } else {
+        release.countDown();
+        game.awaitNoEngineGame();
+        assertEquals(1, Lizzie.engineGame.lastSummary().gameOrdinal());
+        assertSame(chosen, Lizzie.leelaz);
+        game.userPlays(9, 9);
+        game.awaitAsked("B", 1);
+        theEnginesAnswer(game, "none", 1);
+        assertEquals("{K10=B, R4=W}", PairGame.shown());
+      }
+    } finally {
+      release.countDown();
+    }
+  }
+
+  @ParameterizedTest
   @ValueSource(booleans = {true, false})
   void continuingTheFinishedPositionCancelsOnlyTheNextEngineGame(
       boolean genmove, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {

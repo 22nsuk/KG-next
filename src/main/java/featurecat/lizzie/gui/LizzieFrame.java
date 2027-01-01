@@ -3055,7 +3055,9 @@ public class LizzieFrame extends JFrame {
   boolean cancelPendingHumanGame() {
     if (!isHumanGameStartPending()) return false;
     pendingHumanGame = null;
+    GameAfterSwitch waiting = gameAfterSwitch;
     gameAfterSwitch = null;
+    if (waiting != null) waiting.resumeMatchIfWaiting();
     pendingHandicap = null;
     allowPlaceStone = true;
     OnlineDialog.userGameStartEnded();
@@ -3150,6 +3152,14 @@ public class LizzieFrame extends JFrame {
     else new GameAfterSwitch(engine, requested.token(), start).await();
   }
 
+  /** On the EDT, let the requested game take the board or give it back before the match resumes. */
+  public boolean deferNextEngineGameUntilSwitchEnds(Runnable resume) {
+    GameAfterSwitch waiting = gameAfterSwitch;
+    if (waiting == null) return false;
+    waiting.resumeMatch = resume;
+    return true;
+  }
+
   /** The start of a game that waits for the switch that was asked for it, and for no other. */
   private final class GameAfterSwitch {
     private final Leelaz engine;
@@ -3157,6 +3167,7 @@ public class LizzieFrame extends JFrame {
     private final Runnable start;
     private final EngineManager manager = Lizzie.engineManager;
     private final BoardHistoryList game = Lizzie.board.getHistory();
+    private Runnable resumeMatch;
 
     private GameAfterSwitch(Leelaz engine, long switchToken, Runnable start) {
       this.engine = engine;
@@ -3166,10 +3177,14 @@ public class LizzieFrame extends JFrame {
 
     private void await() {
       gameAfterSwitch = this;
-      // No other mode may take the engine meanwhile.
-      beginGame(false);
+      // Reserve the mode. Only beginGame after a successful switch takes over the board.
+      isPlayingAgainstLeelaz = true;
       allowPlaceStone = false;
       check();
+    }
+
+    private void resumeMatchIfWaiting() {
+      if (resumeMatch != null) SwingUtilities.invokeLater(resumeMatch);
     }
 
     private void check() {
@@ -3206,6 +3221,7 @@ public class LizzieFrame extends JFrame {
         start.run();
       } finally {
         reservation.close();
+        resumeMatchIfWaiting();
         OnlineDialog.userGameStartEnded();
       }
     }

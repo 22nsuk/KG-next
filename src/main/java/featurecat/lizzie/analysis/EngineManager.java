@@ -2015,8 +2015,15 @@ public class EngineManager {
     ENGINE_GAME_UI_MUTATION_LOCK.lock();
     try {
       if (pendingEngineGameSave != save || !save.saved) return;
+      boolean current = Lizzie.engineManager == this && save.ownsCurrentProduct();
+      // The file is safe. Keep the exact save until we know which game gets the board.
+      if (current && save.module.successorPending()
+          && Lizzie.frame != null
+          && Lizzie.frame.deferNextEngineGameUntilSwitchEnds(() -> finishSavedEngineGame(save))) {
+        return;
+      }
       pendingEngineGameSave = null;
-      if (Lizzie.engineManager != this || !save.ownsCurrentProduct()) return;
+      if (!current) return;
       if (!save.ownsCurrentHistory()) save.module.stop();
     } finally {
       ENGINE_GAME_UI_MUTATION_LOCK.unlock();
