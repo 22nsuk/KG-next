@@ -441,6 +441,30 @@ public class BoardHistoryList {
     return Optional.ofNullable(engine == null ? null : engine.currentConfirmedRules());
   }
 
+  /** A button-taking pass does not count as the first of two passes ending a game. */
+  boolean previousPassCountsTowardEnd() {
+    BoardHistoryNode last = head;
+    while (last.isRedundantPlayerSnapshot() || last.isUnplayedPlaceholder()) {
+      last = last.previous().orElseThrow();
+    }
+    if (!last.getData().isPassNode() || last.getData().dummy || last.requiresEngineSnapshot()
+        || last.previous().isEmpty()) return false;
+    if (!rulesForReplay().map(r -> r.bool(KataGoRules.HAS_BUTTON)).orElse(false)) return true;
+
+    // Only a pass earlier on this path could already have taken the button. A setup or an
+    // out-of-turn move starts a fresh history, as in SetupReplayHistory.
+    for (BoardHistoryNode node = last; node.previous().isPresent(); ) {
+      BoardHistoryNode parent = node.previous().orElseThrow();
+      BoardData action = node.getData();
+      if (action.isHistoryActionNode() && !action.dummy
+          && action.lastMoveColor.isBlack() != parent.blackToPlayAfterHistory()) return false;
+      if (parent.requiresEngineSnapshot() || parent.previous().isEmpty()) return false;
+      if (parent.getData().isPassNode() && !parent.getData().dummy) return true;
+      node = parent;
+    }
+    return false;
+  }
+
   boolean allowsSuicideForReplay() {
     return allowsSuicideForReplay(rulesForReplay());
   }
@@ -789,6 +813,10 @@ public class BoardHistoryList {
 
   public void addOrGoto(BoardData data, boolean newBranch) {
     playFromHead(node -> node.addOrGoto(data, newBranch));
+  }
+
+  void addOrGoto(BoardData data, boolean newBranch, Board.MoveSource source) {
+    playFromHead(node -> node.addOrGoto(data, newBranch, false, false, source));
   }
 
   public void addOrGoto(BoardData data, boolean newBranch, boolean changeMove) {

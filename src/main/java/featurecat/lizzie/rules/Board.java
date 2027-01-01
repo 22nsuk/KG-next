@@ -2890,11 +2890,12 @@ public class Board {
       if (!newBranch && !dummy
           && history.nextByMoveIdentity(newState).isPresent()) {
         // Preserve addOrGoto's clock reset using the turn before history advanced.
-        if ((Lizzie.frame.isPlayingAgainstLeelaz || Lizzie.frame.isAnaPlayingAgainstLeelaz)
+        if (source != MoveSource.SUGGESTION
+            && (Lizzie.frame.isPlayingAgainstLeelaz || Lizzie.frame.isAnaPlayingAgainstLeelaz)
             && Lizzie.frame.playerIsBlack == previousBlackToPlay)
           Lizzie.frame.tryToResetByoTime();
         clearAfterMove();
-      } else history.addOrGoto(newState, newBranch);
+      } else history.addOrGoto(newState, newBranch, source);
       // update leelaz with pass
       boolean forwardPass = canForwardRecordedMove(source) && !Lizzie.leelaz.isInputCommand;
       if (forwardPass && source != MoveSource.ENGINE_REPLY && !engineGamePlaying())
@@ -2960,7 +2961,7 @@ public class Board {
     place(x, y, color, false, false, true);
   }
 
-  private enum MoveSource {
+  enum MoveSource {
     ORDINARY, READ_BOARD_GMA, SUGGESTION, ENGINE_REPLY
   }
 
@@ -2972,11 +2973,7 @@ public class Board {
       Stone color = history.isBlacksTurn() ? Stone.BLACK : Stone.WHITE;
       if (move != null && move.trim().equalsIgnoreCase("pass")) {
         // Some engines refuse the game-ending pass. Recording it would undo one move too many.
-        BoardHistoryNode last = before;
-        while (last.isRedundantPlayerSnapshot() || last.isUnplayedPlaceholder()) {
-          last = last.previous().orElseThrow();
-        }
-        if (isKnownPass(last.getData())) break;
+        if (history.previousPassCountsTowardEnd()) break;
         pass(color, false, false, false, MoveSource.SUGGESTION);
       } else {
         Optional<int[]> point = asCoordinates(move);
@@ -3239,7 +3236,7 @@ public class Board {
           // Reserve the main line for the next remote move without playing a pass on the engine.
           history.pass(color, false, true, false, true);
         }
-        history.addOrGoto(newState, newBranch || atLiveRecordEnd);
+        history.addOrGoto(newState, newBranch || atLiveRecordEnd, source);
       } else {
         clearAfterMove();
       }

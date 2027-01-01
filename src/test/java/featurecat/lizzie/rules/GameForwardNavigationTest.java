@@ -214,26 +214,55 @@ class GameForwardNavigationTest {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aSuggestionDoesNotResetTheUsersClock(boolean userBlack) throws Exception {
+    boolean showing = LizzieFrame.isShowingByoTime;
+    try (RulesLayerTestHarness env =
+        game("(;SZ[5];B[aa];W[bb](;B[cc];W[ca];B[ac])(;B[ce]))", 5)) {
+      Lizzie.board.goToMoveNumber(2);
+      BoardHistoryNode fork = env.current();
+      Lizzie.board.moveToAnyPosition(fork.getVariations().get(1));
+      Lizzie.frame.playerIsBlack = userBlack;
+      LizzieFrame.isShowingByoTime = true;
+      Lizzie.frame.maxByoTimes = 15;
+      Lizzie.frame.byoSeconds = 13;
+      Lizzie.frame.addSuggestionAsBranch(suggests("E4", "pass"));
+      assertEquals("aa bb ce eb pass", line());
+      assertEquals(13, Lizzie.frame.byoSeconds);
+      Lizzie.board.moveToAnyPosition(fork);
+      assertEquals(13, Lizzie.frame.byoSeconds);
+      Lizzie.frame.playerIsBlack = true;
+      Lizzie.board.pass();
+      assertEquals(15, Lizzie.frame.byoSeconds);
+    } finally {
+      LizzieFrame.isShowingByoTime = showing;
+    }
+  }
+
   /** At a leaf, adding a suggestion advances the board. Every later undo needs a matching play. */
   @ParameterizedTest
   @CsvSource({
-    "true,  E4,         eb,         W E4",
-    "false, E4,         eb,         W E4",
-    "true,  E4 D2,      eb dd,      W E4|B D2",
-    "false, E4 D2,      eb dd,      W E4|B D2",
-    "true,  E4 pass D2, eb pass dd, W E4|B pass|W D2",
-    "false, E4 pass D2, eb pass dd, W E4|B pass|W D2",
-    "true,  E4 pass pass,    eb pass, W E4|B pass",
-    "false, E4 pass PASS D2, eb pass, W E4|B pass",
-    "true,  E4 resign pass,  eb,      W E4",
-    "false, E4 ReSiGn D2,    eb,      W E4",
-    "true,  E4 Z9 pass,      eb,      W E4",
-    "false, E4 E4 pass,      eb,      W E4"
+    "aga, true,  E4,         eb,         W E4",
+    "aga, false, E4,         eb,         W E4",
+    "aga, true,  E4 D2,      eb dd,      W E4|B D2",
+    "aga, false, E4 D2,      eb dd,      W E4|B D2",
+    "aga, true,  E4 pass D2, eb pass dd, W E4|B pass|W D2",
+    "aga, false, E4 pass D2, eb pass dd, W E4|B pass|W D2",
+    "aga, true,  E4 pass pass,    eb pass, W E4|B pass",
+    "aga, false, E4 pass PASS D2, eb pass, W E4|B pass",
+    "aga, true,  E4 resign pass,  eb,      W E4",
+    "aga, false, E4 ReSiGn D2,    eb,      W E4",
+    "aga, true,  E4 Z9 pass,      eb,      W E4",
+    "aga, false, E4 E4 pass,      eb,      W E4",
+    "aga-button, true,  E4 pass pass D2,   eb pass pass dd, W E4|B pass|W pass|B D2",
+    "aga-button, false, E4 pass pass pass, eb pass pass,    W E4|B pass|W pass",
+    "aga-button, true,  E4 pass D2 pass pass, eb pass dd pass, W E4|B pass|W D2|B pass"
   })
   void addingAtALeafKeepsTheEngineAtTheDisplayedPosition(
-      boolean engineTurn, String moves, String recorded, String plays) throws Exception {
+      String rules, boolean engineTurn, String moves, String recorded, String plays) throws Exception {
     try (RulesLayerTestHarness env =
-        game("(;SZ[5];B[aa];W[bb](;B[cc];W[ca];B[ac])(;B[ce]))", 5)) {
+        game("(;SZ[5]RU[" + rules + "];B[aa];W[bb](;B[cc];W[ca];B[ac])(;B[ce]))", 5)) {
       Lizzie.board.goToMoveNumber(2);
       BoardHistoryNode common = env.current();
       Lizzie.board.moveToAnyPosition(common.getVariations().get(1));
