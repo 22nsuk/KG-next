@@ -2962,6 +2962,10 @@ class EngineGameModuleContractTest {
       try {
         releaseRestoreReadback();
         session.restoreAndWait(5000);
+        // Parameter readback queues the board restore. Keep both readers alive through its
+        // final numbered response, even when the test itself did not need to wait for it.
+        awaitUntil(() -> !Lizzie.board.isEngineAlignmentPending());
+        ExactSnapshotRestoreProtocolFixture.awaitRestoreWorker();
       } finally {
         try (blackTransport; whiteTransport) {}
       }
