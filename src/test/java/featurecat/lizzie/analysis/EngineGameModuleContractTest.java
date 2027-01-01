@@ -1809,14 +1809,24 @@ class EngineGameModuleContractTest {
 
 
   @Test
-  void previousHistoryKeepsPreviousRecordAfterNextGameStarts() {
+  void previousHistoryKeepsPreviousRecordAfterNextGameStarts() throws Exception {
+    manager.outputDirectory = directory.resolve("EngineGames");
+    manager.manualActivation = true;
     playAccepted(genmoveBatchSpec(2, true));
+    activateOwner(Lizzie.engineGame.transaction());
+    manager.manualActivation = false;
+    EngineManager.EngineGameOwnerTransaction firstOwner =
+        EngineManager.activeEngineGameTransactionForTest();
+    assertNotNull(firstOwner);
     GameInfo firstInfo = Lizzie.board.getHistory().getGameInfo();
-    completeCurrent(new GameOutcome.Resign(EngineGameSide.BLACK));
+    completeForSave(new GameOutcome.Resign(EngineGameSide.BLACK));
     EngineGameRecord firstRecord = firstInfo.engineGameRecord();
     assertNotNull(firstRecord);
     assertEquals(FIRST, firstRecord.context().black().identity());
 
+    // Installing the next game during retirement would send it to the previous game's
+    // recording-only engine and leave the shared board restore worker waiting for a reply.
+    firstOwner.retirementCompleted.get(5, TimeUnit.SECONDS);
     BoardHistoryList nextHistory = new BoardHistoryList(BoardData.empty(19, 19));
     Lizzie.board.setHistory(nextHistory);
     Lizzie.engineGame.onOwnerRetired();
