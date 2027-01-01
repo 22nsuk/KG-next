@@ -2972,6 +2972,14 @@ public class Board {
   /** Append only the playable prefix. Neither color in a suggestion asks for an engine reply. */
   public boolean appendSuggestion(List<String> moves) {
     BoardHistoryNode start = history.getCurrentHistoryNode();
+    int gameStart = gameMovesBefore;
+    if (history.deferSuggestionForManualRules(() -> {
+      if (Lizzie.board == this && history.getCurrentHistoryNode() == start && start.next().isEmpty()
+          && gameMovesBefore == gameStart && Lizzie.frame.isPlayingAgainstLeelaz
+          && !Lizzie.frame.isHumanGameStartPending() && appendSuggestion(moves)) {
+        unmarkLineOfTheGame();
+      }
+    })) return false;
     for (int i = 0; i < moves.size(); i++) {
       String move = moves.get(i);
       BoardHistoryNode before = history.getCurrentHistoryNode();

@@ -7010,7 +7010,10 @@ public class LizzieFrame extends JFrame {
                 primaryGeneration,
                 convergenceMirror,
                 0,
-                new ManualRulesResumeAction(this::resumeForegroundAnalysisForConfirmedPosition));
+                new ManualRulesResumeAction(() -> {
+                  if (history.isLatestManualRulesIntent(manualIntent)) manualIntent.resumeSuggestion();
+                  resumeForegroundAnalysisForConfirmedPosition();
+                }));
           }
         });
   }

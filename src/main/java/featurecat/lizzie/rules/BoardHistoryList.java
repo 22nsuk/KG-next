@@ -86,6 +86,13 @@ public class BoardHistoryList {
     private final SessionRulesTarget previousTarget;
     private final long generation;
     private final BooleanSupplier selectionIsCurrent;
+    private final AtomicReference<Runnable> suggestion = new AtomicReference<>();
+
+    /** Only the confirmed position for this selection may consume the saved menu action. */
+    public void resumeSuggestion() {
+      Runnable append = suggestion.getAndSet(null);
+      if (append != null && selectionIsCurrent.getAsBoolean()) append.run();
+    }
 
     private ManualRulesIntent(
         SessionRulesTarget previousTarget, long generation, BooleanSupplier selectionIsCurrent) {
@@ -152,6 +159,12 @@ public class BoardHistoryList {
   public boolean hasPendingManualRulesIntent() {
     ManualRulesIntent pending = pendingManualRulesIntent;
     return pending != null && pending.selectionIsCurrent.getAsBoolean();
+  }
+
+  synchronized boolean deferSuggestionForManualRules(Runnable append) {
+    if (!hasPendingManualRulesIntent()) return false;
+    pendingManualRulesIntent.suggestion.set(append);
+    return true;
   }
 
   public boolean ownsPendingManualRulesIntent(ManualRulesIntent intent) {

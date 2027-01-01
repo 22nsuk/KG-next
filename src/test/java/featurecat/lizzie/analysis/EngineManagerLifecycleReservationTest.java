@@ -11532,6 +11532,64 @@ class EngineManagerLifecycleReservationTest {
   }
 
   @ParameterizedTest
+  @CsvSource({"aga, JAPANESE, stay", "japanese, CHINESE, stay", "aga, JAPANESE, leave"})
+  void aSuggestionWaitsForTheNewRules(
+      String initial, RulePreset preset, String action, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    takesRules(root, "A");
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      readyForARecord(game);
+      SwingUtilities.invokeAndWait(
+          () -> {
+            Lizzie.config.loadSgfLast = true;
+            SGFParser.loadFromString(
+                "(;SZ[19]KM[7.5]RU[" + initial + "];B[cc];W[dd](;B[pm])(;B[pl]))");
+          });
+      game.awaitEverywhere("{C17=B, D16=W, Q7=B}");
+      BoardHistoryList record = Lizzie.board.getHistory();
+      BoardHistoryNode fork = record.getMainEnd().previous().orElseThrow();
+      BoardHistoryNode leaf = fork.getVariations().get(1);
+      SwingUtilities.invokeAndWait(() -> {
+        Lizzie.board.moveToAnyPosition(leaf);
+        Lizzie.frame.isPlayingAgainstLeelaz = true;
+      });
+      game.awaitEverywhere("{C17=B, D16=W, Q8=B}");
+      int sets = game.told("A", "kata-set-rules").size();
+      Path hold = Files.writeString(GameGtpFixture.hold(game.directory, "A"), "kata-set-rules");
+      ManualRulesSelection selection;
+      try {
+        selection = choosesThePreset(preset);
+        awaitCondition(() -> game.told("A", "kata-set-rules").size() > sets, game::toString, 15);
+        SwingUtilities.invokeAndWait(() -> {
+          assertTrue(record.hasPendingManualRulesIntent());
+          Lizzie.frame.addSuggestionAsBranch(
+              new featurecat.lizzie.gui.SelectedSuggestionRenderer(
+                  List.of("E4", "pass", "pass", "D2"), new int[] {4, 15}));
+          assertTrue(leaf.next().isEmpty(), "nothing is appended under the old rules");
+          if (action.equals("leave")) Lizzie.board.moveToAnyPosition(fork);
+        });
+      } finally {
+        Files.deleteIfExists(hold);
+      }
+      awaitCondition(selection::isDone, game::toString, 15);
+      assertTrue(selection.applied());
+      if (action.equals("leave")) {
+        game.awaitEverywhere("{C17=B, D16=W}");
+        assertTrue(leaf.next().isEmpty());
+      } else {
+        boolean cleanup = preset == RulePreset.JAPANESE;
+        game.awaitEverywhere(
+            cleanup ? "{C17=B, D16=W, D2=B, E4=W, Q8=B}" : "{C17=B, D16=W, E4=W, Q8=B}");
+        assertEquals(cleanup ? "D2 PASS PASS E4 Q8 D16 C17" : "PASS E4 Q8 D16 C17", movesOf(game, "A"));
+        SwingUtilities.invokeAndWait(() -> Lizzie.board.moveToAnyPosition(fork));
+        game.awaitEverywhere("{C17=B, D16=W}");
+      }
+      assertEquals("D16 C17", movesOf(game, "A"));
+      assertTrue(game.told("A", "genmove ").isEmpty());
+    }
+  }
+
+  @ParameterizedTest
   @CsvSource({
     "aga-button, override", "japanese, accept", "korean, accept",
     "japanese, refuse", "japanese, leave", "aga-button, accept",
