@@ -40,6 +40,12 @@ public final class KataGoEngineLocation {
   }
 
   public static Path bootstrapExecutable(List<String> commands, File workingDirectory) {
+    // Diagnostics cannot tell which PATH candidate a process actually started.
+    return resolveExecutable(commands, workingDirectory, true);
+  }
+
+  static Path resolveExecutable(
+      List<String> commands, File workingDirectory, boolean requireUniqueInstallation) {
     if (commands == null || commands.isEmpty()) {
       return null;
     }
@@ -57,7 +63,7 @@ public final class KataGoEngineLocation {
     if (!OsPlatform.isWindows()) {
       Path childDirectory = workingDirectory == null ? Path.of("") : workingDirectory.toPath();
       try {
-        return unixBootstrapExecutable(token, direct, childDirectory);
+        return unixExecutable(token, direct, childDirectory, requireUniqueInstallation);
       } catch (IOException | InvalidPathException | SecurityException unavailable) {
         return null;
       }
@@ -121,7 +127,8 @@ public final class KataGoEngineLocation {
     return absolute.getParent().toRealPath().resolve(absolute.getFileName());
   }
 
-  private static Path unixBootstrapExecutable(String token, Path program, Path childDirectory)
+  private static Path unixExecutable(
+      String token, Path program, Path childDirectory, boolean requireUniqueInstallation)
       throws IOException {
     // Path drops trailing slashes. exec receives the verbatim operand, which must name a file.
     if (token.endsWith("/") || program.endsWith(".") || program.endsWith("..")) return null;
@@ -139,6 +146,7 @@ public final class KataGoEngineLocation {
       Path candidate = childDirectory.resolve(entry).resolve(program);
       if (!isExecutableFile(candidate)) continue;
       Path executable = unixInstallationPath(candidate);
+      if (!requireUniqueInstallation) return executable;
       // Unix can skip an executable at launch. Only attribute markers to a unique installation.
       if (installation == null) {
         installation = executable;

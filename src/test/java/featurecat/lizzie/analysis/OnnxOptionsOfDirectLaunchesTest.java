@@ -187,6 +187,10 @@ class OnnxOptionsOfDirectLaunchesTest {
         disabled, runOnPath(launch, bundled, root.relativize(bundled.getParent()).toString()));
     Path external = engineAt(root.resolve("external"), "nvidia");
     assertEquals(expected, runOnPath(launch, external, external.getParent().toString()));
+    assertEquals(
+        disabled, runOnPath(launch, bundled, bundled.getParent() + ":" + external.getParent()));
+    assertEquals(
+        expected, runOnPath(launch, external, external.getParent() + ":" + bundled.getParent()));
   }
 
   /** The PATH holds a DirectML engine, and after it a plain one unless the first can run. */

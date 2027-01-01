@@ -7,7 +7,6 @@ import featurecat.lizzie.logging.EngineObservation;
 import featurecat.lizzie.logging.ObservationText;
 import featurecat.lizzie.util.CommandLaunchHelper;
 import featurecat.lizzie.util.HiddenEngineCommand;
-import featurecat.lizzie.util.KataGoEngineLocation;
 import featurecat.lizzie.util.KataGoRuntimeHelper;
 import featurecat.lizzie.util.Utils;
 import featurecat.lizzie.util.katago.CudaKernelOptions;
@@ -434,10 +433,9 @@ public final class GtpConfigurationProbe {
       if (launchSpec.getCommandParts().isEmpty()) {
         throw new IOException("Engine command is empty");
       }
+      Path executable = KataGoRuntimeHelper.pinBundledExecutable(launchSpec);
       ProcessBuilder builder = new ProcessBuilder(launchSpec.getCommandParts());
       CommandLaunchHelper.configureProcessBuilder(builder, launchSpec);
-      Path executable =
-          KataGoEngineLocation.bootstrapExecutable(builder.command(), builder.directory());
       // KataGo loads the model before answering known_command. This probe never validates INT8.
       builder.command(
           CudaKernelOptions.Choice.current()

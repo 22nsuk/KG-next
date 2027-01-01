@@ -3,7 +3,6 @@ package featurecat.lizzie.analysis;
 import featurecat.lizzie.Config;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.util.CommandLaunchHelper;
-import featurecat.lizzie.util.KataGoEngineLocation;
 import featurecat.lizzie.util.KataGoRuntimeHelper;
 import featurecat.lizzie.util.Utils;
 import featurecat.lizzie.util.katago.CudaInt8Support;
@@ -138,14 +137,10 @@ public final class BenchmarkExecution {
         return;
       }
       CommandLaunchHelper.LaunchSpec launch = CommandLaunchHelper.prepare(tokens);
+      Path executable = KataGoRuntimeHelper.pinBundledExecutable(launch);
       List<String> argv = launch.getCommandParts();
-      // Use the same installation for runtime checks, kernel options and the ONNX provider,
-      // including when a bare command names a bundled engine on PATH.
-      Path executable = KataGoEngineLocation.bootstrapExecutable(argv, launch.getWorkingDirectory());
       boolean bundled = Config.isBundledKataGoExecutable(executable);
       if (bundled) {
-        // The bundled working directory can change what a relative PATH entry points to.
-        argv.set(0, executable.toString());
         // The CUDA kernel switches apply here as to every bundled launch. One choice serves the
         // command and its CUDA compatibility probe, so both use the same kernel; INT8 is decided
         // after the runtime check and before the command gets its keys.

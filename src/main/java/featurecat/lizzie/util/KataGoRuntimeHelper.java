@@ -1100,6 +1100,20 @@ public final class KataGoRuntimeHelper {
         : KataGoEngineLocation.configuredExecutable(commands.get(0));
   }
 
+  /**
+   * Choose the first executable for a direct launch. Pin a bundled installation in the prepared
+   * command before applying its options, so a later PATH entry cannot receive them.
+   */
+  public static Path pinBundledExecutable(CommandLaunchHelper.LaunchSpec launch) {
+    List<String> command = launch.getCommandParts();
+    Path executable =
+        KataGoEngineLocation.resolveExecutable(command, launch.getWorkingDirectory(), false);
+    if (Config.isBundledKataGoExecutable(executable)) {
+      command.set(0, executable.toString());
+    }
+    return executable;
+  }
+
   public static boolean isNvidiaBundledPath(Path enginePath) {
     return resolveNvidiaBackend(enginePath) != null;
   }
