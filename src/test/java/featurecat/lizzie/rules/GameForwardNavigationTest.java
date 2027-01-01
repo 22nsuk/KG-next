@@ -6,7 +6,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.analysis.EngineManager;
 import featurecat.lizzie.analysis.HumanSlAnalysisRunner;
+import featurecat.lizzie.analysis.Leelaz;
 import featurecat.lizzie.gui.BoardRenderer;
 import featurecat.lizzie.gui.HumanSlGameController;
 import featurecat.lizzie.gui.HumanSlTrainingBar;
@@ -194,6 +196,70 @@ class GameForwardNavigationTest {
       Lizzie.board.goToMoveNumber(2);
       key(KeyEvent.VK_END, 0);
       assertEquals(GAME, line());
+    }
+  }
+
+  /** At a leaf, adding a suggestion advances the board. Every later undo needs a matching play. */
+  @ParameterizedTest
+  @CsvSource({"true, 1", "true, 2", "false, 1", "false, 2", "false, 3", "true, 3"})
+  void addingAtALeafKeepsTheEngineAtTheDisplayedPosition(boolean engineTurn, int length)
+      throws Exception {
+    try (RulesLayerTestHarness env =
+        game("(;SZ[5];B[aa];W[bb](;B[cc];W[ca];B[ac])(;B[ce]))", 5)) {
+      Lizzie.board.goToMoveNumber(2);
+      BoardHistoryNode common = env.current();
+      Lizzie.board.moveToAnyPosition(common.getVariations().get(1));
+      assertEquals("aa bb ce", line());
+      Lizzie.frame.playerIsBlack = engineTurn;
+      List<String> commands = new ArrayList<>();
+      Lizzie.setPrimaryEngine(
+          new Leelaz("") {
+            @Override
+            public boolean isStarted() {
+              return true;
+            }
+
+            @Override
+            public boolean isLoaded() {
+              return true;
+            }
+
+            @Override
+            public void playMove(Stone color, String move, boolean addPlayer, boolean blackToPlay) {
+              commands.add((color.isBlack() ? "B " : "W ") + move);
+            }
+
+            @Override
+            public void genmove(String color) {
+              commands.add("genmove " + color);
+            }
+
+            @Override
+            public void undo(boolean addPlayer, boolean blackToPlay) {
+              commands.add("undo");
+            }
+          });
+      EngineManager.isEmpty = false;
+      String[] moves = length == 3 ? new String[] {"E4", "pass", "D2"}
+          : length == 2 ? new String[] {"E4", "D2"} : new String[] {"E4"};
+      Lizzie.frame.addSuggestionAsBranch(suggests(moves));
+      assertEquals(switch (length) {
+        case 1 -> "aa bb ce eb";
+        case 2 -> "aa bb ce eb dd";
+        default -> "aa bb ce eb pass dd";
+      }, line());
+      assertEquals(switch (length) {
+        case 1 -> List.of("W E4");
+        case 2 -> List.of("W E4", "B D2");
+        default -> List.of("W E4", "B pass", "W D2");
+      }, commands);
+      Lizzie.board.moveToAnyPosition(common);
+      assertEquals("aa bb", line());
+      assertEquals(java.util.Collections.nCopies(length + 1, "undo"),
+          commands.subList(length, commands.size()));
+      forward(3);
+      assertEquals(GAME, line());
+      assertEquals(List.of("B C3", "W C5", "B A3"), commands.subList(2 * length + 1, commands.size()));
     }
   }
 

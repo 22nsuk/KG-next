@@ -10673,26 +10673,25 @@ public class LizzieFrame extends JFrame {
   }
 
   public boolean playCurrentVariation(BoardRenderer owner) {
-    Optional<VariationPreviewState.Selection> selected = owner.applicationSelection();
-    if (selected.isEmpty()) return false;
-    VariationPreviewState.Selection visible = selected.get();
-    return playVariation(visible.input().variation, visible.displayedLength());
+    return playVariation(owner.applicationSelection(), placeVariation);
   }
 
   boolean playMiddleVariation(BoardRenderer owner) {
-    Optional<VariationPreviewState.Selection> selected = owner.takeMiddlePreview();
-    if (!selected.isPresent()) return false;
-    VariationPreviewState.Selection snapshot = selected.get();
-    return playVariation(snapshot.input().variation, snapshot.displayedLength());
+    return playVariation(owner.takeMiddlePreview(), placeVariation);
   }
 
-  private boolean playVariation(List<String> variation, int displayedLength) {
+  private boolean playVariation(
+      Optional<VariationPreviewState.Selection> selected, Consumer<String> place) {
+    if (selected.isEmpty()) return false;
+    VariationPreviewState.Selection snapshot = selected.get();
+    List<String> variation = snapshot.input().variation;
+    int displayedLength = snapshot.displayedLength();
     int length =
         Lizzie.config.showSuggestionVariations && displayedLength > 0
             ? Math.min(variation.size(), displayedLength)
             : variation.size();
     for (int i = 0; i < length; i++) {
-      placeVariation.accept(variation.get(i));
+      place.accept(variation.get(i));
     }
     return true;
   }
@@ -12780,7 +12779,9 @@ public class LizzieFrame extends JFrame {
   public void addSuggestionAsBranch(BoardRenderer owner) {
     if (!Lizzie.board.getHistory().getCurrentHistoryNode().isMainTrunk()
         && !Lizzie.board.getHistory().getCurrentHistoryNode().next().isPresent()) {
-      if (playCurrentVariation(owner)) Lizzie.board.unmarkLineOfTheGame();
+      Consumer<String> append =
+          isPlayingAgainstLeelaz ? Lizzie.board::placeSuggestion : placeVariation;
+      if (playVariation(owner.applicationSelection(), append)) Lizzie.board.unmarkLineOfTheGame();
     } else owner.addSuggestionAsBranch();
     if (Lizzie.leelaz.isPondering()) Lizzie.leelaz.ponder();
   }

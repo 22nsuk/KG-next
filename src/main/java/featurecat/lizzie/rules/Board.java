@@ -2836,16 +2836,16 @@ public class Board {
   }
 
   public void pass(Stone color, boolean newBranch, boolean dummy, boolean changeMove) {
-    pass(color, newBranch, dummy, changeMove, false);
+    pass(color, newBranch, dummy, changeMove, MoveSource.ORDINARY);
   }
 
   /** The pass that the engine has just chosen in a game against the user, so it is not told. */
   public void passOfTheEngine() {
-    pass(history.isBlacksTurn() ? Stone.BLACK : Stone.WHITE, false, false, false, true);
+    pass(history.isBlacksTurn() ? Stone.BLACK : Stone.WHITE, false, false, false, MoveSource.ENGINE_REPLY);
   }
 
   private void pass(
-      Stone color, boolean newBranch, boolean dummy, boolean changeMove, boolean engineHasIt) {
+      Stone color, boolean newBranch, boolean dummy, boolean changeMove, MoveSource source) {
     if (this == Lizzie.board && Lizzie.frame != null && Lizzie.frame.isHumanGameStartPending()) return;
     synchronized (this) {
       if (setupMode) {
@@ -2874,11 +2874,11 @@ public class Board {
       if (!newBranch && history.mainlineReplays(newState)) {
         history.next();
         if (Lizzie.config.playSound) Utils.playVoiceFile();
-        boolean forwardPass = canForwardRecordedMove() && !Lizzie.leelaz.isInputCommand;
-        if (forwardPass && !engineHasIt && !engineGamePlaying())
+        boolean forwardPass = canForwardRecordedMove(source) && !Lizzie.leelaz.isInputCommand;
+        if (forwardPass && source != MoveSource.ENGINE_REPLY && !engineGamePlaying())
           feedEngineForMainlineMove(color, "pass");
 
-        if (forwardPass && Lizzie.frame.isPlayingAgainstLeelaz
+        if (forwardPass && source != MoveSource.SUGGESTION && Lizzie.frame.isPlayingAgainstLeelaz
             && Lizzie.frame.playerIsBlack != getData().blackToPlay)
           Lizzie.leelaz.genmove((history.isBlacksTurn() ? "b" : "w"));
         clearAfterMove();
@@ -2896,11 +2896,11 @@ public class Board {
         clearAfterMove();
       } else history.addOrGoto(newState, newBranch);
       // update leelaz with pass
-      boolean forwardPass = canForwardRecordedMove() && !Lizzie.leelaz.isInputCommand;
-      if (forwardPass && !engineHasIt && !engineGamePlaying())
+      boolean forwardPass = canForwardRecordedMove(source) && !Lizzie.leelaz.isInputCommand;
+      if (forwardPass && source != MoveSource.ENGINE_REPLY && !engineGamePlaying())
         feedEngineForMainlineMove(color, "pass");
 
-      if (forwardPass && Lizzie.frame.isPlayingAgainstLeelaz
+      if (forwardPass && source != MoveSource.SUGGESTION && Lizzie.frame.isPlayingAgainstLeelaz
           && Lizzie.frame.playerIsBlack != getData().blackToPlay)
         Lizzie.leelaz.genmove((history.isBlacksTurn() ? "b" : "w"));
 
@@ -2909,7 +2909,7 @@ public class Board {
       Lizzie.frame.refresh();
       if (Lizzie.frame.isPlayingAgainstLeelaz || Lizzie.frame.isAnaPlayingAgainstLeelaz) {
         if (Lizzie.frame.playerIsBlack != Lizzie.board.getHistory().isBlacksTurn()) {
-          if (neverPassedInGame && !Lizzie.frame.syncBoard) {
+          if (source != MoveSource.SUGGESTION && neverPassedInGame && !Lizzie.frame.syncBoard) {
             neverPassedInGame = false;
             Utils.showMsg(Lizzie.resourceBundle.getString("LizzieFrame.passInGameTip"));
           }
@@ -2960,8 +2960,24 @@ public class Board {
     place(x, y, color, false, false, true);
   }
 
+  private enum MoveSource {
+    ORDINARY, READ_BOARD_GMA, SUGGESTION, ENGINE_REPLY
+  }
+
+  /** Both colors in a suggested line come from the record. Neither asks for an engine reply. */
+  public void placeSuggestion(String move) {
+    Stone color = history.isBlacksTurn() ? Stone.BLACK : Stone.WHITE;
+    if (move != null && move.trim().equalsIgnoreCase("pass")) {
+      pass(color, false, false, false, MoveSource.SUGGESTION);
+      return;
+    }
+    asCoordinates(move).ifPresent(at -> {
+      place(at[0], at[1], color, false, false, false, MoveSource.SUGGESTION);
+    });
+  }
+
   public void placeFromReadBoardGma(int x, int y, Stone color) {
-    place(x, y, color, false, false, false, true);
+    place(x, y, color, false, false, false, MoveSource.READ_BOARD_GMA);
   }
 
   private void modifyStart() {
@@ -2976,7 +2992,7 @@ public class Board {
 
   public void place(
       int x, int y, Stone color, boolean newBranch, boolean forSync, boolean forManual) {
-    place(x, y, color, newBranch, forSync, forManual, false);
+    place(x, y, color, newBranch, forSync, forManual, MoveSource.ORDINARY);
   }
 
   private void place(
@@ -2986,7 +3002,7 @@ public class Board {
       boolean newBranch,
       boolean forSync,
       boolean forManual,
-      boolean sendReadBoardPlaceOnHistoryNext) {
+      MoveSource source) {
     if (this == Lizzie.board && Lizzie.frame != null && Lizzie.frame.isHumanGameStartPending()) return;
     boolean shouldLogLocalMovePlace = shouldLogLocalMovePlace(forSync);
     if (shouldLogLocalMovePlace) {
@@ -3146,13 +3162,15 @@ public class Board {
         else history.next();
         updateIsBest();
         if (Lizzie.config.playSound) Utils.playVoiceFile();
-        boolean forwardMove = canForwardRecordedMove();
+        boolean forwardMove = canForwardRecordedMove(source);
         if (forwardMove
             && Lizzie.frame.isPlayingAgainstLeelaz
-            && Lizzie.frame.playerIsBlack != getData().blackToPlay) {
+            && (source == MoveSource.SUGGESTION
+                || Lizzie.frame.playerIsBlack != getData().blackToPlay)) {
           if (!Lizzie.leelaz.isInputCommand) {
             Lizzie.leelaz.playMove(color, convertCoordinatesToName(x, y));
-            Lizzie.leelaz.genmove((Lizzie.board.getData().blackToPlay ? "b" : "w"));
+            if (source != MoveSource.SUGGESTION)
+              Lizzie.leelaz.genmove((Lizzie.board.getData().blackToPlay ? "b" : "w"));
           }
         } else if (forwardMove
             && !isCollectingReadBoardSync()
@@ -3163,7 +3181,7 @@ public class Board {
         }
         //  modifyEnd(false);
         clearAfterMove();
-        if (sendReadBoardPlaceOnHistoryNext) {
+        if (source == MoveSource.READ_BOARD_GMA) {
           sendReadBoardPlaceIfAllowed(x, y, color, forSync, shouldLogLocalMovePlace);
         }
         if (shouldLogLocalMovePlace) {
@@ -3213,7 +3231,7 @@ public class Board {
         clearAfterMove();
       }
       boolean needGenmove = false;
-      boolean forwardMove = canForwardRecordedMove();
+      boolean forwardMove = canForwardRecordedMove(source);
       if (forwardMove
           && forManual
           && !Lizzie.frame.isPlayingAgainstLeelaz
@@ -3224,10 +3242,10 @@ public class Board {
       } else if (forwardMove
           && Lizzie.frame.isPlayingAgainstLeelaz
           && !Lizzie.leelaz.isInputCommand
-          && Lizzie.frame.playerIsBlack == previousBlackToPlay
+          && (source == MoveSource.SUGGESTION || Lizzie.frame.playerIsBlack == previousBlackToPlay)
           && !isEngineFollowTrialActive()) {
         Lizzie.leelaz.playMove(color, convertCoordinatesToName(x, y), true, color.isWhite());
-        needGenmove = true;
+        needGenmove = source != MoveSource.SUGGESTION;
       } else if (forwardMove
           && !isCollectingReadBoardSync()
           && !Lizzie.frame.isPlayingAgainstLeelaz
@@ -3259,7 +3277,7 @@ public class Board {
     }
   }
 
-  private boolean canForwardRecordedMove() {
+  private boolean canForwardRecordedMove(MoveSource source) {
     markLineOfTheGame();
     if (Lizzie.leelaz == null) return false;
     Lizzie.frame.moveWasMade();
@@ -3275,7 +3293,8 @@ public class Board {
         runHistoryNavigationRestore(prepareHistoryNavigationRestore(false));
       }
       boolean blackToPlay = getData().blackToPlay;
-      if (Lizzie.frame.isPlayingAgainstLeelaz && Lizzie.frame.playerIsBlack != blackToPlay
+      if (source != MoveSource.SUGGESTION && Lizzie.frame.isPlayingAgainstLeelaz
+          && Lizzie.frame.playerIsBlack != blackToPlay
           && !Lizzie.leelaz.isInputCommand && !isEngineFollowTrialActive()) {
         Lizzie.leelaz.awaitMoveWithoutAsking(blackToPlay ? "b" : "w");
       }
