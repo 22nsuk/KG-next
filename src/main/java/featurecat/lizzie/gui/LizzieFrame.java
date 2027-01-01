@@ -15022,8 +15022,9 @@ public class LizzieFrame extends JFrame {
     }
     if (Lizzie.leelaz == null) {
       if (awaitsStones || pendingAnalysisGame != null) {
-        cancelPendingAnalysisGame();
+        // First, as it gives back what the mode has taken only while there is one.
         endGameWithoutEngine();
+        cancelPendingAnalysisGame();
       }
       return false;
     }
