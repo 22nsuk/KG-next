@@ -71,9 +71,9 @@ public final class KataGoEngineLocation {
     }
     Path selected = windowsBootstrapExecutable(direct);
     if (selected == null) return null;
-    // An explicit bundle path already selects its installation. Keep its Windows spelling
-    // (including short parent names) for the command and any sibling CUDA companion.
-    if (bundled != null && selected.equals(direct) && bundled.test(direct)) return direct;
+    // An explicit path already selects its installation. Keep its Windows spelling (including
+    // short parent names) for saved-entry matching, launch and any sibling CUDA companion.
+    if (bundled != null && selected.equals(direct)) return direct;
     try {
       // Classify the installed filename (including Win32 aliases), keeping its installation directory.
       return selected.toRealPath(LinkOption.NOFOLLOW_LINKS);
