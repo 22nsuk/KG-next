@@ -615,6 +615,9 @@ public final class EngineProcessFailureTest {
             harness, "crash-peer", "crash-on-release", existingReaders, true, initialRestore);
     awaitHealthy(harness, engine, "D4", initialRestore);
     Incarnation old = engine.incarnation;
+    // The peer flushes D4 before publishing its count. A hard halt can otherwise leave
+    // the first analysis in peer-state.txt.tmp while the evidence still reports zero.
+    await(() -> analysisCount(old) > 0, initialRestore, "first analysis recorded before crash");
     Path oldStaged = stagedSgf(old);
     recordPhase(harness, "initial-restore-complete", engine, null);
 
