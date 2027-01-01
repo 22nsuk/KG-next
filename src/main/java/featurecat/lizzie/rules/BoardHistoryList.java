@@ -109,6 +109,7 @@ public class BoardHistoryList {
   private volatile GameInfo gameInfo;
   /** Changes only through {@link #moveHead}, apart from new and private copies. */
   private BoardHistoryNode head;
+  private volatile long headRevision;
   private volatile HeadListener headListener;
   /** What this board began as. A board that an engine resized while it was empty shares it. */
   private Object beginning = new Object();
@@ -163,7 +164,12 @@ public class BoardHistoryList {
 
   synchronized boolean deferSuggestionForManualRules(Runnable append) {
     if (!hasPendingManualRulesIntent()) return false;
-    pendingManualRulesIntent.suggestion.set(append);
+    // Confirming rules can itself change the board revision. Only actual cursor movement
+    // invalidates the leaf selection, even when the user returns to the same node.
+    long selectedAt = headRevision;
+    pendingManualRulesIntent.suggestion.set(() -> {
+      if (headRevision == selectedAt) append.run();
+    });
     return true;
   }
 
@@ -405,6 +411,7 @@ public class BoardHistoryList {
   }
 
   private void moveHead(BoardHistoryNode node, boolean played) {
+    if (node != head) headRevision++;
     head = node;
     HeadListener listener = headListener;
     if (listener != null) listener.headMoved(node, played);

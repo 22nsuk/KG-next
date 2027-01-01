@@ -334,9 +334,17 @@ public final class ManualRulesSelection {
     if (published[0] != null && Lizzie.frame != null) {
       Lizzie.frame.synchronizeManualRulesAfterSelection(
           history, published[0], intent, primary, primaryGeneration);
-    } else if (resume[0] && currentIdentity() && history.isLatestManualRulesIntent(intent)
-        && primary.isPondering()) {
-      primary.ponder();
+    } else if (resume[0] && isLatestSelection()) {
+      if (primary.isPondering()) primary.ponder();
+      // A refused change can still leave the original game and its rules confirmed.
+      if (rejectedWithoutChange(result)) {
+        SwingUtilities.invokeLater(() -> {
+          if (isLatestSelection() && !board.isEngineAlignmentPending()
+              && matches(previousRules, primary.currentConfirmedRules())) {
+            intent.resumeSuggestion();
+          }
+        });
+      }
     }
   }
 

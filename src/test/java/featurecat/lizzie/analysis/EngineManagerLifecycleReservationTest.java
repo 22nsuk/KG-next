@@ -11532,7 +11532,10 @@ class EngineManagerLifecycleReservationTest {
   }
 
   @ParameterizedTest
-  @CsvSource({"aga, JAPANESE, stay", "japanese, CHINESE, stay", "aga, JAPANESE, leave"})
+  @CsvSource({
+    "aga, JAPANESE, stay", "japanese, CHINESE, stay", "aga, JAPANESE, leave",
+    "aga, JAPANESE, return", "aga, JAPANESE, reject", "aga, JAPANESE, reject and return"
+  })
   void aSuggestionWaitsForTheNewRules(
       String initial, RulePreset preset, String action, @org.junit.jupiter.api.io.TempDir Path root)
       throws Exception {
@@ -11554,36 +11557,56 @@ class EngineManagerLifecycleReservationTest {
         Lizzie.frame.isPlayingAgainstLeelaz = true;
       });
       game.awaitEverywhere("{C17=B, D16=W, Q8=B}");
-      int sets = game.told("A", "kata-set-rules").size();
-      Path hold = Files.writeString(GameGtpFixture.hold(game.directory, "A"), "kata-set-rules");
+      boolean rejected = action.startsWith("reject");
+      boolean returned = action.endsWith("return");
+      if (rejected) {
+        Files.writeString(GameGtpFixture.odd(game.directory, "A"), "refuses kata-set-rules");
+      }
+      // A refused setter is followed by a query to confirm which rules are still in effect.
+      String command = rejected ? "kata-get-rules" : "kata-set-rules";
+      int before = game.told("A", command).size();
+      Path hold = Files.writeString(GameGtpFixture.hold(game.directory, "A"), command);
       ManualRulesSelection selection;
       try {
         selection = choosesThePreset(preset);
-        awaitCondition(() -> game.told("A", "kata-set-rules").size() > sets, game::toString, 15);
+        awaitCondition(() -> game.told("A", command).size() > before, game::toString, 15);
         SwingUtilities.invokeAndWait(() -> {
           assertTrue(record.hasPendingManualRulesIntent());
           Lizzie.frame.addSuggestionAsBranch(
               new featurecat.lizzie.gui.SelectedSuggestionRenderer(
-                  List.of("E4", "pass", "pass", "D2"), new int[] {4, 15}));
+                  rejected ? List.of("E4") : List.of("E4", "pass", "pass", "D2"), new int[] {4, 15}));
           assertTrue(leaf.next().isEmpty(), "nothing is appended under the old rules");
-          if (action.equals("leave")) Lizzie.board.moveToAnyPosition(fork);
+          if (action.equals("leave") || returned) {
+            Lizzie.board.navigateToNode(fork);
+            assertSame(fork, record.getCurrentHistoryNode());
+          }
+          if (returned) {
+            Lizzie.board.navigateToNode(leaf);
+            assertSame(leaf, record.getCurrentHistoryNode());
+          }
         });
       } finally {
         Files.deleteIfExists(hold);
       }
       awaitCondition(selection::isDone, game::toString, 15);
-      assertTrue(selection.applied());
-      if (action.equals("leave")) {
-        game.awaitEverywhere("{C17=B, D16=W}");
-        assertTrue(leaf.next().isEmpty());
+      assertEquals(!rejected, selection.applied());
+      if (action.equals("leave") || returned) {
+        awaitTheBoardEverywhere(game, false);
+        assertTrue(leaf.next().isEmpty(), "leaving the leaf cancels the selection");
+        if (returned) SwingUtilities.invokeAndWait(() -> Lizzie.board.moveToAnyPosition(fork));
+      } else if (rejected) {
+        assertNotNull(Lizzie.leelaz.currentConfirmedRules());
+        game.awaitEverywhere("{C17=B, D16=W, E4=W, Q8=B}");
+        assertEquals("E4 Q8 D16 C17", movesOf(game, "A"));
+        SwingUtilities.invokeAndWait(() -> Lizzie.board.moveToAnyPosition(fork));
       } else {
         boolean cleanup = preset == RulePreset.JAPANESE;
         game.awaitEverywhere(
             cleanup ? "{C17=B, D16=W, D2=B, E4=W, Q8=B}" : "{C17=B, D16=W, E4=W, Q8=B}");
         assertEquals(cleanup ? "D2 PASS PASS E4 Q8 D16 C17" : "PASS E4 Q8 D16 C17", movesOf(game, "A"));
         SwingUtilities.invokeAndWait(() -> Lizzie.board.moveToAnyPosition(fork));
-        game.awaitEverywhere("{C17=B, D16=W}");
       }
+      game.awaitEverywhere("{C17=B, D16=W}");
       assertEquals("D16 C17", movesOf(game, "A"));
       assertTrue(game.told("A", "genmove ").isEmpty());
     }
