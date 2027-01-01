@@ -91,7 +91,8 @@ class LizzieFrameRegressionTest {
   @Test
   void aStartOfAnAnalysisGameThatIsStoppedNeverLooksLikeAGameThatGoesOn() throws Exception {
     ModeWatchingFrame frame = allocate(ModeWatchingFrame.class);
-    frame.isAnaPlayingAgainstLeelaz = true;
+    frame.beginGame(true);
+    assertTrue(frame.hasUserGame());
     frame.setPendingAnalysisGame(allocate(NewAnaGameDialog.class));
     Method cancel = LizzieFrame.class.getDeclaredMethod("cancelPendingAnalysisGame");
     cancel.setAccessible(true);

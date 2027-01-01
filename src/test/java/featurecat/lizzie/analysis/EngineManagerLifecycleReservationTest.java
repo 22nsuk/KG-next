@@ -8567,6 +8567,8 @@ class EngineManagerLifecycleReservationTest {
       LizzieFrame.toolbar.chkAutoPlayPlayouts = new javax.swing.JCheckBox();
       LizzieFrame.toolbar.chkAutoPlayFirstPlayouts = new javax.swing.JCheckBox("", true);
       LizzieFrame.toolbar.txtAutoPlayFirstPlayouts = new javax.swing.JTextField("1");
+      LizzieFrame.toolbar.txtAutoPlayTime = new javax.swing.JTextField();
+      LizzieFrame.toolbar.txtAutoPlayPlayouts = new javax.swing.JTextField();
       LizzieFrame.toolbar.chkAutoPlay = new javax.swing.JCheckBox();
       Lizzie.config.analyzeBlack = true;
       Lizzie.config.analyzeWhite = true;
@@ -9755,13 +9757,13 @@ class EngineManagerLifecycleReservationTest {
   }
 
   /** The board reader ends a game on its own thread. Here that is the one of the test. */
-  private static void theBoardReaderGets(String line) throws Exception {
+  private static void theBoardReaderGets(String... lines) throws Exception {
     assertFalse(SwingUtilities.isEventDispatchThread());
     ReadBoard reader = allocate(ReadBoard.class);
     setField(reader, "conflictTracker", new SyncConflictTracker());
     setField(reader, "historyJumpTracker", new SyncHistoryJumpTracker());
     setField(reader, "localNavigationTracker", new SyncLocalNavigationTracker());
-    reader.parseLine(line);
+    for (String line : lines) reader.parseLine(line);
   }
 
   @ParameterizedTest
@@ -9899,12 +9901,19 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
-  /** Without a move the game leaves the record as it was, whether it goes on or has ended. */
+  /**
+   * Without a move the game leaves the record as it was, whether it goes on or has ended. The moves
+   * that the board reader has made for another program are no game, also when it has stopped.
+   */
   @ParameterizedTest
-  @CsvSource({"true, goes on", "true, noponder", "false, goes on", "false, stopsync"})
+  @CsvSource({
+    "true, goes on", "true, noponder", "false, goes on", "false, stopsync",
+    "false, play>white>12 8000 0", "false, play>white>12 8000 0;stopAutoPlay"
+  })
   void onlyAGameThatGoesOnFromTheFinishedPositionKeepsTheBoardFromTheMatch(
       boolean genmove, String then, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
     boolean goesOn = then.equals("goes on");
+    boolean forAnotherProgram = then.startsWith("play");
     BottomToolbar previousToolbar = LizzieFrame.toolbar;
     CountDownLatch release = new CountDownLatch(1);
     CountDownLatch saved = new CountDownLatch(1);
@@ -9930,14 +9939,19 @@ class EngineManagerLifecycleReservationTest {
         SwingUtilities.invokeAndWait(
             () -> {
               if (!genmove) game.hasTheToolbarOfAnAnalysisGame(isUserNext(false));
-              Lizzie.frame.continueAiPlaying(genmove, false, isUserNext(false), false);
+              if (!forAnotherProgram) {
+                Lizzie.frame.continueAiPlaying(genmove, false, isUserNext(false), false);
+              }
             });
-        awaitCondition(
-            () -> isAGamePlayed() && !Lizzie.frame.isHumanGameStartPending(), game::toString, 15);
+        if (!forAnotherProgram) {
+          awaitCondition(
+              () -> isAGamePlayed() && !Lizzie.frame.isHumanGameStartPending(), game::toString, 15);
+        }
         assertTrue(Lizzie.engineGame.current().betweenGames());
         if (!goesOn) {
-          theBoardReaderGets(then);
-          assertFalse(isAGamePlayed());
+          theBoardReaderGets(then.split(";"));
+          assertEquals(forAnotherProgram, Lizzie.frame.isAnaPlayingAgainstLeelaz);
+          assertFalse(Lizzie.frame.isPlayingAgainstLeelaz);
           assertSame(position, Lizzie.board.getHistory().getCurrentHistoryNode());
         }
       } finally {

@@ -304,7 +304,9 @@ public class LizzieFrame extends JFrame {
   public boolean showControls = false;
   private long showControlTime;
   public volatile boolean isPlayingAgainstLeelaz = false;
-  public volatile boolean isAnaPlayingAgainstLeelaz = false;
+  public boolean isAnaPlayingAgainstLeelaz = false;
+  /** On only for a game. ReadBoard turns on the one above as well, for the moves of another program. */
+  private volatile boolean inGameByAnalysis;
   public HumanSlGameController humanSlGame = null;
   private HumanSlTrainingSession humanSlTrainingSession = new HumanSlTrainingSession();
   private HumanSlTrainingBar humanSlTrainingBar;
@@ -3020,7 +3022,7 @@ public class LizzieFrame extends JFrame {
 
   /** Whether there is a game against the user, also one that {@link #isUserGameStarting()}. */
   public boolean hasUserGame() {
-    return isPlayingAgainstLeelaz || isAnaPlayingAgainstLeelaz;
+    return isPlayingAgainstLeelaz || inGameByAnalysis;
   }
 
   /** Not the moves for another program, whose board recognition decides when to analyze. */
@@ -6402,7 +6404,7 @@ public class LizzieFrame extends JFrame {
     Leelaz.leaveMoveOfEarlierGame();
     gameHasMoves = false;
     if (Lizzie.board != null) Lizzie.board.beginLineOfTheGame();
-    if (byAnalysis) isAnaPlayingAgainstLeelaz = true;
+    if (byAnalysis) isAnaPlayingAgainstLeelaz = inGameByAnalysis = true;
     else isPlayingAgainstLeelaz = true;
   }
 
@@ -6412,7 +6414,7 @@ public class LizzieFrame extends JFrame {
    */
   public void endGameByAnalysis() {
     if (isGameByAnalysis()) userAnalysisPaused = false;
-    isAnaPlayingAgainstLeelaz = false;
+    isAnaPlayingAgainstLeelaz = inGameByAnalysis = false;
   }
 
   /** A move is put on the board, by whomever. */
