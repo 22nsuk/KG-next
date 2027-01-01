@@ -193,6 +193,31 @@ class OnnxOptionsOfDirectLaunchesTest {
         expected, runOnPath(launch, external, external.getParent() + ":" + bundled.getParent()));
   }
 
+  @Test
+  @EnabledOnOs({OS.LINUX, OS.MAC})
+  void pathBenchmarkCanStillReadItsRelativeSgf() throws Exception {
+    Path bundled = engineAt(root.resolve("engines/katago/linux-x64"), "nvidia");
+    Files.writeString(root.resolve("positions.sgf"), "(;GM[1]SZ[19];B[dd])");
+    Files.writeString(
+        bundled,
+        """
+        #!/bin/sh
+        echo "$*" > "$(dirname "$0")/arguments.txt"
+        while [ "$#" -gt 0 ]; do
+          if [ "$1" = -sgf ]; then
+            grep -Fq 'B[dd]' "$2" || exit 46
+            exit 0
+          fi
+          shift
+        done
+        exit 47
+        """);
+    assertEquals(
+        "benchmark -config " + config + " -sgf positions.sgf -override-config cudaUseInt8=false",
+        runOnPath(
+            Launch.CATALOG_BENCHMARK, bundled, bundled.getParent().toString(), " -sgf positions.sgf"));
+  }
+
   /** The PATH holds a DirectML engine, and after it a plain one unless the first can run. */
   private void runBareName(Launch launch, boolean onnxEngineRuns) throws Exception {
     Path onnx = engine("directml");
@@ -207,6 +232,11 @@ class OnnxOptionsOfDirectLaunchesTest {
   }
 
   private String runOnPath(Launch launch, Path started, String searchPath) throws Exception {
+    return runOnPath(launch, started, searchPath, "");
+  }
+
+  private String runOnPath(Launch launch, Path started, String searchPath, String extraOptions)
+      throws Exception {
     Files.deleteIfExists(started.resolveSibling("arguments.txt"));
     LoggingChildProcess.Result result =
         LoggingChildProcess.runWithTimeout(
@@ -216,7 +246,7 @@ class OnnxOptionsOfDirectLaunchesTest {
             env -> env.put("PATH", searchPath + ":/usr/bin:/bin"),
             BareNameProbe.class,
             launch.name(),
-            config.toString());
+            "katago " + launch.subcommand + " -config " + quoted(config) + extraOptions);
     assertEquals(0, result.exitCode(), result.output());
     return Files.readString(started.resolveSibling("arguments.txt")).trim();
   }
@@ -226,7 +256,7 @@ class OnnxOptionsOfDirectLaunchesTest {
     public static void main(String[] args) throws Exception {
       Lizzie.config = ConfigTestHelper.createForTests(Path.of(args[0]).resolve("run"));
       Launch launch = Launch.valueOf(args[1]);
-      launch.run("katago " + launch.subcommand + " -config \"" + args[2] + "\"");
+      launch.run(args[2]);
       System.exit(0);
     }
   }
