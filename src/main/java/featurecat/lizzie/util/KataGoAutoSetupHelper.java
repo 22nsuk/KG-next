@@ -884,8 +884,7 @@ public final class KataGoAutoSetupHelper {
   /** Capture the exact engine, directory and input arguments chosen before launch overrides. */
   public static SetupSnapshot inspectLocalLaunch(
       EngineData entry, ProcessBuilder builder, Path enginePath) {
-    if (enginePath == null
-        || !EngineThreadPolicy.isLocalKataGoCommand(entry.commands, entry.useJavaSSH)) {
+    if (!EngineThreadPolicy.isLocalKataGoCommand(entry.commands, entry.useJavaSSH)) {
       return null;
     }
     List<String> arguments = new ArrayList<>();
@@ -918,7 +917,9 @@ public final class KataGoAutoSetupHelper {
         if (model != null) arguments.set(i, model.toString());
       }
     }
-    arguments.set(0, enginePath.toString());
+    // An unavailable executable still has a catalog entry and selectable weights. Leave the
+    // engine missing so validation cannot benchmark a same-named file outside PATH.
+    if (enginePath != null) arguments.set(0, enginePath.toString());
     LocalKataGoDiscoveryResult result =
         new LocalKataGoDiscoveryResult(
             workingDir,
