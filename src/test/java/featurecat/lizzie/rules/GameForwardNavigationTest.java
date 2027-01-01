@@ -255,6 +255,8 @@ class GameForwardNavigationTest {
     "aga, false, E4 ReSiGn D2,    eb,      W E4",
     "aga, true,  E4 Z9 pass,      eb,      W E4",
     "aga, false, E4 E4 pass,      eb,      W E4",
+    "japanese, true, E4 pass pass D2, eb pass pass dd, W E4|B pass|W pass|B D2",
+    "korean, false, E4 pass pass D2, eb pass pass dd, W E4|B pass|W pass|B D2",
     "aga-button, true,  E4 pass pass D2,   eb pass pass dd, W E4|B pass|W pass|B D2",
     "aga-button, false, E4 pass pass pass, eb pass pass,    W E4|B pass|W pass",
     "aga-button, true,  E4 pass D2 pass pass, eb pass dd pass, W E4|B pass|W D2|B pass"

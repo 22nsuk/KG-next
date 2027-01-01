@@ -441,16 +441,30 @@ public class BoardHistoryList {
     return Optional.ofNullable(engine == null ? null : engine.currentConfirmedRules());
   }
 
-  /** A button-taking pass does not count as the first of two passes ending a game. */
-  boolean previousPassCountsTowardEnd() {
+  enum SuggestedPass { PLAY, CONFIRM, STOP }
+
+  /** Cleanup phases are an engine setting. The record alone cannot decide a second pass. */
+  SuggestedPass suggestedPass() {
     BoardHistoryNode last = head;
     while (last.isRedundantPlayerSnapshot() || last.isUnplayedPlaceholder()) {
       last = last.previous().orElseThrow();
     }
     if (!last.getData().isPassNode() || last.getData().dummy || last.requiresEngineSnapshot()
-        || last.previous().isEmpty()) return false;
-    if (!rulesForReplay().map(r -> r.bool(KataGoRules.HAS_BUTTON)).orElse(false)) return true;
+        || last.previous().isEmpty()) return SuggestedPass.PLAY;
+    Leelaz engine = Lizzie.leelaz;
+    KataGoRules rules = engine == null ? null : engine.currentConfirmedRules();
+    if (rules == null && (engine == null || !permitsAnalysisWithCurrentRules(
+        captureSessionRules(), engine, Lizzie.capturePrimaryEngineGeneration(engine),
+        engine.activeComparisonEngine()))) {
+      rules = ownRules().orElse(null);
+    }
+    if (rules == null) return SuggestedPass.STOP;
+    if ("TERRITORY".equals(rules.string(KataGoRules.SCORING))) return SuggestedPass.CONFIRM;
+    if (!rules.bool(KataGoRules.HAS_BUTTON)) return SuggestedPass.STOP;
+    return buttonWasTakenBefore(last) ? SuggestedPass.STOP : SuggestedPass.CONFIRM;
+  }
 
+  private boolean buttonWasTakenBefore(BoardHistoryNode last) {
     // Only a pass earlier on this path could already have taken the button. A setup or an
     // out-of-turn move starts a fresh history, as in SetupReplayHistory.
     for (BoardHistoryNode node = last; node.previous().isPresent(); ) {

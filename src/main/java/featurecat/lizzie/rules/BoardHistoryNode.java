@@ -285,7 +285,7 @@ public class BoardHistoryNode {
       Lizzie.leelaz.clearBestMoves();
     }
     if (!suppressSideEffects
-        && source != Board.MoveSource.SUGGESTION
+        && !source.suggested()
         && (Lizzie.frame.isPlayingAgainstLeelaz || Lizzie.frame.isAnaPlayingAgainstLeelaz)) {
       if (Lizzie.frame.playerIsBlack == Lizzie.board.getHistory().isBlacksTurn())
         Lizzie.frame.tryToResetByoTime();

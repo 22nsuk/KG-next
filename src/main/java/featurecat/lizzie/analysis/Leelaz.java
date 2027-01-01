@@ -22798,6 +22798,19 @@ public class Leelaz {
 
 
 
+  /** A second pass in a suggested line may be legal only with the engine's cleanup settings. */
+  public CompletableFuture<Boolean> trySuggestedPass(Stone color) {
+    ReaderStreamBinding reader = readerStreamBinding;
+    if (reader == null) return CompletableFuture.completedFuture(false);
+    CompletableFuture<Boolean> answer = new CompletableFuture<>();
+    boolean sent = sendCommandWithAdmission(
+        "play " + (color.isBlack() ? "B" : "W") + " pass", false, null,
+        () -> answer.complete(rawCommandResponseLine().startsWith("=") && readerStreamBinding == reader),
+        failure -> answer.complete(false), false, reader);
+    if (!sent) answer.complete(false);
+    return answer.completeOnTimeout(false, readBoardGmaRestoreResponseTimeoutMillis(), TimeUnit.MILLISECONDS);
+  }
+
   /**
    * @param color color of stone to play
    * @param move coordinate of the coordinate
