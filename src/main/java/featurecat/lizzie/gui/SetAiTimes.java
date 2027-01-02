@@ -2,6 +2,7 @@ package featurecat.lizzie.gui;
 
 import featurecat.lizzie.Config;
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.analysis.ReadBoard;
 import featurecat.lizzie.util.Utils;
 import java.awt.BorderLayout;
 import java.awt.Color;
@@ -556,18 +557,25 @@ public class SetAiTimes extends JDialog {
     return true;
   }
 
-  /** An engine that plays by itself would think for ever without one, except by the net alone. */
+  /**
+   * The search of the automatic play would go on for ever without one. The net alone does not
+   * search, and the engine moves of the screen recognition have limits of their own.
+   */
   private static boolean needsLimit() {
-    return LizzieFrame.toolbar.isAutoPlay
-        && !(Lizzie.frame.isAnaPlayingAgainstLeelaz
+    if (!LizzieFrame.toolbar.isAutoPlay) return false;
+    boolean byTheNet =
+        Lizzie.frame.isAnaPlayingAgainstLeelaz
             && Lizzie.config.UsePureNetInGame
-            && Lizzie.leelaz.isheatmap);
+            && Lizzie.leelaz.isheatmap;
+    ReadBoard screen = Lizzie.frame.readBoard;
+    return !byTheNet && (screen == null || !screen.isReadBoardGmaAutoPlayActive());
   }
 
-  /** What was entered for the analysis mode, 0 for no limit. */
+  /** What was entered for the analysis mode, 0 for no limit. Takes what the toolbar takes. */
   private static int limitIn(JTextField entered) {
+    String number = entered.getText().trim().replace(" ", "").replaceFirst("^\\+", "");
     try {
-      return Math.max(0, new DecimalFormat("0").parse(entered.getText().trim()).intValue());
+      return Math.max(0, new DecimalFormat("0").parse(number).intValue());
     } catch (ParseException e) {
       return 0;
     }

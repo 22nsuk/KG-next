@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import featurecat.lizzie.Config;
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.gui.AiTimesWindow;
 import featurecat.lizzie.gui.BoardRenderer;
 import featurecat.lizzie.gui.BottomToolbar;
 import featurecat.lizzie.gui.GtpConsolePane;
@@ -52,6 +53,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class ReadBoardEngineResumeTest {
@@ -1303,6 +1305,27 @@ class ReadBoardEngineResumeTest {
       assertTrue(
           getBooleanField(harness.readBoard, "failedLocalMoveAwaitingRemoteObservation"));
       assertEquals(Stone.BLACK, getField(harness.readBoard, "failedLocalMoveRecoveryColor"));
+    }
+  }
+
+  /** The engine moves of the screen recognition have limits of their own, its search has not. */
+  @ParameterizedTest
+  @CsvSource({"play>black>5 1000 0 gma, true", "play>black>5 1000 0, false"})
+  void theWindowOfTheTimesAsksForTheLimitThatTheScreenNeeds(String line, boolean taken)
+      throws Exception {
+    try (EngineResumeHarness harness =
+        EngineResumeHarness.create(rootHistory(emptyStones(), true))) {
+      harness.leelaz.enableReadBoardGmaSupport();
+      Lizzie.config.uiConfig = new JSONObject();
+      Lizzie.config.maxGameThinkingTimeSeconds = 9;
+      harness.readBoard.parseLine(line);
+      assertTrue(LizzieFrame.toolbar.isAutoPlay && LizzieFrame.toolbar.hasAutoPlayLimit());
+
+      assertEquals(taken, AiTimesWindow.confirm("", "", ""));
+
+      assertEquals(!taken, LizzieFrame.toolbar.hasAutoPlayLimit());
+      assertEquals(taken ? 2 : 9, Lizzie.config.maxGameThinkingTimeSeconds, "the clock");
+      assertEquals(taken, harness.readBoard.isReadBoardGmaAutoPlayActive());
     }
   }
 
