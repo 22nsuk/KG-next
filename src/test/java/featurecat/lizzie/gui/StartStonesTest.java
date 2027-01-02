@@ -127,7 +127,10 @@ class StartStonesTest {
         "(;SZ[5]AB[bb][dd]AW[cc];W[ca])",
         "(;SZ[5]AB[bb][dd]AW[cc][ca]PL[W])",
         "(;SZ[5]AB[bb][dd]AW[cc][ca]PL[B])",
-        "(;SZ[5]AB[bb]AW[cc]PL[B])"
+        "(;SZ[5]AB[bb]AW[cc]PL[B])",
+        "(;SZ[5]HA[2]AB[bb][dd];W[ca];B[ac];W[cc];B[ee];AE[bb];W[de])",
+        "(;SZ[5]HA[2]AB[bb][dd];W[ca];B[ac];AE[bb]PL[B])",
+        "(;SZ[5]HA[2]AB[bb][dd];W[ca];B[ac];W[cc];AW[bb];B[ee])"
       })
   void aGameOfTwoEnginesGoesOnWithTheStartStones(String record) throws Exception {
     try (var ignored = RulesLayerTestHarness.open(5)) {
@@ -192,6 +195,33 @@ class StartStonesTest {
       assertEquals(played, inOrder(moves));
       assertEquals(played, match);
       assertArrayEquals(expected, Lizzie.board.getData().stones);
+      assertEquals(blackToPlay, Lizzie.board.getHistory().isBlacksTurn());
+    }
+  }
+
+  /** The screen shows the side of the next move, also if the other one passed in silence. */
+  @ParameterizedTest
+  @CsvSource({
+    ";B[bb];B[dd], Bbb W",
+    ";B[bb];W[cc];W[dd], Bbb Wcc B",
+    ";B[bb];W[cc];B[dd], Bbb Wcc",
+    ";B[bb];W[cc];AB[aa];B[dd], Bbb Wcc Baa W",
+    ";B[bb];W[cc];AB[aa]AW[ee];W[dd], Bbb Wcc Baa Wee",
+    ";W[dd], B"
+  })
+  void theSideOnTheScreenIsNextWhenAGameGoesOnBeforeTheLastMove(String record, String played)
+      throws Exception {
+    try (var ignored = RulesLayerTestHarness.open(5)) {
+      Lizzie.config.uiConfig = new JSONObject();
+      load("(;SZ[5]" + record + ")");
+      Lizzie.board.previousMove(false);
+      boolean blackToPlay = Lizzie.board.getHistory().isBlacksTurn();
+      ArrayList<Movelist> moves = movesOfTheNextMatch();
+
+      Lizzie.board.clear(false);
+      Lizzie.board.setlist(moves);
+
+      assertEquals(played, inOrder(moves));
       assertEquals(blackToPlay, Lizzie.board.getHistory().isBlacksTurn());
     }
   }

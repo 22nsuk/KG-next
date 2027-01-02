@@ -2080,6 +2080,7 @@ class ReadBoardSyncDecisionTest {
       goOnFromAnEmptyBoard();
 
       assertArrayEquals(stones("abw"), Lizzie.board.getData().stones);
+      assertEquals(2, handicapStones());
     }
   }
 
