@@ -10239,9 +10239,17 @@ class EngineManagerLifecycleReservationTest {
     BottomToolbar previousToolbar = LizzieFrame.toolbar;
     try (PairGame game = new PairGame(root, "KataGo", null)) {
       Lizzie.config.autoSavePlayedGame = false;
-      SwingUtilities.invokeAndWait(() -> game.beginsByAnalysis(true));
+      SwingUtilities.invokeAndWait(
+          () -> {
+            game.hasTheToolbarOfAnAnalysisGame(true);
+            Lizzie.frame.continueAiPlaying(false, false, true, false);
+          });
       awaitCondition(
-          () -> isAGamePlayed() && !Lizzie.frame.isUserGameStarting(), game::toString, 15);
+          () -> Lizzie.frame.hasUserGame() && !Lizzie.frame.isUserGameStarting(),
+          game::toString,
+          15);
+      assertTrue(Lizzie.frame.isAnaPlayingAgainstLeelaz);
+      assertTrue(LizzieFrame.toolbar.isAutoPlay);
       ReadBoard board = boardReader();
       setField(board, "showInBoard", true);
       AtomicReference<Throwable> failure = new AtomicReference<>();
@@ -10267,6 +10275,8 @@ class EngineManagerLifecycleReservationTest {
       assertFalse(shown.getBoolean(board));
       SwingUtilities.invokeAndWait(() -> {});
       assertFalse(Lizzie.frame.hasUserGame());
+      assertFalse(Lizzie.frame.isAnaPlayingAgainstLeelaz);
+      assertFalse(LizzieFrame.toolbar.isAutoPlay);
     } finally {
       LizzieFrame.toolbar = previousToolbar;
     }
