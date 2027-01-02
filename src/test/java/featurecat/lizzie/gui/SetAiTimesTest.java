@@ -67,6 +67,7 @@ class SetAiTimesTest {
   @CsvSource({
     "game, '', '', '', refused", "game, 0, x, -3, refused", "toolbar, '', '', '', refused",
     "toolbar with the net of the last game, '', '', '', refused",
+    "game by the net after its heat map was hidden, '', '', '', refused",
     "game, 5, '', '', 5//", "game, '', 800, '', /800/", "game, x, '', 50, //50",
     "toolbar, 7, 800, 50, 7/800/50", "game by the net alone, '', '', '', //", "none, '', '', '', //"
   })
@@ -75,6 +76,7 @@ class SetAiTimesTest {
     LizzieFrame.toolbar.isAutoPlay = !play.equals("none");
     Lizzie.frame.isAnaPlayingAgainstLeelaz = play.startsWith("game");
     Lizzie.config.UsePureNetInGame = play.contains("net");
+    engine.isheatmap = play.equals("game by the net alone");
     boolean refused = limits.equals("refused");
 
     assertEquals(!refused, confirm(time, total, first));

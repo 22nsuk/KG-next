@@ -559,7 +559,9 @@ public class SetAiTimes extends JDialog {
   /** An engine that plays by itself would think for ever without one, except by the net alone. */
   private static boolean needsLimit() {
     return LizzieFrame.toolbar.isAutoPlay
-        && !(Lizzie.frame.isAnaPlayingAgainstLeelaz && Lizzie.config.UsePureNetInGame);
+        && !(Lizzie.frame.isAnaPlayingAgainstLeelaz
+            && Lizzie.config.UsePureNetInGame
+            && Lizzie.leelaz.isheatmap);
   }
 
   /** What was entered for the analysis mode, 0 for no limit. */
