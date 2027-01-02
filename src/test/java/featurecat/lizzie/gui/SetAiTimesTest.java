@@ -65,6 +65,7 @@ class SetAiTimesTest {
     "game by the net after its heat map was hidden, '', '', '', refused",
     "game, 5, '', '', 5//", "game, '', 800, '', /800/", "game, x, '', 50, //50",
     "toolbar, '', +500, '', /500/", "toolbar, '', '1 000', '', /1000/", "toolbar, 2.5, '', '', 2//",
+    "toolbar, 120, '+1,000', +4294967297, 120//", "toolbar, '', '+1,000', '', refused",
     "toolbar, 7, 800, 50, 7/800/50", "game by the net alone, '', '', '', //", "none, '', '', '', //"
   })
   void anEngineThatPlaysByItselfKeepsALimit(

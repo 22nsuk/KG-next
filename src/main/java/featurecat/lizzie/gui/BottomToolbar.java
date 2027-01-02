@@ -5236,9 +5236,13 @@ public class BottomToolbar extends JPanel {
   }
 
   private static int limitOf(JCheckBox use, JTextField limit) {
-    if (!use.isSelected()) return 0;
+    return use.isSelected() ? limitIn(limit.getText()) : 0;
+  }
+
+  /** How the automatic play reads a limit, 0 for none. */
+  static int limitIn(String text) {
     try {
-      return Math.max(0, Integer.parseInt(limit.getText().replace(" ", "")));
+      return Math.max(0, Integer.parseInt(text.replace(" ", "")));
     } catch (NumberFormatException e) {
       return 0;
     }

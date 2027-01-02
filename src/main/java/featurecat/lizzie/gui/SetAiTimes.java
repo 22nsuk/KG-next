@@ -571,11 +571,13 @@ public class SetAiTimes extends JDialog {
     return !byTheNet && (screen == null || !screen.isReadBoardGmaAutoPlayActive());
   }
 
-  /** What was entered for the analysis mode, 0 for no limit. Takes what the toolbar takes. */
+  /** What was entered for the analysis mode, 0 for no limit. A limit of the toolbar stays one. */
   private static int limitIn(JTextField entered) {
-    String number = entered.getText().trim().replace(" ", "").replaceFirst("^\\+", "");
+    String text = entered.getText().trim();
+    int asTheToolbar = BottomToolbar.limitIn(text);
+    if (asTheToolbar > 0) return asTheToolbar;
     try {
-      return Math.max(0, new DecimalFormat("0").parse(number).intValue());
+      return Math.max(0, new DecimalFormat("0").parse(text).intValue());
     } catch (ParseException e) {
       return 0;
     }
