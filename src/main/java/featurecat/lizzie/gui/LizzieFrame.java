@@ -14429,11 +14429,7 @@ public class LizzieFrame extends JFrame {
       Lizzie.frame.refresh();
     } else {
       if (Lizzie.config.limitMyTime) startHumanCountDown();
-      if (!toolbar.hasAutoPlayLimit()) {
-        toolbar.txtAutoPlayTime.setText(
-            String.valueOf(Math.max(1, Lizzie.config.maxGameThinkingTimeSeconds)));
-        toolbar.chkAutoPlayTime.setSelected(true);
-      }
+      toolbar.ensureAutoPlayLimit();
       if (continueNow) {
         if (Lizzie.board.getHistory().isBlacksTurn()) {
           playerIsBlack = false;
