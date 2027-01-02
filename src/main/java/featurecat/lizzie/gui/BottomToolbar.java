@@ -1708,6 +1708,7 @@ public class BottomToolbar extends JPanel {
             if (Lizzie.frame.readBoard != null) {
               Lizzie.frame.readBoard.invalidatePendingSyncAnalysisResume();
             }
+            if (chkAutoPlay.isSelected()) ensureAutoPlayLimit();
             isAutoPlay = chkAutoPlay.isSelected();
           }
         });
@@ -5225,6 +5226,13 @@ public class BottomToolbar extends JPanel {
   /** Without one an engine that searches never moves. A box may be checked without a number. */
   public boolean hasAutoPlayLimit() {
     return autoPlaySeconds() > 0 || autoPlayPlayouts() > 0 || autoPlayFirstPlayouts() > 0;
+  }
+
+  /** To be called before the engine plays by itself: sets the default time if there is no limit. */
+  public void ensureAutoPlayLimit() {
+    if (hasAutoPlayLimit()) return;
+    txtAutoPlayTime.setText(String.valueOf(Math.max(1, Lizzie.config.maxGameThinkingTimeSeconds)));
+    chkAutoPlayTime.setSelected(true);
   }
 
   private static int limitOf(JCheckBox use, JTextField limit) {

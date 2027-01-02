@@ -16,6 +16,7 @@ import java.awt.event.ItemListener;
 import java.io.IOException;
 import java.text.DecimalFormat;
 import java.text.NumberFormat;
+import java.text.ParseException;
 import java.util.ResourceBundle;
 import javax.imageio.ImageIO;
 import javax.swing.Action;
@@ -488,6 +489,13 @@ public class SetAiTimes extends JDialog {
   }
 
   private boolean applyChange() {
+    int seconds = limitIn(txtAnaGameTime);
+    int playouts = limitIn(txtAnaGmaePlayouts);
+    int firstPlayouts = limitIn(txtAnaGmaeFirstPlayouts);
+    if (seconds == 0 && playouts == 0 && firstPlayouts == 0 && needsLimit()) {
+      Utils.showMsg(Lizzie.resourceBundle.getString("NewAnaGameDialog.wrongAiMoveSettings"));
+      return false;
+    }
     DesktopTimeControl.Mode timeMode =
         DesktopTimeControl.selectedMode(
             chkUseAdvTime.isSelected(),
@@ -502,6 +510,10 @@ public class SetAiTimes extends JDialog {
         Lizzie.frame::showUnsupportedWebSocketAdvancedClock)) {
       return false;
     }
+    BottomToolbar toolbar = LizzieFrame.toolbar;
+    setLimit(toolbar.chkAutoPlayTime, toolbar.txtAutoPlayTime, seconds);
+    setLimit(toolbar.chkAutoPlayPlayouts, toolbar.txtAutoPlayPlayouts, playouts);
+    setLimit(toolbar.chkAutoPlayFirstPlayouts, toolbar.txtAutoPlayFirstPlayouts, firstPlayouts);
     try {
       if (Lizzie.config.advanceTimeSettings) {
         Lizzie.config.advanceTimeTxt = txtAdvanceTime.getText();
@@ -536,42 +548,32 @@ public class SetAiTimes extends JDialog {
         Utils.showMsgNoModal(
             Lizzie.resourceBundle.getString("AnalysisSettings.reuseStatus.engine_state_unrestored"));
       }
-
-      DecimalFormat FORMAT_HANDICAP = new DecimalFormat("0");
-
-      try {
-        if (FORMAT_HANDICAP.parse(txtAnaGameTime.getText().trim()).intValue() > 0) {
-          LizzieFrame.toolbar.chkAutoPlayTime.setSelected(true);
-          LizzieFrame.toolbar.txtAutoPlayTime.setText(
-              String.valueOf(FORMAT_HANDICAP.parse(txtAnaGameTime.getText().trim()).intValue()));
-        } else LizzieFrame.toolbar.chkAutoPlayTime.setSelected(false);
-      } catch (Exception ex) {
-        LizzieFrame.toolbar.chkAutoPlayTime.setSelected(false);
-      }
-
-      try {
-        if (FORMAT_HANDICAP.parse(txtAnaGmaePlayouts.getText().trim()).intValue() > 0) {
-          LizzieFrame.toolbar.chkAutoPlayPlayouts.setSelected(true);
-          LizzieFrame.toolbar.txtAutoPlayPlayouts.setText(
-              String.valueOf(
-                  FORMAT_HANDICAP.parse(txtAnaGmaePlayouts.getText().trim()).intValue()));
-        } else LizzieFrame.toolbar.chkAutoPlayPlayouts.setSelected(false);
-      } catch (Exception ex) {
-        LizzieFrame.toolbar.chkAutoPlayPlayouts.setSelected(false);
-      }
-      if (FORMAT_HANDICAP.parse(txtAnaGmaeFirstPlayouts.getText().trim()).intValue() > 0) {
-        LizzieFrame.toolbar.chkAutoPlayFirstPlayouts.setSelected(true);
-        LizzieFrame.toolbar.txtAutoPlayFirstPlayouts.setText(
-            String.valueOf(
-                FORMAT_HANDICAP.parse(txtAnaGmaeFirstPlayouts.getText().trim()).intValue()));
-      } else LizzieFrame.toolbar.chkAutoPlayFirstPlayouts.setSelected(false);
-
     } catch (Exception ex) {
-      LizzieFrame.toolbar.chkAutoPlayFirstPlayouts.setSelected(false);
+      ex.printStackTrace();
     }
     if ((Lizzie.frame.isAnaPlayingAgainstLeelaz || Lizzie.leelaz.isPondering())
         && !Lizzie.leelaz.restsOnTheUsersTurn()) Lizzie.leelaz.ponder();
     return true;
+  }
+
+  /** An engine that plays by itself would think for ever without one, except by the net alone. */
+  private static boolean needsLimit() {
+    return LizzieFrame.toolbar.isAutoPlay
+        && !(Lizzie.frame.isAnaPlayingAgainstLeelaz && Lizzie.config.UsePureNetInGame);
+  }
+
+  /** What was entered for the analysis mode, 0 for no limit. */
+  private static int limitIn(JTextField entered) {
+    try {
+      return Math.max(0, new DecimalFormat("0").parse(entered.getText().trim()).intValue());
+    } catch (ParseException e) {
+      return 0;
+    }
+  }
+
+  private static void setLimit(JCheckBox use, JTextField limit, int value) {
+    use.setSelected(value > 0);
+    if (value > 0) limit.setText(String.valueOf(value));
   }
 
   private Integer txtFieldValue(JTextField txt) {
