@@ -2017,11 +2017,11 @@ public class EngineManager {
       if (pendingEngineGameSave != save || !save.saved) return;
       boolean current = Lizzie.engineManager == this && save.ownsCurrentProduct();
       // Who has the board next is decided here alone, by what is so now. A game with the user that
-      // is still being set up may fail or be stopped, and then the match goes on.
+      // is still being set up may be cancelled, fail or be stopped, and then the match goes on.
       if (current
           && save.module.successorPending()
           && save.ownsCurrentHistory()
-          && Lizzie.frame.isUserGameStarting()) {
+          && Lizzie.frame.isUserGameUndecided()) {
         Timer again = new Timer(100, event -> finishSavedEngineGame(save));
         again.setRepeats(false);
         again.start();

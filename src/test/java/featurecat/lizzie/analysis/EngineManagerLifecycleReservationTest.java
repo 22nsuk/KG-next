@@ -48,6 +48,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.AbstractList;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -9824,6 +9825,11 @@ class EngineManagerLifecycleReservationTest {
 
   private static void finishFirstGameBeforeSaving(PairGame game, CountDownLatch release)
       throws Exception {
+    finishFirstGameBeforeSaving(game, release, true);
+  }
+
+  private static void finishFirstGameBeforeSaving(
+      PairGame game, CountDownLatch release, boolean genmove) throws Exception {
     game.pair.manager.saveWriter =
         (path, text, sgf) -> {
           try {
@@ -9832,7 +9838,7 @@ class EngineManagerLifecycleReservationTest {
             throw new IOException(stopped);
           }
         };
-    game.startsAnEngineGame(true, start -> start.autosave(true).batch(true).batchLimit(2));
+    game.startsAnEngineGame(genmove, start -> start.autosave(true).batch(true).batchLimit(2));
     var retired = EngineManager.activeEngineGameTransactionForTest().retirementCompleted;
     game.enginesPlay(List.of("C17", "Q16", "D16", "pass", "pass"), 0, () -> null);
     retired.get(15, TimeUnit.SECONDS);
@@ -9850,11 +9856,16 @@ class EngineManagerLifecycleReservationTest {
   /** The board reader ends a game on its own thread. Here that is the one of the test. */
   private static void theBoardReaderGets(String... lines) throws Exception {
     assertFalse(SwingUtilities.isEventDispatchThread());
+    ReadBoard reader = boardReader();
+    for (String line : lines) reader.parseLine(line);
+  }
+
+  private static ReadBoard boardReader() throws Exception {
     ReadBoard reader = allocate(ReadBoard.class);
     setField(reader, "conflictTracker", new SyncConflictTracker());
     setField(reader, "historyJumpTracker", new SyncHistoryJumpTracker());
     setField(reader, "localNavigationTracker", new SyncLocalNavigationTracker());
-    for (String line : lines) reader.parseLine(line);
+    return reader;
   }
 
   @ParameterizedTest
@@ -10060,6 +10071,256 @@ class EngineManagerLifecycleReservationTest {
       assertTrue(genmove ? Lizzie.frame.isPlayingAgainstLeelaz : Lizzie.frame.isGameByAnalysis());
     } finally {
       release.countDown();
+      LizzieFrame.toolbar = previousToolbar;
+    }
+  }
+
+  /**
+   * The user may still cancel the window, and has no game before that. The match can be stopped
+   * meanwhile, which does not need the answer.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "new game, confirmed", "new game, cancelled", "new game, match stopped",
+    "analysis game, cancelled", "analysis game, match stopped"
+  })
+  void theMatchWaitsForTheWindowInWhichTheUserSetsUpAGame(
+      String kind, String outcome, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    CountDownLatch release = new CountDownLatch(1);
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      finishFirstGameBeforeSaving(game, release);
+      Lizzie.config.genmoveGameNoTime = true;
+      var position = Lizzie.board.getHistory().getCurrentHistoryNode();
+      Leelaz front = Lizzie.leelaz;
+      OpenNewGameDialog window = kind.equals("new game") ? OpenNewGameDialog.with(front) : null;
+      OpenAnalysisGameDialog analysisWindow = window == null ? OpenAnalysisGameDialog.make() : null;
+      if (window != null) window.isOpened();
+      else analysisWindow.isOpened();
+
+      saveDuringGameStart(game, release);
+      // It looks again every 100 ms.
+      Thread.sleep(400);
+      assertTrue(Lizzie.engineGame.current().betweenGames(), "the window is still open");
+      assertSame(position, Lizzie.board.getHistory().getCurrentHistoryNode());
+      assertSame(front, Lizzie.leelaz);
+      if (outcome.equals("match stopped")) {
+        SwingUtilities.invokeAndWait(Lizzie.engineGame::stop);
+        game.awaitNoEngineGame();
+      }
+      if (window != null) window.isClosed(!outcome.equals("confirmed"));
+      else analysisWindow.isClosed();
+
+      switch (outcome) {
+        case "cancelled" -> {
+          awaitCondition(() -> Lizzie.engineGame.current().playing(), game::toString, 15);
+          assertEquals(2, Lizzie.engineGame.lastSummary().gameOrdinal());
+          assertFalse(Lizzie.frame.hasUserGame());
+        }
+        case "confirmed" -> {
+          game.awaitNoEngineGame();
+          awaitCondition(
+              () -> Lizzie.frame.allowPlaceStone && !Lizzie.frame.isHumanGameStartPending(),
+              game::toString,
+              15);
+          assertTrue(Lizzie.frame.isPlayingAgainstLeelaz);
+          assertEquals(1, Lizzie.engineGame.lastSummary().gameOrdinal());
+          assertEquals(0, ((PairGameFrame) Lizzie.frame).gamesNotStarted);
+        }
+        default -> {
+          assertEquals(1, Lizzie.engineGame.lastSummary().gameOrdinal());
+          assertSame(position, Lizzie.board.getHistory().getCurrentHistoryNode());
+          assertFalse(Lizzie.frame.hasUserGame());
+        }
+      }
+    } finally {
+      release.countDown();
+    }
+  }
+
+  /**
+   * After a game of engines that analyze, the one in front still lacks the finished position. It
+   * gets that with the first stone, which the window must not keep from it any more.
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void theGameFromTheWindowGoesOnFromTheFinishedPosition(
+      boolean genmove, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    CountDownLatch release = new CountDownLatch(1);
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      finishFirstGameBeforeSaving(game, release, genmove);
+      Lizzie.config.genmoveGameNoTime = true;
+      int moves = Lizzie.board.getHistory().getMoveNumber();
+      OpenNewGameDialog window = OpenNewGameDialog.with(Lizzie.leelaz);
+      window.isOpened();
+      saveDuringGameStart(game, release);
+      // As the real window does when it is confirmed.
+      SwingUtilities.invokeAndWait(
+          () ->
+              Lizzie.board.tempmovelistForGenMoveGame =
+                  Lizzie.board.withStartStones(Lizzie.board.getMoveList()));
+      window.isClosed(false);
+      game.awaitNoEngineGame();
+      awaitCondition(
+          () -> isAGamePlayed() && !Lizzie.frame.isHumanGameStartPending(), game::toString, 15);
+      assertTrue(Lizzie.frame.isPlayingAgainstLeelaz);
+      assertEquals(moves, Lizzie.board.getHistory().getMoveNumber());
+      game.awaitEverywhere("{C17=B, D16=B, Q16=W}");
+      assertEquals(1, Lizzie.engineGame.lastSummary().gameOrdinal());
+    } finally {
+      release.countDown();
+    }
+  }
+
+  /** It may begin at the finished position, and changes nothing there before its first move. */
+  @ParameterizedTest
+  @ValueSource(strings = {"goes on", "was stopped"})
+  void theMatchLeavesTheBoardToTheCoachUntilThatHasGivenItBack(
+      String coaching, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    boolean stopped = coaching.equals("was stopped");
+    CountDownLatch release = new CountDownLatch(1);
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      finishFirstGameBeforeSaving(game, release);
+      var position = Lizzie.board.getHistory().getCurrentHistoryNode();
+      var coach = allocate(featurecat.lizzie.gui.HumanSlGameController.class);
+      // What stopping it sets at once. It lets go of the frame when it has given back the engine.
+      Field finished =
+          featurecat.lizzie.gui.HumanSlGameController.class.getDeclaredField("finished");
+      finished.setAccessible(true);
+      finished.set(coach, stopped);
+      SwingUtilities.invokeAndWait(() -> Lizzie.frame.humanSlGame = coach);
+      if (stopped) {
+        saveDuringGameStart(game, release);
+        Thread.sleep(400);
+        assertTrue(Lizzie.engineGame.current().betweenGames(), "the coach still has the engine");
+        assertSame(position, Lizzie.board.getHistory().getCurrentHistoryNode());
+        SwingUtilities.invokeAndWait(() -> Lizzie.frame.humanSlGame = null);
+        awaitCondition(() -> Lizzie.engineGame.current().playing(), game::toString, 15);
+        assertEquals(2, Lizzie.engineGame.lastSummary().gameOrdinal());
+      } else {
+        release.countDown();
+        game.awaitNoEngineGame();
+        assertEquals(1, Lizzie.engineGame.lastSummary().gameOrdinal());
+        assertSame(position, Lizzie.board.getHistory().getCurrentHistoryNode());
+        assertSame(coach, Lizzie.frame.humanSlGame);
+      }
+    } finally {
+      release.countDown();
+      if (Lizzie.frame != null) Lizzie.frame.humanSlGame = null;
+    }
+  }
+
+  /**
+   * An action of the user that begins a game is one step for the board reader: it ends the game
+   * before that or after it. Otherwise half of the game would stay and end the match. What the
+   * reader gets after that comes after the end as well.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"stopsync", "endsync", "noponder", "stopsync;play>white>12 8000 0"})
+  void theBoardReaderEndsNoGameInTheMiddleOfAnActionOfTheUser(
+      String lines, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    BottomToolbar previousToolbar = LizzieFrame.toolbar;
+    CountDownLatch release = new CountDownLatch(1);
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      finishFirstGameBeforeSaving(game, release);
+      // The file of the game would be written first, which waits for the user's action by itself.
+      Lizzie.config.autoSavePlayedGame = false;
+      SwingUtilities.invokeAndWait(
+          () -> {
+            game.hasTheToolbarOfAnAnalysisGame(isUserNext(false));
+            Lizzie.frame.continueAiPlaying(false, false, isUserNext(false), false);
+          });
+      awaitCondition(() -> Lizzie.frame.hasUserGame(), game::toString, 15);
+      AtomicReference<Throwable> failure = new AtomicReference<>();
+      Thread reader =
+          new Thread(
+              () -> {
+                try {
+                  theBoardReaderGets(lines.split(";"));
+                } catch (Throwable thrown) {
+                  failure.set(thrown);
+                }
+              },
+              "board reader");
+      AtomicBoolean untouched = new AtomicBoolean();
+      SwingUtilities.invokeAndWait(
+          () -> {
+            reader.start();
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+            while (Lizzie.frame.isAnaPlayingAgainstLeelaz
+                && Arrays.stream(reader.getStackTrace())
+                    .noneMatch(frame -> frame.getMethodName().equals("invokeAndWait"))
+                && System.nanoTime() < until) {
+              Thread.onSpinWait();
+            }
+            untouched.set(
+                Lizzie.frame.isAnaPlayingAgainstLeelaz && Lizzie.frame.hasUserGame());
+          });
+      reader.join(15_000);
+      assertFalse(reader.isAlive());
+      assertNull(failure.get());
+      assertTrue(untouched.get(), "the game ended while the user did something");
+      assertFalse(Lizzie.frame.hasUserGame());
+      boolean plays = lines.contains("play>");
+      assertEquals(plays, Lizzie.frame.isAnaPlayingAgainstLeelaz);
+      // While the engine plays for another program, it is told to analyze the board of the next
+      // game as well. That can make the start of the game fail, and is not looked at here.
+      if (plays) theBoardReaderGets("stopsync");
+      release.countDown();
+      awaitCondition(() -> Lizzie.engineGame.current().playing(), game::toString, 15);
+      assertEquals(2, Lizzie.engineGame.lastSummary().gameOrdinal());
+    } finally {
+      release.countDown();
+      LizzieFrame.toolbar = previousToolbar;
+    }
+  }
+
+  /** Closing the board reader interrupts it. The board that floats on the screen goes as well. */
+  @ParameterizedTest
+  @ValueSource(strings = {"stopsync", "endsync"})
+  void theBoardReaderFinishesItsLineWhenItIsClosedMeanwhile(
+      String line, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    BottomToolbar previousToolbar = LizzieFrame.toolbar;
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      Lizzie.config.autoSavePlayedGame = false;
+      SwingUtilities.invokeAndWait(
+          () -> {
+            game.hasTheToolbarOfAnAnalysisGame(true);
+            Lizzie.frame.continueAiPlaying(false, false, true, false);
+          });
+      awaitCondition(
+          () -> Lizzie.frame.hasUserGame() && !Lizzie.frame.isUserGameStarting(),
+          game::toString,
+          15);
+      assertTrue(Lizzie.frame.isAnaPlayingAgainstLeelaz);
+      assertTrue(LizzieFrame.toolbar.isAutoPlay);
+      ReadBoard board = boardReader();
+      setField(board, "showInBoard", true);
+      AtomicReference<Throwable> failure = new AtomicReference<>();
+      Thread reader = new Thread(() -> board.parseLine(line), "board reader");
+      reader.setUncaughtExceptionHandler((thread, thrown) -> failure.set(thrown));
+      SwingUtilities.invokeAndWait(
+          () -> {
+            reader.start();
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+            while (Arrays.stream(reader.getStackTrace())
+                    .noneMatch(frame -> frame.getMethodName().equals("invokeAndWait"))
+                && reader.isAlive()
+                && System.nanoTime() < until) {
+              Thread.onSpinWait();
+            }
+            reader.interrupt();
+          });
+      reader.join(15_000);
+      assertFalse(reader.isAlive());
+      assertNull(failure.get());
+      Field shown = ReadBoard.class.getDeclaredField("showInBoard");
+      shown.setAccessible(true);
+      assertFalse(shown.getBoolean(board));
+      SwingUtilities.invokeAndWait(() -> {});
+      assertFalse(Lizzie.frame.hasUserGame());
+      assertFalse(Lizzie.frame.isAnaPlayingAgainstLeelaz);
+      assertFalse(LizzieFrame.toolbar.isAutoPlay);
+    } finally {
       LizzieFrame.toolbar = previousToolbar;
     }
   }
@@ -11098,8 +11359,60 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** As {@link OpenNewGameDialog}, for the other window. It can only be cancelled. */
+  private static final class OpenAnalysisGameDialog extends featurecat.lizzie.gui.NewAnaGameDialog {
+    private CountDownLatch opened;
+    private java.awt.SecondaryLoop window;
+
+    private OpenAnalysisGameDialog() {
+      super(null);
+    }
+
+    private static OpenAnalysisGameDialog make() throws Exception {
+      OpenAnalysisGameDialog dialog = allocate(OpenAnalysisGameDialog.class);
+      dialog.opened = new CountDownLatch(1);
+      return dialog;
+    }
+
+    private void isOpened() throws Exception {
+      ((PairGameFrame) Lizzie.frame).analysisGameDialog = this;
+      SwingUtilities.invokeLater(Lizzie.frame::startAnalyzeGameDialog);
+      awaitLatch(opened);
+    }
+
+    private void isClosed() throws Exception {
+      SwingUtilities.invokeAndWait(window::exit);
+      SwingUtilities.invokeAndWait(() -> {});
+    }
+
+    @Override
+    public void setVisible(boolean visible) {
+      window =
+          java.awt.Toolkit.getDefaultToolkit().getSystemEventQueue().createSecondaryLoop();
+      javax.swing.Timer events = new javax.swing.Timer(200, event -> {});
+      events.start();
+      opened.countDown();
+      window.enter();
+      events.stop();
+    }
+
+    @Override
+    public boolean isCancelled() {
+      return true;
+    }
+
+    @Override
+    public void dispose() {}
+  }
+
   private static final class PairGameFrame extends LizzieFrame {
     private featurecat.lizzie.gui.NewGameDialog newGameDialog;
+    private featurecat.lizzie.gui.NewAnaGameDialog analysisGameDialog;
+
+    @Override
+    protected featurecat.lizzie.gui.NewAnaGameDialog createAnalyzeGameDialog() {
+      return analysisGameDialog;
+    }
 
     @Override
     protected featurecat.lizzie.gui.NewGameDialog createNewGameDialog() {

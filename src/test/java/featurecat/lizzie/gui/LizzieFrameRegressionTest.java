@@ -87,7 +87,7 @@ class LizzieFrameRegressionTest {
   private static final int BOARD_SIZE = 2;
   private static final int BOARD_AREA = BOARD_SIZE * BOARD_SIZE;
 
-  /** The board reader stops it on its own thread while the event thread may look at both. */
+  /** The clock of the user stops it on its own thread while the event thread may look at both. */
   @Test
   void aStartOfAnAnalysisGameThatIsStoppedNeverLooksLikeAGameThatGoesOn() throws Exception {
     ModeWatchingFrame frame = allocate(ModeWatchingFrame.class);

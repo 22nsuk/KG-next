@@ -308,6 +308,8 @@ public class LizzieFrame extends JFrame {
   /** On only for a game. ReadBoard turns on the one above as well, for the moves of another program. */
   private volatile boolean inGameByAnalysis;
   public HumanSlGameController humanSlGame = null;
+  /** The open windows in which the user sets up a game. Only the event thread counts them. */
+  private int gameWindows;
   private HumanSlTrainingSession humanSlTrainingSession = new HumanSlTrainingSession();
   private HumanSlTrainingBar humanSlTrainingBar;
   private NewHumanSlGameDialog humanSlSetupDialog;
@@ -3007,8 +3009,8 @@ public class LizzieFrame extends JFrame {
 
   private synchronized void cancelPendingAnalysisGame() {
     if (pendingAnalysisGame == null) return;
-    // ReadBoard stops a game on its own thread. The mode ends first, so that a start that was
-    // stopped never looks like a game that goes on.
+    // The clock of the user stops a game on its own thread. The mode ends first, so that a start
+    // that was stopped never looks like a game that goes on.
     endGameByAnalysis();
     pendingAnalysisGame = null;
     allowPlaceStone = true;
@@ -3020,9 +3022,35 @@ public class LizzieFrame extends JFrame {
     return isHumanGameStartPending() || pendingAnalysisGame != null;
   }
 
-  /** Whether there is a game against the user, also one that {@link #isUserGameStarting()}. */
+  /**
+   * Whether it will only turn out whose board it is: the user sets up a game in a window, such a
+   * game is starting, or the AI Coach has been stopped and still gives back what it has taken.
+   */
+  public boolean isUserGameUndecided() {
+    return gameWindows > 0
+        || isUserGameStarting()
+        || (hasActiveHumanSlGame() && humanSlGame.isStopRequested());
+  }
+
+  /**
+   * Whether there is a game against the user, also one that {@link #isUserGameStarting()} or one
+   * with the AI Coach.
+   */
   public boolean hasUserGame() {
-    return isPlayingAgainstLeelaz || inGameByAnalysis;
+    return isPlayingAgainstLeelaz || inGameByAnalysis || hasActiveHumanSlGame();
+  }
+
+  /**
+   * Shows the window in which the user sets up a game, until it is closed. Not for that of the
+   * engine games: it closes only when its game begins, which in turn needs the match to be over.
+   */
+  private void showGameWindow(JDialog window) {
+    gameWindows++;
+    try {
+      window.setVisible(true);
+    } finally {
+      gameWindows--;
+    }
   }
 
   /** Not the moves for another program, whose board recognition decides when to analyze. */
@@ -3513,7 +3541,7 @@ public class LizzieFrame extends JFrame {
       isPondering = true;
     }
     NewGameDialog newGameDialog = createNewGameDialog(activeNewGameModeReservation);
-    newGameDialog.setVisible(true);
+    showGameWindow(newGameDialog);
     boolean playerIsBlack = newGameDialog.playerIsBlack();
     newGameDialog.dispose();
     if (newGameDialog.isCancelled()) {
@@ -3563,6 +3591,8 @@ public class LizzieFrame extends JFrame {
       boolean playerIsBlack) {
     endGameByAnalysis();
     if (Lizzie.board.tempmovelistForGenMoveGame != null) {
+      // The window is closed. An engine that lacks the board gets it with the first stone.
+      if (activeNewGameModeReservation != null) activeNewGameModeReservation.close();
       Lizzie.board.clear(false);
       Lizzie.board.setlist(Lizzie.board.tempmovelistForGenMoveGame);
     } else clearBoardForNewGame(engine, chosenForThisGame);
@@ -14173,7 +14203,7 @@ public class LizzieFrame extends JFrame {
       humanSlSetupDialog.selectFromCurrentPosition();
       startHumanSlAtCurrentRequested = false;
     }
-    humanSlSetupDialog.setVisible(true);
+    showGameWindow(humanSlSetupDialog);
     humanSlSetupDialog.dispose();
     humanSlSetupDialog = null;
   }
@@ -14307,7 +14337,7 @@ public class LizzieFrame extends JFrame {
     // GameInfo gameInfo = Lizzie.board.getHistory().getGameInfo();
     NewAnaGameDialog newgame = createAnalyzeGameDialog();
     // newgame.setGameInfo(gameInfo);
-    newgame.setVisible(true);
+    showGameWindow(newgame);
     newgame.dispose();
     if (newgame.isCancelled()) {
       if (wasPondering) Lizzie.leelaz.togglePonder();
