@@ -14429,9 +14429,7 @@ public class LizzieFrame extends JFrame {
       Lizzie.frame.refresh();
     } else {
       if (Lizzie.config.limitMyTime) startHumanCountDown();
-      if (!toolbar.chkAutoPlayTime.isSelected()
-          && !toolbar.chkAutoPlayFirstPlayouts.isSelected()
-          && !toolbar.chkAutoPlayPlayouts.isSelected()) {
+      if (!toolbar.hasAutoPlayLimit()) {
         toolbar.txtAutoPlayTime.setText(
             String.valueOf(Math.max(1, Lizzie.config.maxGameThinkingTimeSeconds)));
         toolbar.chkAutoPlayTime.setSelected(true);

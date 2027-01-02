@@ -4007,6 +4007,54 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /**
+   * The engine makes its move by what the user lets it think. A box that is checked without a number
+   * is no limit, so the default time is set then, and only then.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "time, '', 1, 1", "time, 0, 1, 1", "time, -2, 0, 1", "first, '', 1, 1", "total, 0, 1, 1",
+    "time, ' 1', 9, ' 1'", "first, 5, 9, ''", "total, 5, 9, ''"
+  })
+  void theEngineMovesInAContinuedGameWhateverTheBoxesSay(
+      String limit, String value, int seconds, String time,
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    BottomToolbar previousToolbar = LizzieFrame.toolbar;
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      Files.createFile(GameGtpFixture.analysis(game.directory, "A"));
+      SwingUtilities.invokeAndWait(
+          () -> {
+            game.hasTheToolbarOfAnAnalysisGame(isUserNext(true));
+            Lizzie.config.maxGameThinkingTimeSeconds = seconds;
+            BottomToolbar bar = LizzieFrame.toolbar;
+            bar.chkAutoPlayTime.setSelected(limit.equals("time"));
+            bar.txtAutoPlayTime.setText(limit.equals("time") ? value : "");
+            bar.chkAutoPlayFirstPlayouts.setSelected(limit.equals("first"));
+            bar.txtAutoPlayFirstPlayouts.setText(limit.equals("first") ? value : "");
+            bar.chkAutoPlayPlayouts.setSelected(limit.equals("total"));
+            bar.txtAutoPlayPlayouts.setText(limit.equals("total") ? value : "");
+            Lizzie.frame.continueAiPlaying(false, false, isUserNext(true), false);
+          });
+      Path reply = GameGtpFixture.reply(game.directory, "A");
+      awaitCondition(
+          () -> {
+            try {
+              // As long as it thinks the engine names its move again and again.
+              if (!Files.exists(reply)) game.replies("A", "Q3");
+            } catch (IOException failure) {
+              throw new java.io.UncheckedIOException(failure);
+            }
+            return PairGame.shown().contains("Q3=B");
+          },
+          () -> "the engine thinks for ever, " + game,
+          10);
+      assertEquals(time, LizzieFrame.toolbar.txtAutoPlayTime.getText());
+      assertEquals(!time.isEmpty(), LizzieFrame.toolbar.chkAutoPlayTime.isSelected());
+    } finally {
+      LizzieFrame.toolbar = previousToolbar;
+    }
+  }
+
   /** The user has turned off the analysis for the own turn. It begins with the move of the user. */
   @Test
   void aBoardThatComesOnTheTurnOfTheUserIsNotAnalyzedAgainstTheSetting(
