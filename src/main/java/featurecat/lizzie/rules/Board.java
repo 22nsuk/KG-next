@@ -2127,9 +2127,9 @@ public class Board {
   }
 
   /**
-   * Lists stones of this position that no move has played. The black ones of the handicap are
-   * played first, and then a white one, so that the others do not count as a handicap. If Black is
-   * to play, a white one is played last. A single white stone can only do that if no other black
+   * Lists stones of this position that no move has played. The black ones of a handicap, which has
+   * two at least, are played first, and then a white one, so that the others do not count. If Black
+   * is to play, a white one is played last. A single white stone can only do that if no other black
    * one comes before it, or if White has played already.
    */
   private static ArrayList<Movelist> listStones(
@@ -2137,7 +2137,7 @@ public class Board {
     BoardData data = position.getData();
     List<Movelist> black = listStones(stones, Stone.BLACK, data.zobrist.height());
     List<Movelist> white = listStones(stones, Stone.WHITE, data.zobrist.height());
-    int others = Math.max(0, black.size() - handicap);
+    int others = handicap < 2 ? black.size() : Math.max(0, black.size() - handicap);
     int blackOnBoard = Collections.frequency(Arrays.asList(data.stones), Stone.BLACK);
     ArrayList<Movelist> listed = new ArrayList<>();
     if (data.blackToPlay

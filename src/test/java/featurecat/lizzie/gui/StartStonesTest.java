@@ -170,6 +170,7 @@ class StartStonesTest {
     "one white stone after the handicap, ;AB[bb][dd]AW[cc]PL[B], Wcc Bdd Bbb W",
     "one taken off, ;B[bb];W[dd];AE[bb];B[cc], Wdd Bcc",
     "one taken off at the end, ;B[bb];W[dd];B[cc];AE[bb]PL[B], Bcc Wdd",
+    "all but one black one taken off, ;B[bb];W[dd];B[cc];W[ee];AE[bb]PL[W], Wee Wdd Bcc",
     "all taken off, ;B[bb];W[dd];AE[bb][dd];B[cc], Bcc",
     "one of the other colour, ;B[bb];W[dd];AW[bb];B[cc], Wbb Wdd Bcc",
     "one placed after one was taken off, ;B[bb];W[dd];AE[bb];B[cc];AB[aa];W[ee],"
