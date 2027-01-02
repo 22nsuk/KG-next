@@ -25,7 +25,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
-/** The stones before the first move are in the first position of a record, and nowhere else. */
+/** Stones that no move played are in the positions of a record, and nowhere else. */
 class StartStonesTest {
   private static final KataGoRules RULES =
       KataGoRules.parse("= {\"whiteHandicapBonus\":\"N\"}").orElseThrow();
@@ -127,7 +127,10 @@ class StartStonesTest {
         "(;SZ[5]AB[bb][dd]AW[cc];W[ca])",
         "(;SZ[5]AB[bb][dd]AW[cc][ca]PL[W])",
         "(;SZ[5]AB[bb][dd]AW[cc][ca]PL[B])",
-        "(;SZ[5]AB[bb]AW[cc]PL[B])"
+        "(;SZ[5]AB[bb]AW[cc]PL[B])",
+        "(;SZ[5]HA[2]AB[bb][dd];W[ca];B[ac];W[cc];B[ee];AE[bb];W[de])",
+        "(;SZ[5]HA[2]AB[bb][dd];W[ca];B[ac];AE[bb]PL[B])",
+        "(;SZ[5]HA[2]AB[bb][dd];W[ca];B[ac];W[cc];AW[bb];B[ee])"
       })
   void aGameOfTwoEnginesGoesOnWithTheStartStones(String record) throws Exception {
     try (var ignored = RulesLayerTestHarness.open(5)) {
@@ -137,16 +140,7 @@ class StartStonesTest {
       boolean blackToPlay = Lizzie.board.getData().blackToPlay;
       var bonus = ScoreTally.handicapBonus(RULES, handicapStones());
 
-      ArrayList<Movelist> moves = new ArrayList<>();
-      for (EngineGameMove move :
-          EngineGameBatchSpecCapture.fromToolbar(continuingToolbar(), List.of()).continueMoves()) {
-        Movelist listed = new Movelist();
-        listed.x = move.x();
-        listed.y = move.y();
-        listed.isblack = move.black();
-        listed.ispass = move.pass();
-        moves.add(listed);
-      }
+      ArrayList<Movelist> moves = movesOfTheNextMatch();
       Lizzie.board.clear(false);
       Lizzie.board.setlist(moves);
 
@@ -154,6 +148,108 @@ class StartStonesTest {
       assertEquals(blackToPlay, Lizzie.board.getData().blackToPlay);
       assertEquals(bonus, ScoreTally.handicapBonus(RULES, handicapStones()));
     }
+  }
+
+  /**
+   * A new game goes on from the end of the record with these moves. Stones can be placed after the
+   * first move too. A game keeps its moves, unless a later position lacks some of their stones.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "only moves, ;B[bb];W[dd];B[];W[cc], Bbb Wdd B Wcc",
+    "a capture, ;B[ba];W[aa];B[ab];W[dd], Bba Waa Bab Wdd",
+    "between moves, ;B[bb];W[dd];AB[aa][ba]AW[ee];B[cc], Bbb Wdd Bba Baa Wee Bcc",
+    "twice, ;B[bb];AW[ee];W[dd];AB[aa];B[cc], Bbb Wee Wdd Baa Bcc",
+    "last and White is next, ;B[bb];W[dd];AB[aa][ba]AW[ee]PL[W], Bbb Wdd Wee Bba Baa",
+    "last and Black is next, ;B[bb];W[dd];AB[aa][ba]AW[ee]PL[B], Bbb Wdd Bba Baa Wee",
+    "only black ones and Black is next, ;B[bb];W[dd];AB[aa]PL[B], Bbb Wdd Baa W",
+    "where a stone was captured, ;B[ba];W[aa];B[ab];AW[ee];AB[aa];W[dd],"
+        + " Bba Waa Bab Wee Baa Wdd",
+    "with a move, ;B[bb];W[dd]AW[ee];B[cc], Bbb Wdd Wee Bcc",
+    "a handicap after an empty position, ;AB[bb][dd];W[ca];B[ac], Bdd Bbb Wca Bac",
+    "one white stone after the handicap, ;AB[bb][dd]AW[cc]PL[B], Wcc Bdd Bbb W",
+    "one taken off, ;B[bb];W[dd];AE[bb];B[cc], Wdd Bcc",
+    "one taken off at the end, ;B[bb];W[dd];B[cc];AE[bb]PL[B], Bcc Wdd",
+    "all but one black one taken off, ;B[bb];W[dd];B[cc];W[ee];AE[bb]PL[W], Wee Wdd Bcc",
+    "all taken off, ;B[bb];W[dd];AE[bb][dd];B[cc], Bcc",
+    "one of the other colour, ;B[bb];W[dd];AW[bb];B[cc], Wbb Wdd Bcc",
+    "one placed after one was taken off, ;B[bb];W[dd];AE[bb];B[cc];AB[aa];W[ee],"
+        + " Wdd Bcc Baa Wee",
+    "only another side to play, ;B[bb];W[dd];B[cc];PL[B], Bbb Wdd Bcc W"
+  })
+  void aNewGameGoesOnWithTheStonesThatWerePlaced(String placed, String record, String played)
+      throws Exception {
+    try (var ignored = RulesLayerTestHarness.open(5)) {
+      Lizzie.config.uiConfig = new JSONObject();
+      load("(;SZ[5]" + record + ")");
+      Stone[] expected = Lizzie.board.getData().stones.clone();
+      boolean blackToPlay = Lizzie.board.getHistory().isBlacksTurn();
+      String match = inOrder(movesOfTheNextMatch());
+      while (Lizzie.board.previousMove(false)) {}
+
+      // As an opening of a match, which is read from the start of the record.
+      ArrayList<Movelist> moves =
+          Lizzie.board.movesOnEmptyBoard(Lizzie.board.getHistory().getEnd());
+      Lizzie.board.clear(false);
+      Lizzie.board.setlist(moves);
+
+      assertEquals(played, inOrder(moves));
+      assertEquals(played, match);
+      assertArrayEquals(expected, Lizzie.board.getData().stones);
+      assertEquals(blackToPlay, Lizzie.board.getHistory().isBlacksTurn());
+    }
+  }
+
+  /** The screen shows the side of the next move, also if the other one passed in silence. */
+  @ParameterizedTest
+  @CsvSource({
+    ";B[bb];B[dd], Bbb W",
+    ";B[bb];W[cc];W[dd], Bbb Wcc B",
+    ";B[bb];W[cc];B[dd], Bbb Wcc",
+    ";B[bb];W[cc];AB[aa];B[dd], Bbb Wcc Baa W",
+    ";B[bb];W[cc];AB[aa]AW[ee];W[dd], Bbb Wcc Baa Wee",
+    ";W[dd], B"
+  })
+  void theSideOnTheScreenIsNextWhenAGameGoesOnBeforeTheLastMove(String record, String played)
+      throws Exception {
+    try (var ignored = RulesLayerTestHarness.open(5)) {
+      Lizzie.config.uiConfig = new JSONObject();
+      load("(;SZ[5]" + record + ")");
+      Lizzie.board.previousMove(false);
+      boolean blackToPlay = Lizzie.board.getHistory().isBlacksTurn();
+      ArrayList<Movelist> moves = movesOfTheNextMatch();
+
+      Lizzie.board.clear(false);
+      Lizzie.board.setlist(moves);
+
+      assertEquals(played, inOrder(moves));
+      assertEquals(blackToPlay, Lizzie.board.getHistory().isBlacksTurn());
+    }
+  }
+
+  private static ArrayList<Movelist> movesOfTheNextMatch() throws Exception {
+    ArrayList<Movelist> moves = new ArrayList<>();
+    for (EngineGameMove move :
+        EngineGameBatchSpecCapture.fromToolbar(continuingToolbar(), List.of()).continueMoves()) {
+      Movelist listed = new Movelist();
+      listed.x = move.x();
+      listed.y = move.y();
+      listed.isblack = move.black();
+      listed.ispass = move.pass();
+      moves.add(listed);
+    }
+    return moves;
+  }
+
+  /** The list starts at its end. A pass is only a colour. */
+  private static String inOrder(List<Movelist> moves) {
+    StringBuilder played = new StringBuilder();
+    for (int index = moves.size() - 1; index >= 0; index--) {
+      Movelist move = moves.get(index);
+      played.append(move.isblack ? " B" : " W");
+      if (!move.ispass) played.append((char) ('a' + move.x)).append((char) ('a' + move.y));
+    }
+    return played.toString().trim();
   }
 
   private static int handicapStones() {

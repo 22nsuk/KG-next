@@ -4398,7 +4398,7 @@ public class LizzieFrame extends JFrame {
       for (int i = 0; i < files.length; i++) {
         loadFile(files[i], true, true);
         Lizzie.board.isLoadingFile = true;
-        enginePKSgfString.add(Lizzie.board.withStartStones(Lizzie.board.getallmovelist()));
+        enginePKSgfString.add(Lizzie.board.movesOnEmptyBoard(Lizzie.board.getHistory().getEnd()));
         SgfWinLossList sgfWinLoss = new SgfWinLossList();
         sgfWinLoss.SgfNumber = i;
         enginePkSgfWinLoss.add(sgfWinLoss);

@@ -10157,7 +10157,8 @@ class EngineManagerLifecycleReservationTest {
       SwingUtilities.invokeAndWait(
           () ->
               Lizzie.board.tempmovelistForGenMoveGame =
-                  Lizzie.board.withStartStones(Lizzie.board.getMoveList()));
+                  Lizzie.board.movesOnEmptyBoard(
+                      Lizzie.board.getHistory().getCurrentHistoryNode()));
       window.isClosed(false);
       game.awaitNoEngineGame();
       awaitCondition(
