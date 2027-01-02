@@ -9866,34 +9866,9 @@ public class Leelaz {
             || Lizzie.frame.readBoard.isNormalAutoPlayTransitionPending())) return;
     if (LizzieFrame.toolbar.isAutoPlay) {
       if (isPlayedByTheEngine(Lizzie.board.getHistory().isBlacksTurn())) {
-        int time = 0;
-        int playouts = 0;
-        int firstPlayouts = 0;
-        if (LizzieFrame.toolbar.chkAutoPlayTime.isSelected()) {
-          try {
-            time =
-                1000
-                    * Integer.parseInt(
-                        LizzieFrame.toolbar.txtAutoPlayTime.getText().replace(" ", ""));
-          } catch (NumberFormatException err) {
-          }
-        }
-        if (LizzieFrame.toolbar.chkAutoPlayPlayouts.isSelected()) {
-          try {
-            playouts =
-                Integer.parseInt(
-                    LizzieFrame.toolbar.txtAutoPlayPlayouts.getText().replace(" ", ""));
-          } catch (NumberFormatException err) {
-          }
-        }
-        if (LizzieFrame.toolbar.chkAutoPlayFirstPlayouts.isSelected()) {
-          try {
-            firstPlayouts =
-                Integer.parseInt(
-                    LizzieFrame.toolbar.txtAutoPlayFirstPlayouts.getText().replace(" ", ""));
-          } catch (NumberFormatException err) {
-          }
-        }
+        long time = 1000L * LizzieFrame.toolbar.autoPlaySeconds();
+        int playouts = LizzieFrame.toolbar.autoPlayPlayouts();
+        int firstPlayouts = LizzieFrame.toolbar.autoPlayFirstPlayouts();
         boolean playNow = false;
         if (playImmediately) playNow = true;
         if (firstPlayouts > 0) {
