@@ -5209,6 +5209,33 @@ public class BottomToolbar extends JPanel {
     repaint();
   }
 
+  /** What the user lets the engine think for its move in the automatic play, 0 without a limit. */
+  public int autoPlaySeconds() {
+    return limitOf(chkAutoPlayTime, txtAutoPlayTime);
+  }
+
+  public int autoPlayPlayouts() {
+    return limitOf(chkAutoPlayPlayouts, txtAutoPlayPlayouts);
+  }
+
+  public int autoPlayFirstPlayouts() {
+    return limitOf(chkAutoPlayFirstPlayouts, txtAutoPlayFirstPlayouts);
+  }
+
+  /** Without one an engine that searches never moves. A box may be checked without a number. */
+  public boolean hasAutoPlayLimit() {
+    return autoPlaySeconds() > 0 || autoPlayPlayouts() > 0 || autoPlayFirstPlayouts() > 0;
+  }
+
+  private static int limitOf(JCheckBox use, JTextField limit) {
+    if (!use.isSelected()) return 0;
+    try {
+      return Math.max(0, Integer.parseInt(limit.getText().replace(" ", "")));
+    } catch (NumberFormatException e) {
+      return 0;
+    }
+  }
+
   public void setChkShowBlack(boolean show) {
     if (chkShowBlack != null) chkShowBlack.setSelected(show);
     Lizzie.config.showBlackCandidates = show;
