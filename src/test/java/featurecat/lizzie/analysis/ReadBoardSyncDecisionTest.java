@@ -2085,7 +2085,8 @@ class ReadBoardSyncDecisionTest {
 
   /** What a new game does that goes on with the game on the board. */
   private static void goOnFromAnEmptyBoard() {
-    ArrayList<Movelist> moves = Lizzie.board.withStartStones(Lizzie.board.getMoveList());
+    ArrayList<Movelist> moves =
+        Lizzie.board.movesOnEmptyBoard(Lizzie.board.getHistory().getCurrentHistoryNode());
     Lizzie.board.clear(false);
     Lizzie.board.setlist(moves);
   }

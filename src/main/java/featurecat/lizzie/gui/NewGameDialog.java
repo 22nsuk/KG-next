@@ -941,7 +941,7 @@ public class NewGameDialog extends JDialog {
         Lizzie.board.tempmovelistForGenMoveGame = null;
       } else {
         Lizzie.board.tempmovelistForGenMoveGame =
-            Lizzie.board.withStartStones(Lizzie.board.getMoveList());
+            Lizzie.board.movesOnEmptyBoard(Lizzie.board.getHistory().getCurrentHistoryNode());
       }
       Lizzie.config.playponder = chkPonder.isSelected();
       if (fixedMoveTime) {

@@ -23,6 +23,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
@@ -1170,7 +1171,8 @@ public class Board {
   private synchronized ArrayList<Movelist> saveListForEdit(GameStateSnapshot snapshot) {
     stateBeforeEdit = snapshot;
     tempmovelist = getMoveList();
-    tempallmovelist = withStartStones(getallmovelist());
+    tempallmovelist = getallmovelist();
+    tempallmovelist.addAll(startStones());
     stateAfterEdit = null;
     tempmovelist2 = new ArrayList<Movelist>();
     return tempmovelist;
@@ -2124,33 +2126,78 @@ public class Board {
    * white one is played last. A single white stone can only do that after a single black one.
    */
   public ArrayList<Movelist> startStones() {
-    ArrayList<Movelist> stones = new ArrayList<>();
-    BoardData root = history.getStart().getData();
-    int height = root.zobrist.height();
+    BoardHistoryNode start = history.getStart();
+    return listStones(start.getData().stones, start, false);
+  }
+
+  /** Lists stones of this position that no move has played. */
+  private static ArrayList<Movelist> listStones(
+      Stone[] stones, BoardHistoryNode position, boolean afterWhite) {
+    ArrayList<Movelist> listed = new ArrayList<>();
+    BoardData data = position.getData();
+    int height = data.zobrist.height();
     for (Stone color : List.of(Stone.BLACK, Stone.WHITE)) {
-      for (int index = 0; index < root.stones.length; index++) {
-        if (root.stones[index] != color) continue;
+      for (int index = 0; index < stones.length; index++) {
+        if (stones[index] != color) continue;
         Movelist stone = new Movelist();
         stone.x = index / height;
         stone.y = index % height;
         stone.isblack = color.isBlack();
-        stones.add(stone);
+        listed.add(stone);
       }
     }
-    int last = stones.size() - 1;
-    if (root.blackToPlay
+    int last = listed.size() - 1;
+    if (position.blackToPlayAfterHistory()
         && last > 0
-        && !stones.get(last).isblack
-        && (last == 1 || !stones.get(last - 1).isblack)) {
-      stones.add(0, stones.remove(last));
+        && !listed.get(last).isblack
+        && (afterWhite
+            || !listed.get(last - 1).isblack
+            || Collections.frequency(Arrays.asList(data.stones), Stone.BLACK) == 1)) {
+      listed.add(0, listed.remove(last));
     }
-    return stones;
+    return listed;
   }
 
-  /** Completes a list of moves of this game, so that it can be played on an empty board. */
-  public ArrayList<Movelist> withStartStones(ArrayList<Movelist> moves) {
-    moves.addAll(startStones());
+  /**
+   * The game up to a position, as a list of moves that starts at its end. Played on an empty board,
+   * they lead to the same stones and the same side to play. Stones that were put on the board in
+   * the middle of the game are played there. No move takes stones off it, so after such an edit the
+   * list begins with the stones that were left.
+   */
+  public ArrayList<Movelist> movesOnEmptyBoard(BoardHistoryNode end) {
+    ArrayList<Movelist> moves = new ArrayList<>();
+    BoardHistoryNode node = end;
+    for (; node.previous().isPresent(); node = node.previous().get()) {
+      BoardData data = node.getData();
+      if (data.isSnapshotNode() || node.hasSetupEdits()) {
+        Stone[] before = node.previous().get().getData().stones;
+        Stone[] added = stonesAddedTo(before, data.stones);
+        if (added == null) break;
+        moves.addAll(listStones(added, node, Arrays.asList(before).contains(Stone.WHITE)));
+      } else if (isHistoryAction(data)) {
+        moves.add(listMove(data));
+      }
+    }
+    moves.addAll(listStones(node.getData().stones, node, false));
+    boolean blackIsNext = moves.isEmpty() || !moves.get(0).isblack;
+    if (blackIsNext != end.blackToPlayAfterHistory()) {
+      Movelist pass = new Movelist();
+      pass.ispass = true;
+      pass.isblack = blackIsNext;
+      moves.add(0, pass);
+    }
     return moves;
+  }
+
+  /** Null if a stone is gone or has changed its colour. */
+  private static Stone[] stonesAddedTo(Stone[] before, Stone[] after) {
+    Stone[] added = after.clone();
+    for (int index = 0; index < before.length; index++) {
+      if (before[index] == Stone.EMPTY) continue;
+      if (before[index] != after[index]) return null;
+      added[index] = Stone.EMPTY;
+    }
+    return added;
   }
 
   public void resendMoveToEngine(Leelaz leelaz, boolean loadEngine) {
@@ -2764,24 +2811,23 @@ public class Board {
     BoardHistoryNode node = history.getCurrentHistoryNode();
     while (node.previous().isPresent()) {
       BoardData data = node.getData();
-      if (data.isMoveNode()) {
-        int[] n = data.lastMove.get();
-        Movelist move = new Movelist();
-        move.x = n[0];
-        move.y = n[1];
-        move.ispass = false;
-        move.isblack = data.lastMoveColor.isBlack();
-        move.movenum = data.moveNumber;
-        movelist.add(move);
-      } else if (isKnownPass(data)) {
-        Movelist move = new Movelist();
-        move.ispass = true;
-        move.isblack = data.lastMoveColor.isBlack();
-        movelist.add(move);
-      }
+      if (isHistoryAction(data)) movelist.add(listMove(data));
       node = node.previous().get();
     }
     return movelist;
+  }
+
+  private static Movelist listMove(BoardData data) {
+    Movelist move = new Movelist();
+    move.isblack = data.lastMoveColor.isBlack();
+    move.ispass = !data.isMoveNode();
+    if (!move.ispass) {
+      int[] at = data.lastMove.get();
+      move.x = at[0];
+      move.y = at[1];
+      move.movenum = data.moveNumber;
+    }
+    return move;
   }
 
   public ArrayList<Movelist> getmovelistForSaveLoad() {
