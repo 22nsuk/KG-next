@@ -977,9 +977,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
       noMsg = true;
       clearPendingRemoteContext();
       tempcount = new ArrayList<Integer>();
-      if (Lizzie.frame.isAnaPlayingAgainstLeelaz) {
-        Lizzie.frame.stopAiPlayingAndPolicy();
-      }
+      endGameOnEdtAndWait(ReadBoard::stopGameByAnalysis);
       showInBoard = false;
       if (Lizzie.frame.floatBoard != null) {
         FloatBoard floatBoard = Lizzie.frame.floatBoard;
@@ -993,9 +991,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
       clearReadBoardGmaAutoPlay("stopsync");
       clearPendingRemoteContext();
       tempcount = new ArrayList<Integer>();
-      if (Lizzie.frame.isAnaPlayingAgainstLeelaz) {
-        Lizzie.frame.stopAiPlayingAndPolicy();
-      }
+      endGameOnEdtAndWait(ReadBoard::stopGameByAnalysis);
       Lizzie.leelaz.nameCmd();
       showInBoard = false;
       if (Lizzie.frame.floatBoard != null) {
@@ -1158,14 +1154,15 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
     if (line.trim().equals("noponder")) {
       invalidatePendingSyncAnalysisResume();
       clearReadBoardGmaAutoPlay("noponder");
-      if (Lizzie.frame.isPlayingAgainstLeelaz) {
-        Lizzie.frame.isPlayingAgainstLeelaz = false;
-        Leelaz.isGamePaused = false;
-        Lizzie.leelaz.isThinking = false;
-      }
-      if (Lizzie.frame.isAnaPlayingAgainstLeelaz) {
-        Lizzie.frame.stopAiPlayingAndPolicy();
-      }
+      endGameOnEdtAndWait(
+          () -> {
+            if (Lizzie.frame.isPlayingAgainstLeelaz) {
+              Lizzie.frame.isPlayingAgainstLeelaz = false;
+              Leelaz.isGamePaused = false;
+              Lizzie.leelaz.isThinking = false;
+            }
+            stopGameByAnalysis();
+          });
       stopPonderingIfActive();
       sendAnalysisState();
     }
@@ -3196,6 +3193,24 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
 
   private void clearBoardWithoutInvalidatingResumeState() {
     runWithSuppressedHistoryOverwriteInvalidation(() -> Lizzie.board.clearForReadBoard());
+  }
+
+  private static void stopGameByAnalysis() {
+    if (Lizzie.frame.isAnaPlayingAgainstLeelaz) Lizzie.frame.stopAiPlayingAndPolicy();
+  }
+
+  /**
+   * The user starts a game on the event thread. On another one {@code end} could end half of a game
+   * that is just beginning. What follows waits for it, as the next line may begin a game anew. A
+   * reader that is closed meanwhile waits no longer: the game still ends, and the line is finished.
+   */
+  private void endGameOnEdtAndWait(Runnable end) {
+    try {
+      runOnEdtAndWait(end);
+    } catch (IllegalStateException failure) {
+      if (!(failure.getCause() instanceof InterruptedException)) throw failure;
+      Thread.currentThread().interrupt();
+    }
   }
 
   private void runOnEdtAndWait(Runnable action) {
