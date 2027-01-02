@@ -4036,24 +4036,67 @@ class EngineManagerLifecycleReservationTest {
             bar.txtAutoPlayPlayouts.setText(limit.equals("total") ? value : "");
             Lizzie.frame.continueAiPlaying(false, false, isUserNext(true), false);
           });
-      Path reply = GameGtpFixture.reply(game.directory, "A");
-      awaitCondition(
-          () -> {
-            try {
-              // As long as it thinks the engine names its move again and again.
-              if (!Files.exists(reply)) game.replies("A", "Q3");
-            } catch (IOException failure) {
-              throw new java.io.UncheckedIOException(failure);
-            }
-            return PairGame.shown().contains("Q3=B");
-          },
-          () -> "the engine thinks for ever, " + game,
-          10);
+      awaitTheMoveOfTheEngine(game);
       assertEquals(time, LizzieFrame.toolbar.txtAutoPlayTime.getText());
       assertEquals(!time.isEmpty(), LizzieFrame.toolbar.chkAutoPlayTime.isSelected());
     } finally {
       LizzieFrame.toolbar = previousToolbar;
     }
+  }
+
+  /** The user checks the box of the automatic play in the toolbar, without a game. */
+  @ParameterizedTest
+  @CsvSource({
+    "true, '', '', 1, 1", "true, 0, '', 0, 1", "false, 5, '', 1, 1", "true, 1, '', 9, 1",
+    "false, '', 5, 9, ''"
+  })
+  void theEngineMovesOnceTheUserLetsItPlayByItself(
+      boolean timed, String value, String first, int seconds, String time,
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    BottomToolbar previousToolbar = LizzieFrame.toolbar;
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      Files.createFile(GameGtpFixture.analysis(game.directory, "A"));
+      SwingUtilities.invokeAndWait(
+          () -> {
+            Lizzie.config.maxGameThinkingTimeSeconds = seconds;
+            BottomToolbar bar = LizzieFrame.toolbar = new BottomToolbar();
+            bar.chkAutoPlayBlack.setSelected(true);
+            bar.chkAutoPlayTime.setSelected(timed);
+            bar.txtAutoPlayTime.setText(value);
+            bar.chkAutoPlayFirstPlayouts.setSelected(!first.isEmpty());
+            bar.txtAutoPlayFirstPlayouts.setText(first);
+            bar.chkAutoPlay.doClick();
+            Lizzie.leelaz.ponder();
+          });
+      awaitTheMoveOfTheEngine(game);
+      SwingUtilities.invokeAndWait(
+          () -> {
+            BottomToolbar bar = LizzieFrame.toolbar;
+            assertEquals(time, bar.chkAutoPlayTime.isSelected() ? bar.txtAutoPlayTime.getText() : "");
+            bar.txtAutoPlayTime.setText("");
+            bar.chkAutoPlay.doClick();
+            assertFalse(bar.isAutoPlay);
+            assertEquals("", bar.txtAutoPlayTime.getText(), "set when the play ends");
+          });
+    } finally {
+      LizzieFrame.toolbar = previousToolbar;
+    }
+  }
+
+  /** As long as it thinks the engine names its move again and again. */
+  private static void awaitTheMoveOfTheEngine(PairGame game) throws Exception {
+    Path reply = GameGtpFixture.reply(game.directory, "A");
+    awaitCondition(
+        () -> {
+          try {
+            if (!Files.exists(reply)) game.replies("A", "Q3");
+          } catch (IOException failure) {
+            throw new java.io.UncheckedIOException(failure);
+          }
+          return PairGame.shown().contains("Q3=B");
+        },
+        () -> "the engine thinks for ever, " + game,
+        10);
   }
 
   /** The user has turned off the analysis for the own turn. It begins with the move of the user. */
